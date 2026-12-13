@@ -151,6 +151,12 @@ fun DetailsScreen(
                         },
                         onOpenAnime = onOpenAnime,
                         onDownloadEpisode = viewModel::downloadEpisode,
+                        onDownloadAll = viewModel::downloadAllRemainingEpisodes,
+                        onMarkWatchedUpTo = viewModel::markWatchedUpTo,
+                        onToggleAntiSpoiler = { viewModel.toggleAntiSpoilerMode(!state.antiSpoilerMode) },
+                        onToggleCollection = viewModel::toggleCollection,
+                        onCreateCollection = viewModel::createCollectionAndAdd,
+                        onClearActionMessage = viewModel::clearActionMessage,
                         onSelectTab = viewModel::selectTab,
                         onSelectProvider = viewModel::selectProvider,
                         onSelectVoiceover = viewModel::selectVoiceover,
@@ -178,6 +184,12 @@ private fun DetailsContent(
     onWatchEpisode: (Int) -> Unit,
     onOpenAnime: (String) -> Unit,
     onDownloadEpisode: (Int) -> Unit,
+    onDownloadAll: () -> Unit,
+    onMarkWatchedUpTo: (Int) -> Unit,
+    onToggleAntiSpoiler: () -> Unit,
+    onToggleCollection: (Long) -> Unit,
+    onCreateCollection: (String, String) -> Unit,
+    onClearActionMessage: () -> Unit,
     onSelectTab: (DetailsTab) -> Unit,
     onSelectProvider: (String) -> Unit,
     onSelectVoiceover: (String) -> Unit,
@@ -194,8 +206,19 @@ private fun DetailsContent(
     var statusMenuExpanded by remember { mutableStateOf(false) }
     var manualBindDialogOpen by remember { mutableStateOf(false) }
     var ratingDialogOpen by remember { mutableStateOf(false) }
+    var collectionsDialogOpen by remember { mutableStateOf(false) }
     var episodesGridMode by rememberSaveable { mutableStateOf(false) }
     var episodesDescending by rememberSaveable { mutableStateOf(false) }
+
+    if (collectionsDialogOpen) {
+        AnimeCollectionsDialog(
+            collections = state.collections,
+            selectedIds = state.animeCollectionIds,
+            onToggleCollection = onToggleCollection,
+            onCreateCollection = onCreateCollection,
+            onDismiss = { collectionsDialogOpen = false },
+        )
+    }
 
     if (manualBindDialogOpen) {
         ManualBindDialog(
@@ -425,6 +448,42 @@ private fun DetailsContent(
                     onOpenRatingDialog = { ratingDialogOpen = true },
                 )
 
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val colCount = state.animeCollectionIds.size
+                    OutlinedButton(
+                        onClick = { collectionsDialogOpen = true },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            text = if (colCount > 0) "📁 В коллекциях ($colCount)" else "📁 Добавить в коллекцию",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                state.actionMessage?.let { msg ->
+                    Card(
+                        onClick = onClearActionMessage,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                    ) {
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+
                 // Матрица «Источник × Озвучка»
                 if (state.availableProviders.size > 1) {
                     Row(
@@ -567,8 +626,11 @@ private fun DetailsContent(
                             totalCount = state.episodes.size,
                             isGridMode = episodesGridMode,
                             isDescending = episodesDescending,
+                            antiSpoilerMode = state.antiSpoilerMode,
                             onToggleGridMode = { episodesGridMode = !episodesGridMode },
                             onToggleSort = { episodesDescending = !episodesDescending },
+                            onToggleAntiSpoiler = onToggleAntiSpoiler,
+                            onDownloadAll = onDownloadAll,
                         )
                     }
                     if (episodesGridMode) {
@@ -585,8 +647,10 @@ private fun DetailsContent(
                                 episode = ep,
                                 progress = state.progressByEpisode[ep.number],
                                 downloadStatus = state.downloadStatusByEpisode[ep.number],
+                                antiSpoilerMode = state.antiSpoilerMode,
                                 onClick = { onWatchEpisode(ep.number) },
                                 onDownload = { onDownloadEpisode(ep.number) },
+                                onMarkWatchedUpTo = { onMarkWatchedUpTo(ep.number) },
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp),
                             )
                         }
@@ -674,10 +738,15 @@ private fun EpisodeRowCard(
     episode: Episode,
     progress: EpisodeProgress?,
     downloadStatus: DownloadStatus?,
+    antiSpoilerMode: Boolean,
     onClick: () -> Unit,
     onDownload: () -> Unit,
+    onMarkWatchedUpTo: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val isWatched = progress?.isWatched == true
+    val hideSpoiler = antiSpoilerMode && !isWatched
+
     Card(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
@@ -702,9 +771,24 @@ private fun EpisodeRowCard(
                         model = episode.previewUrl,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(if (hideSpoiler) Modifier.blur(18.dp) else Modifier),
                     )
-                    if (progress?.isWatched == true) {
+                    if (hideSpoiler) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.45f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "🛡️",
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                        }
+                    }
+                    if (isWatched) {
                         Icon(
                             imageVector = Icons.Rounded.CheckCircle,
                             contentDescription = "Просмотрено",
@@ -726,20 +810,39 @@ private fun EpisodeRowCard(
                         text = "${episode.number} серия",
                         style = MaterialTheme.typography.titleMedium,
                     )
-                    episode.title?.let { title ->
+                    if (hideSpoiler) {
                         Text(
-                            text = title,
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = "Скрыто (Анти-спойлер)",
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                         )
+                    } else {
+                        episode.title?.let { title ->
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                     episode.durationSeconds?.takeIf { it > 0 }?.let { sec ->
                         Text(
                             text = "${sec / 60} мин",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                if (!isWatched) {
+                    IconButton(onClick = onMarkWatchedUpTo) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = "Просмотрено до ${episode.number} серии",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                 }

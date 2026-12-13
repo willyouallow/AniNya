@@ -52,6 +52,17 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.aninya.core.model.WatchStatus
 
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material3.Button
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.window.Dialog
+
 private val STATUS_LABELS = mapOf(
     WatchStatus.WATCHING to "Смотрю",
     WatchStatus.PLANNED to "В планах",
@@ -60,7 +71,9 @@ private val STATUS_LABELS = mapOf(
     WatchStatus.DROPPED to "Брошено",
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+private val LIBRARY_COLLECTION_EMOJIS = listOf("📁", "❤️", "🔥", "🌙", "👑", "🤝", "☕", "🎬")
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun LibraryScreen(
     onAnimeClick: (String) -> Unit,
@@ -70,6 +83,64 @@ fun LibraryScreen(
     viewModel: LibraryViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    var createCollectionDialogOpen by remember { mutableStateOf(false) }
+
+    if (createCollectionDialogOpen) {
+        var name by remember { mutableStateOf("") }
+        var emoji by remember { mutableStateOf("📁") }
+        Dialog(onDismissRequest = { createCollectionDialogOpen = false }) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = "Новая коллекция",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        LIBRARY_COLLECTION_EMOJIS.forEach { em ->
+                            FilterChip(
+                                selected = emoji == em,
+                                onClick = { emoji = em },
+                                label = { Text(em) },
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        placeholder = { Text("Например: Уютные тайтлы") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        Button(
+                            onClick = {
+                                if (name.isNotBlank()) {
+                                    viewModel.createCollection(name, emoji)
+                                    createCollectionDialogOpen = false
+                                }
+                            },
+                            enabled = name.isNotBlank(),
+                        ) {
+                            Text("Создать")
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         // Поиск по локальной базе (FTS4)
@@ -176,15 +247,50 @@ fun LibraryScreen(
 
         // Вкладки статусов со счётчиками
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             items(WatchStatus.entries) { status ->
                 val count = state.countsByStatus[status] ?: 0
                 FilterChip(
-                    selected = state.selectedStatus == status,
+                    selected = state.selectedCollectionId == null && state.selectedStatus == status,
                     onClick = { viewModel.selectStatus(status) },
                     label = { Text("${STATUS_LABELS[status] ?: status.name} ($count)") },
+                )
+            }
+        }
+
+        // Пользовательские коллекции / папки
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            item(key = "new_collection") {
+                AssistChip(
+                    onClick = { createCollectionDialogOpen = true },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    label = { Text("+ Папка") },
+                )
+            }
+            items(state.collections, key = { "col_${it.id}" }) { col ->
+                val selected = state.selectedCollectionId == col.id
+                FilterChip(
+                    selected = selected,
+                    onClick = { viewModel.selectCollection(col.id) },
+                    label = { Text("${col.emoji} ${col.name} (${col.itemCount})") },
+                    trailingIcon = if (selected) {
+                        {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Удалить папку",
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clickable { viewModel.deleteCollection(col.id) },
+                            )
+                        }
+                    } else null,
                 )
             }
         }
@@ -197,6 +303,7 @@ fun LibraryScreen(
             modifier = Modifier.fillMaxSize(),
         ) {
             if (state.items.isEmpty()) {
+                val activeCollection = state.collections.firstOrNull { it.id == state.selectedCollectionId }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -204,10 +311,13 @@ fun LibraryScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = if (state.searchQuery.isNotBlank()) {
-                            "По запросу «${state.searchQuery}» ничего не найдено."
-                        } else {
-                            "В списке «${STATUS_LABELS[state.selectedStatus]}» пока пусто.\nДобавляй тайтлы через закладку или синхронизируй аккаунт Shikimori."
+                        text = when {
+                            state.searchQuery.isNotBlank() ->
+                                "По запросу «${state.searchQuery}» ничего не найдено."
+                            activeCollection != null ->
+                                "В папке «${activeCollection.emoji} ${activeCollection.name}» пока пусто.\nДобавляй тайтлы через кнопку «📁 В коллекцию» в карточке аниме."
+                            else ->
+                                "В списке «${STATUS_LABELS[state.selectedStatus]}» пока пусто.\nДобавляй тайтлы через закладку или синхронизируй аккаунт Shikimori."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

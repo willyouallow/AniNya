@@ -3,6 +3,10 @@ package com.aninya.feature.details
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aninya.core.common.AppResult
+import com.aninya.core.database.dao.CollectionDao
+import com.aninya.core.database.dao.CollectionWithCountRow
+import com.aninya.core.database.entity.CollectionAnimeCrossRef
+import com.aninya.core.database.entity.UserCollectionEntity
 import com.aninya.core.datastore.SettingsRepository
 import com.aninya.core.model.Anime
 import com.aninya.core.model.DownloadStatus
@@ -41,6 +45,7 @@ data class DetailsUiState(
     val isSwitchingSource: Boolean = false,
     val error: String? = null,
     val sourceError: String? = null,
+    val actionMessage: String? = null,
     val anime: Anime? = null,
     val richExtras: AnimeRichExtras = AnimeRichExtras(),
     val isLoadingExtras: Boolean = false,
@@ -57,7 +62,11 @@ data class DetailsUiState(
     val selectedTab: DetailsTab = DetailsTab.EPISODES,
     val dynamicPosterThemeEnabled: Boolean = true,
     val oledDarkMode: Boolean = true,
+    val antiSpoilerMode: Boolean = false,
     val seedColorArgb: Int? = null,
+    // Пользовательские коллекции
+    val collections: List<CollectionWithCountRow> = emptyList(),
+    val animeCollectionIds: Set<Long> = emptySet(),
     // Состояние диалога «Привязать вручную»
     val manualBindSearching: Boolean = false,
     val manualBindHits: List<ProviderSearchHit> = emptyList(),
@@ -101,6 +110,7 @@ class DetailsViewModel @Inject constructor(
     private val shikimoriSyncRepository: ShikimoriSyncRepository,
     private val multiTrackerSyncCoordinator: MultiTrackerSyncCoordinator,
     private val downloadRepository: DownloadRepository,
+    private val collectionDao: CollectionDao,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(DetailsUiState())
@@ -123,14 +133,29 @@ class DetailsViewModel @Inject constructor(
                 catalogRepository.observeAvailableProviders(),
                 shikimoriSyncRepository.account,
             ) { progress, libEntry, prefs, providers, account ->
-                ObservedBundle(progress, libEntry, prefs.dynamicPosterTheme, prefs.oledDarkMode, providers, account != null)
+                ObservedBundle(
+                    progress = progress,
+                    libEntry = libEntry,
+                    dynamicPoster = prefs.dynamicPosterTheme,
+                    oled = prefs.oledDarkMode,
+                    antiSpoiler = prefs.antiSpoilerMode,
+                    providers = providers,
+                    isSignedIn = account != null,
+                )
+            }
+            val collectionsFlow = combine(
+                collectionDao.observeAllWithCounts(),
+                collectionDao.observeCollectionIdsForAnime(animeId),
+            ) { allCols, linkedIds ->
+                allCols to linkedIds.toSet()
             }
             combine(
                 baseFlow,
                 downloadRepository.observeDownloadsForAnime(animeId),
-            ) { obs, downloads ->
-                obs to downloads.mapValues { it.value.status }
-            }.collect { (obs, dlMap) ->
+                collectionsFlow,
+            ) { obs, downloads, colsPair ->
+                Triple(obs, downloads.mapValues { it.value.status }, colsPair)
+            }.collect { (obs, dlMap, colsPair) ->
                 _uiState.update {
                     it.copy(
                         progressByEpisode = obs.progress,
@@ -138,8 +163,11 @@ class DetailsViewModel @Inject constructor(
                         libraryEntry = obs.libEntry,
                         dynamicPosterThemeEnabled = obs.dynamicPoster,
                         oledDarkMode = obs.oled,
+                        antiSpoilerMode = obs.antiSpoiler,
                         availableProviders = obs.providers,
                         isShikimoriSignedIn = obs.isSignedIn,
+                        collections = colsPair.first,
+                        animeCollectionIds = colsPair.second,
                     )
                 }
             }
@@ -191,6 +219,16 @@ class DetailsViewModel @Inject constructor(
         }
     }
 
+    fun clearActionMessage() {
+        _uiState.update { it.copy(actionMessage = null) }
+    }
+
+    fun toggleAntiSpoilerMode(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setAntiSpoilerMode(enabled)
+        }
+    }
+
     fun downloadEpisode(episodeNumber: Int) {
         val st = _uiState.value
         val anime = st.anime ?: return
@@ -205,6 +243,105 @@ class DetailsViewModel @Inject constructor(
             if (res is AppResult.Error) {
                 _uiState.update { it.copy(sourceError = res.error.message) }
             }
+        }
+    }
+
+    fun downloadAllRemainingEpisodes() {
+        val st = _uiState.value
+        val anime = st.anime ?: return
+        val targets = st.episodes.filter { ep ->
+            val dl = st.downloadStatusByEpisode[ep.number]
+            dl != DownloadStatus.COMPLETED && dl != DownloadStatus.DOWNLOADING && dl != DownloadStatus.QUEUED
+        }
+        if (targets.isEmpty()) {
+            _uiState.update { it.copy(actionMessage = "Все серии уже скачаны или в очереди") }
+            return
+        }
+        viewModelScope.launch {
+            var queued = 0
+            for (ep in targets) {
+                val res = downloadRepository.enqueueEpisodeDownload(
+                    anime = anime,
+                    episodeNumber = ep.number,
+                    providerId = st.selectedProviderId,
+                    voiceover = st.selectedVoiceover,
+                    wifiOnly = false,
+                )
+                if (res is AppResult.Success) queued++
+            }
+            _uiState.update {
+                it.copy(actionMessage = "Поставлено в очередь на скачивание: $queued сер.")
+            }
+        }
+    }
+
+    fun markWatchedUpTo(episodeNumber: Int) {
+        val st = _uiState.value
+        val anime = st.anime ?: return
+        val targetEp = episodeNumber.coerceAtLeast(1)
+        viewModelScope.launch {
+            catalogRepository.markEpisodesWatchedUpTo(
+                animeId = anime.id,
+                upToEpisode = targetEp,
+                providerId = st.selectedProviderId,
+                voiceover = st.selectedVoiceover,
+            )
+            val total = anime.episodesTotal
+            val nextStatus = when {
+                total != null && targetEp >= total -> WatchStatus.COMPLETED
+                st.libraryEntry == null || st.libraryEntry.status == WatchStatus.PLANNED -> WatchStatus.WATCHING
+                else -> st.libraryEntry.status
+            }
+            val score = st.libraryEntry?.score ?: 0
+            catalogRepository.updateLibraryEntryDetails(
+                anime = anime,
+                status = nextStatus,
+                score = score,
+                watchedEpisodes = targetEp,
+                preferredProviderId = st.selectedProviderId,
+                preferredVoiceover = st.selectedVoiceover,
+            )
+            multiTrackerSyncCoordinator.enqueueRateUpsertAll(
+                animeId = anime.id,
+                shikimoriId = anime.shikimoriId ?: anime.malId,
+                malId = anime.malId ?: anime.shikimoriId,
+                anilistId = anime.anilistId,
+                status = nextStatus,
+                episodes = targetEp,
+                score = score,
+            )
+            _uiState.update {
+                it.copy(actionMessage = "Отмечено просмотренным до $targetEp серии")
+            }
+        }
+    }
+
+    fun toggleCollection(collectionId: Long) {
+        val animeId = _uiState.value.anime?.id ?: return
+        val isIn = collectionId in _uiState.value.animeCollectionIds
+        viewModelScope.launch {
+            if (isIn) {
+                collectionDao.removeAnimeFromCollection(collectionId, animeId)
+            } else {
+                collectionDao.addAnimeToCollection(
+                    CollectionAnimeCrossRef(collectionId = collectionId, animeId = animeId),
+                )
+            }
+        }
+    }
+
+    fun createCollectionAndAdd(name: String, emoji: String) {
+        val trimmed = name.trim()
+        val animeId = _uiState.value.anime?.id ?: return
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            val id = collectionDao.insertCollection(
+                UserCollectionEntity(name = trimmed, emoji = emoji.ifBlank { "📁" }),
+            )
+            collectionDao.addAnimeToCollection(
+                CollectionAnimeCrossRef(collectionId = id, animeId = animeId),
+            )
+            _uiState.update { it.copy(actionMessage = "Добавлено в коллекцию «$trimmed»") }
         }
     }
 
@@ -426,6 +563,7 @@ class DetailsViewModel @Inject constructor(
         val libEntry: LibraryEntry?,
         val dynamicPoster: Boolean,
         val oled: Boolean,
+        val antiSpoiler: Boolean,
         val providers: List<ProviderSummary>,
         val isSignedIn: Boolean,
     )

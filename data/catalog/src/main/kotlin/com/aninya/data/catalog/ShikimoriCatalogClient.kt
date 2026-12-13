@@ -98,6 +98,22 @@ private data class ShikiRichAnimeDto(
     val studios: List<ShikiStudioDto> = emptyList(),
     val videos: List<ShikiVideoDto> = emptyList(),
     val related: List<ShikiRelatedDto> = emptyList(),
+    val characterRoles: List<ShikiCharacterRoleDto> = emptyList(),
+)
+
+@Serializable
+private data class ShikiCharacterRoleDto(
+    val rolesRu: List<String> = emptyList(),
+    val rolesEn: List<String> = emptyList(),
+    val character: ShikiCharacterDto? = null,
+)
+
+@Serializable
+private data class ShikiCharacterDto(
+    val id: String = "",
+    val name: String = "",
+    val russian: String? = null,
+    val poster: ShikiGraphQlPosterDto? = null,
 )
 
 @Serializable
@@ -213,7 +229,7 @@ class ShikimoriCatalogClient @Inject constructor(
     }
 
     suspend fun fetchAnimeRichExtras(shikimoriId: Long): AppResult<AnimeRichExtras> = withContext(ioDispatcher) {
-        val gql = "{ animes(ids: \"$shikimoriId\", limit: 1) { id rating duration nextEpisodeAt studios { name } videos { name url kind } related { relationKind relationText anime { $ANIME_FIELDS } } } }"
+        val gql = "{ animes(ids: \"$shikimoriId\", limit: 1) { id rating duration nextEpisodeAt studios { name } videos { name url kind } related { relationKind relationText anime { $ANIME_FIELDS } } characterRoles { rolesRu rolesEn character { id name russian poster { mainUrl originalUrl } } } } }"
         val baseExtras = when (val res = executeRawGraphQl(gql)) {
             is AppResult.Error -> return@withContext res
             is AppResult.Success -> runCatching { parseRichExtras(json, res.data) }.getOrDefault(AnimeRichExtras())
@@ -425,6 +441,28 @@ class ShikimoriCatalogClient @Inject constructor(
                 RelatedAnimeItem(relationLabel = label, anime = relAnime)
             }.distinctBy { it.anime.id }
 
+            val characters = dto.characterRoles
+                .mapNotNull { role ->
+                    val ch = role.character ?: return@mapNotNull null
+                    if (ch.id.isBlank()) return@mapNotNull null
+                    val isMain = role.rolesEn.any { it.equals("Main", ignoreCase = true) } ||
+                        role.rolesRu.any { it.equals("Main", ignoreCase = true) || it.contains("Главн", ignoreCase = true) }
+                    val roleRu = if (isMain) "Главный" else "Второстепенный"
+                    val nameRu = ch.russian?.takeIf { it.isNotBlank() } ?: ch.name.ifBlank { return@mapNotNull null }
+                    val img = ch.poster?.mainUrl?.takeIf { it.isNotBlank() } ?: ch.poster?.originalUrl?.takeIf { it.isNotBlank() }
+                    AnimeCharacterItem(
+                        id = ch.id,
+                        nameRu = nameRu,
+                        nameOriginal = ch.name.takeIf { it.isNotBlank() },
+                        roleRu = roleRu,
+                        isMain = isMain,
+                        imageUrl = img,
+                    )
+                }
+                .distinctBy { it.id }
+                .sortedByDescending { it.isMain }
+                .take(16)
+
             return AnimeRichExtras(
                 studios = dto.studios.mapNotNull { it.name.takeIf(String::isNotBlank) }.distinct(),
                 ageRating = ageRating,
@@ -432,6 +470,7 @@ class ShikimoriCatalogClient @Inject constructor(
                 nextEpisodeAtIso = dto.nextEpisodeAt?.takeIf { it.isNotBlank() },
                 trailers = trailers,
                 related = related,
+                characters = characters,
             )
         }
 

@@ -25,6 +25,8 @@ import com.aninya.provider.api.ExtensionManager
 import com.aninya.provider.api.ProviderSearchHit
 import com.aninya.provider.api.SourceTitleMatcher
 import com.aninya.provider.api.VoiceoverExtractor
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -531,15 +533,84 @@ class CatalogRepository @Inject constructor(
             }
         }
 
-    suspend fun loadAnimeRichExtras(anime: Anime): AnimeRichExtras {
-        val shikiId = anime.shikimoriId ?: anime.malId ?: return AnimeRichExtras()
-        val extras = (shikimoriCatalogClient.fetchAnimeRichExtras(shikiId) as? AppResult.Success)?.data
-            ?: return AnimeRichExtras()
+    suspend fun loadAnimeRichExtras(anime: Anime): AnimeRichExtras = coroutineScope {
+        val shikiId = anime.shikimoriId ?: anime.malId ?: return@coroutineScope AnimeRichExtras()
+        val extrasDeferred = async {
+            (shikimoriCatalogClient.fetchAnimeRichExtras(shikiId) as? AppResult.Success)?.data
+                ?: AnimeRichExtras()
+        }
+        val seiyuuDeferred = async {
+            val mal = anime.malId ?: anime.shikimoriId
+            if (mal != null) aniListClient.fetchCharactersWithSeiyuu(mal) else emptyList()
+        }
+        val extras = extrasDeferred.await()
+        val aniChars = seiyuuDeferred.await()
+
+        val mergedCharacters = if (extras.characters.isNotEmpty()) {
+            extras.characters.map { ch ->
+                val normOrig = normalizeCharName(ch.nameOriginal ?: ch.nameRu)
+                val matchedVa = aniChars.firstOrNull { ac ->
+                    val normAc = normalizeCharName(ac.characterName)
+                    normAc == normOrig ||
+                        normAc.split(" ").toSet() == normOrig.split(" ").toSet() ||
+                        (normOrig.length >= 4 && normAc.contains(normOrig)) ||
+                        (normAc.length >= 4 && normOrig.contains(normAc))
+                }
+                if (matchedVa != null) {
+                    ch.copy(
+                        seiyuuName = matchedVa.seiyuuName,
+                        seiyuuImageUrl = matchedVa.seiyuuImageUrl,
+                    )
+                } else {
+                    ch
+                }
+            }
+        } else {
+            aniChars.mapIndexed { idx, ac ->
+                AnimeCharacterItem(
+                    id = "al_$idx",
+                    nameRu = ac.characterName,
+                    nameOriginal = ac.characterName,
+                    roleRu = if (ac.isMain) "Главный" else "Второстепенный",
+                    isMain = ac.isMain,
+                    imageUrl = ac.characterImageUrl,
+                    seiyuuName = ac.seiyuuName,
+                    seiyuuImageUrl = ac.seiyuuImageUrl,
+                )
+            }
+        }
+
         val toCache = extras.related.map { it.anime } + extras.similar
         if (toCache.isNotEmpty()) {
             cacheAnimeList(toCache)
         }
-        return extras
+        extras.copy(characters = mergedCharacters)
+    }
+
+    private fun normalizeCharName(raw: String): String =
+        raw.lowercase().replace(Regex("""[^a-zа-я0-9]+"""), " ").trim()
+
+    suspend fun markEpisodesWatchedUpTo(
+        animeId: String,
+        upToEpisode: Int,
+        providerId: String,
+        voiceover: String,
+    ) {
+        val now = System.currentTimeMillis()
+        for (ep in 1..upToEpisode.coerceAtLeast(1)) {
+            episodeProgressDao.upsert(
+                EpisodeProgressEntity(
+                    animeId = animeId,
+                    episodeNumber = ep,
+                    positionMs = 1_440_000L,
+                    durationMs = 1_440_000L,
+                    isWatched = true,
+                    lastProviderId = providerId,
+                    lastVoiceover = voiceover,
+                    watchedAt = now,
+                ),
+            )
+        }
     }
 
     /**

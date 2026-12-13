@@ -342,28 +342,47 @@ internal fun RatingAndProgressDialog(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun EpisodesToolbar(
     totalCount: Int,
     isGridMode: Boolean,
     isDescending: Boolean,
+    antiSpoilerMode: Boolean,
     onToggleGridMode: () -> Unit,
     onToggleSort: () -> Unit,
+    onToggleAntiSpoiler: () -> Unit,
+    onDownloadAll: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(
-            text = "Серий: $totalCount",
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "Серий: $totalCount",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedButton(
+                onClick = onDownloadAll,
+                shape = RoundedCornerShape(999.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+            ) {
+                Text("Скачать все", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             FilterChip(
                 selected = isDescending,
                 onClick = onToggleSort,
@@ -381,6 +400,11 @@ internal fun EpisodesToolbar(
                     )
                 },
                 label = { Text(if (isGridMode) "Список" else "Сетка") },
+            )
+            FilterChip(
+                selected = antiSpoilerMode,
+                onClick = onToggleAntiSpoiler,
+                label = { Text(if (antiSpoilerMode) "🛡️ Анти-спойлер вкл" else "🛡️ Анти-спойлер") },
             )
         }
     }
@@ -490,6 +514,10 @@ internal fun RichOverviewSection(
                     }
                 }
             }
+        }
+
+        if (extras.characters.isNotEmpty()) {
+            CharactersSeiyuuRail(characters = extras.characters)
         }
 
         if (anime.genres.isNotEmpty()) {

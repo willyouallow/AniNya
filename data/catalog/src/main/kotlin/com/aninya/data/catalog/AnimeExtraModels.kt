@@ -12,6 +12,17 @@ data class AnimeTrailer(
     val url: String,
 )
 
+data class AnimeCharacterItem(
+    val id: String,
+    val nameRu: String,
+    val nameOriginal: String? = null,
+    val roleRu: String = "Второстепенный",
+    val isMain: Boolean = false,
+    val imageUrl: String? = null,
+    val seiyuuName: String? = null,
+    val seiyuuImageUrl: String? = null,
+)
+
 data class AnimeRichExtras(
     val studios: List<String> = emptyList(),
     val ageRating: String? = null,
@@ -20,6 +31,7 @@ data class AnimeRichExtras(
     val trailers: List<AnimeTrailer> = emptyList(),
     val related: List<RelatedAnimeItem> = emptyList(),
     val similar: List<Anime> = emptyList(),
+    val characters: List<AnimeCharacterItem> = emptyList(),
 )
 
 data class PersonalRecommendations(

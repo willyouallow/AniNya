@@ -4,7 +4,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aninya.core.common.AppResult
 import com.aninya.core.database.dao.AnimeDao
+import com.aninya.core.database.dao.CollectionDao
+import com.aninya.core.database.dao.CollectionWithCountRow
 import com.aninya.core.database.dao.LibraryDao
+import com.aninya.core.database.entity.UserCollectionEntity
 import com.aninya.core.model.Anime
 import com.aninya.core.model.LibraryEntry
 import com.aninya.core.model.WatchStatus
@@ -13,10 +16,13 @@ import com.aninya.data.tracker.MultiTrackerSyncCoordinator
 import com.aninya.data.tracker.ShikimoriAccount
 import com.aninya.data.tracker.ShikimoriSyncRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -34,6 +40,8 @@ data class LibraryItemUi(
 
 data class LibraryUiState(
     val selectedStatus: WatchStatus = WatchStatus.WATCHING,
+    val selectedCollectionId: Long? = null,
+    val collections: List<CollectionWithCountRow> = emptyList(),
     val searchQuery: String = "",
     val sort: LibrarySort = LibrarySort.RECENT,
     val countsByStatus: Map<WatchStatus, Int> = emptyMap(),
@@ -44,16 +52,19 @@ data class LibraryUiState(
     val syncMessage: String? = null,
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class LibraryViewModel @Inject constructor(
     private val catalogRepository: CatalogRepository,
     private val libraryDao: LibraryDao,
     private val animeDao: AnimeDao,
+    private val collectionDao: CollectionDao,
     private val shikimoriSyncRepository: ShikimoriSyncRepository,
     private val multiTrackerSyncCoordinator: MultiTrackerSyncCoordinator,
 ) : ViewModel() {
 
     private val selectedStatus = MutableStateFlow(WatchStatus.WATCHING)
+    private val selectedCollectionId = MutableStateFlow<Long?>(null)
     private val searchQuery = MutableStateFlow("")
     private val sortOrder = MutableStateFlow(LibrarySort.RECENT)
     private val ftsMatchIds = MutableStateFlow<Set<String>?>(null)
@@ -62,11 +73,24 @@ class LibraryViewModel @Inject constructor(
 
     private val filterState = combine(
         selectedStatus,
+        selectedCollectionId,
         searchQuery,
         sortOrder,
         ftsMatchIds,
-    ) { status, query, sort, ftsIds ->
-        FilterSpec(status, query, sort, ftsIds)
+    ) { status, colId, query, sort, ftsIds ->
+        FilterSpec(status, colId, query, sort, ftsIds)
+    }
+
+    private val selectedCollectionAnimeIds = selectedCollectionId.flatMapLatest { colId ->
+        if (colId == null) flowOf(emptyList())
+        else collectionDao.observeAnimeIdsInCollection(colId)
+    }
+
+    private val collectionsState = combine(
+        collectionDao.observeAllWithCounts(),
+        selectedCollectionAnimeIds,
+    ) { cols, colAnimeIds ->
+        cols to colAnimeIds
     }
 
     private val syncState = combine(
@@ -82,46 +106,55 @@ class LibraryViewModel @Inject constructor(
         libraryDao.observeAll(),
         filterState,
         syncState,
-    ) { allEntries, filter, sync ->
+        collectionsState,
+    ) { allEntries, filter, sync, (collections, colAnimeIds) ->
         val counts = WatchStatus.entries.associateWith { st ->
             allEntries.count { it.status == st }
         }
-        val statusEntries = allEntries.filter { it.status == filter.status }
-        val resolved = statusEntries.map { entity ->
-            val animeEntity = animeDao.getById(entity.animeId)
-            LibraryItemUi(
-                entry = LibraryEntry(
-                    animeId = entity.animeId,
-                    status = entity.status,
-                    score = entity.score,
-                    watchedEpisodesCount = entity.watchedEpisodesCount,
-                    preferredProviderId = entity.preferredProviderId,
-                    preferredVoiceover = entity.preferredVoiceover,
-                    notifyNewEpisodes = entity.notifyNewEpisodes,
-                    lastNotifiedEpisode = entity.lastNotifiedEpisode,
-                    updatedAt = entity.updatedAt,
-                ),
-                anime = animeEntity?.let { a ->
-                    Anime(
-                        id = a.id,
-                        shikimoriId = a.shikimoriId,
-                        malId = a.malId,
-                        anilistId = a.anilistId,
-                        anilibertyId = a.anilibertyId,
-                        titleRu = a.titleRu,
-                        titleEn = a.titleEn,
-                        titleRomaji = a.titleRomaji,
-                        posterUrl = a.posterUrl,
-                        bannerUrl = a.bannerUrl,
-                        episodesTotal = a.episodesTotal,
-                        episodesAired = a.episodesAired,
-                        status = a.status,
-                        kind = a.kind,
-                        year = a.year,
-                        score = a.score,
-                    )
-                },
-            )
+        val entryByAnimeId = allEntries.associateBy { it.animeId }
+
+        val resolved: List<LibraryItemUi> = if (filter.collectionId != null) {
+            colAnimeIds.map { animeId ->
+                val entity = entryByAnimeId[animeId]
+                val animeEntity = animeDao.getById(animeId)
+                LibraryItemUi(
+                    entry = if (entity != null) {
+                        LibraryEntry(
+                            animeId = entity.animeId,
+                            status = entity.status,
+                            score = entity.score,
+                            watchedEpisodesCount = entity.watchedEpisodesCount,
+                            preferredProviderId = entity.preferredProviderId,
+                            preferredVoiceover = entity.preferredVoiceover,
+                            notifyNewEpisodes = entity.notifyNewEpisodes,
+                            lastNotifiedEpisode = entity.lastNotifiedEpisode,
+                            updatedAt = entity.updatedAt,
+                        )
+                    } else {
+                        LibraryEntry(animeId = animeId, status = WatchStatus.PLANNED)
+                    },
+                    anime = animeEntity?.toUiAnime(),
+                )
+            }
+        } else {
+            val statusEntries = allEntries.filter { it.status == filter.status }
+            statusEntries.map { entity ->
+                val animeEntity = animeDao.getById(entity.animeId)
+                LibraryItemUi(
+                    entry = LibraryEntry(
+                        animeId = entity.animeId,
+                        status = entity.status,
+                        score = entity.score,
+                        watchedEpisodesCount = entity.watchedEpisodesCount,
+                        preferredProviderId = entity.preferredProviderId,
+                        preferredVoiceover = entity.preferredVoiceover,
+                        notifyNewEpisodes = entity.notifyNewEpisodes,
+                        lastNotifiedEpisode = entity.lastNotifiedEpisode,
+                        updatedAt = entity.updatedAt,
+                    ),
+                    anime = animeEntity?.toUiAnime(),
+                )
+            }
         }
 
         val filtered = if (filter.query.isBlank()) {
@@ -145,6 +178,8 @@ class LibraryViewModel @Inject constructor(
 
         LibraryUiState(
             selectedStatus = filter.status,
+            selectedCollectionId = filter.collectionId,
+            collections = collections,
             searchQuery = filter.query,
             sort = filter.sort,
             countsByStatus = counts,
@@ -161,7 +196,34 @@ class LibraryViewModel @Inject constructor(
     )
 
     fun selectStatus(status: WatchStatus) {
+        selectedCollectionId.value = null
         selectedStatus.value = status
+    }
+
+    fun selectCollection(collectionId: Long?) {
+        selectedCollectionId.value = if (selectedCollectionId.value == collectionId) null else collectionId
+    }
+
+    fun createCollection(name: String, emoji: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            val id = collectionDao.insertCollection(
+                UserCollectionEntity(name = trimmed, emoji = emoji.ifBlank { "📁" }),
+            )
+            selectedCollectionId.value = id
+            syncMessage.value = "Создана коллекция «$trimmed»"
+        }
+    }
+
+    fun deleteCollection(collectionId: Long) {
+        viewModelScope.launch {
+            collectionDao.deleteCollection(collectionId)
+            if (selectedCollectionId.value == collectionId) {
+                selectedCollectionId.value = null
+            }
+            syncMessage.value = "Коллекция удалена"
+        }
     }
 
     fun selectSort(sort: LibrarySort) {
@@ -238,8 +300,28 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
+    private fun com.aninya.core.database.entity.AnimeEntity.toUiAnime(): Anime = Anime(
+        id = id,
+        shikimoriId = shikimoriId,
+        malId = malId,
+        anilistId = anilistId,
+        anilibertyId = anilibertyId,
+        titleRu = titleRu,
+        titleEn = titleEn,
+        titleRomaji = titleRomaji,
+        posterUrl = posterUrl,
+        bannerUrl = bannerUrl,
+        episodesTotal = episodesTotal,
+        episodesAired = episodesAired,
+        status = status,
+        kind = kind,
+        year = year,
+        score = score,
+    )
+
     private data class FilterSpec(
         val status: WatchStatus,
+        val collectionId: Long?,
         val query: String,
         val sort: LibrarySort,
         val ftsIds: Set<String>?,

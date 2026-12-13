@@ -28,6 +28,7 @@ data class UserPreferences(
     val trustedExtensionSignatures: Map<String, String> = emptyMap(),
     val githubUpdateRepo: String = "",
     val searchHistory: List<String> = emptyList(),
+    val antiSpoilerMode: Boolean = false,
 ) {
     companion object {
         val DEFAULT_VOICEOVER_PRIORITY = listOf(

@@ -50,9 +50,68 @@ private data class AniListCoverDto(
     val extraLarge: String? = null,
 )
 
+@Serializable
+private data class AniListCharsResponse(
+    val data: AniListCharsData? = null,
+)
+
+@Serializable
+private data class AniListCharsData(
+    val Media: AniListCharsMedia? = null,
+)
+
+@Serializable
+private data class AniListCharsMedia(
+    val characters: AniListCharConnection? = null,
+)
+
+@Serializable
+private data class AniListCharConnection(
+    val edges: List<AniListCharEdge> = emptyList(),
+)
+
+@Serializable
+private data class AniListCharEdge(
+    val role: String? = null,
+    val node: AniListCharNode? = null,
+    val voiceActors: List<AniListVoiceActorNode> = emptyList(),
+)
+
+@Serializable
+private data class AniListCharNode(
+    val id: Long = 0L,
+    val name: AniListNameNode? = null,
+    val image: AniListImageNode? = null,
+)
+
+@Serializable
+private data class AniListVoiceActorNode(
+    val id: Long = 0L,
+    val name: AniListNameNode? = null,
+    val image: AniListImageNode? = null,
+)
+
+@Serializable
+private data class AniListNameNode(
+    val full: String? = null,
+)
+
+@Serializable
+private data class AniListImageNode(
+    val medium: String? = null,
+)
+
+data class AniListCharacterSeiyuu(
+    val characterName: String,
+    val characterImageUrl: String?,
+    val isMain: Boolean,
+    val seiyuuName: String?,
+    val seiyuuImageUrl: String?,
+)
+
 /**
- * Клиент AniList GraphQL: обогащает карточки панорамными HD-баннерами для Hero/Details
- * и служит международным fallback-каталогом при блокировках в РФ.
+ * Клиент AniList GraphQL: обогащает карточки панорамными HD-баннерами для Hero/Details,
+ * подтягивает японских сэйю для персонажей и служит международным fallback-каталогом.
  */
 @Singleton
 class AniListClient @Inject constructor(
@@ -96,5 +155,56 @@ class AniListClient @Inject constructor(
                 )
             }
         }.getOrNull()
+    }
+
+    suspend fun fetchCharactersWithSeiyuu(malId: Long): List<AniListCharacterSeiyuu> = withContext(ioDispatcher) {
+        val url = mirrorConfigManager.getCurrentMirrors().anilistGraphQlUrl
+        val query = """
+            query (${'$'}malId: Int) {
+              Media(idMal: ${'$'}malId, type: ANIME) {
+                characters(sort: [ROLE, RELEVANCE], perPage: 16) {
+                  edges {
+                    role
+                    node {
+                      id
+                      name { full }
+                      image { medium }
+                    }
+                    voiceActors(language: JAPANESE, sort: RELEVANCE) {
+                      id
+                      name { full }
+                      image { medium }
+                    }
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+        val payload = json.encodeToString(
+            AniListGraphQlRequest(query = query, variables = mapOf("malId" to malId)),
+        )
+        runCatching {
+            val request = Request.Builder()
+                .url(url)
+                .post(payload.toRequestBody(jsonMediaType))
+                .header("Accept", "application/json")
+                .build()
+            okHttpClient.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching emptyList()
+                val edges = json.decodeFromString<AniListCharsResponse>(resp.body.string())
+                    .data?.Media?.characters?.edges.orEmpty()
+                edges.mapNotNull { edge ->
+                    val charName = edge.node?.name?.full?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    val va = edge.voiceActors.firstOrNull()
+                    AniListCharacterSeiyuu(
+                        characterName = charName,
+                        characterImageUrl = edge.node.image?.medium,
+                        isMain = edge.role.equals("MAIN", ignoreCase = true),
+                        seiyuuName = va?.name?.full?.takeIf { it.isNotBlank() },
+                        seiyuuImageUrl = va?.image?.medium,
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 }
