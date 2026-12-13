@@ -122,38 +122,38 @@ fun DynamicPosterTheme(
     content: @Composable () -> Unit,
 ) {
     val base = if (oledDarkMode) AniNyaOledColorScheme else AniNyaSoftDarkColorScheme
-    val targetScheme: ColorScheme = if (!enabled || seedColorArgb == null) {
-        base
-    } else {
-        val seed = Color(seedColorArgb)
-        val tintedPrimary = lerp(seed, Color.White, 0.45f)
-        val tintedContainer = lerp(seed, AniNyaTokens.OledBackground, 0.72f)
-        val tintedBackground = if (oledDarkMode) {
-            lerp(seed, AniNyaTokens.OledBackground, 0.92f)
+    val targetScheme: ColorScheme = androidx.compose.runtime.remember(seedColorArgb, enabled, oledDarkMode) {
+        if (!enabled || seedColorArgb == null) {
+            base
         } else {
-            lerp(seed, Color(0xFF12121A), 0.85f)
+            val seed = Color(seedColorArgb)
+            val tintedPrimary = lerp(seed, Color.White, 0.45f)
+            val tintedContainer = lerp(seed, AniNyaTokens.OledBackground, 0.72f)
+            val tintedBackground = if (oledDarkMode) {
+                lerp(seed, AniNyaTokens.OledBackground, 0.92f)
+            } else {
+                lerp(seed, Color(0xFF12121A), 0.85f)
+            }
+            val tintedSurface = lerp(seed, AniNyaTokens.DeepSurface, 0.88f)
+            base.copy(
+                primary = tintedPrimary,
+                primaryContainer = tintedContainer,
+                background = tintedBackground,
+                surface = tintedSurface,
+                surfaceContainer = lerp(seed, AniNyaTokens.ElevatedSurface, 0.88f),
+            )
         }
-        val tintedSurface = lerp(seed, AniNyaTokens.DeepSurface, 0.88f)
-        base.copy(
-            primary = tintedPrimary,
-            primaryContainer = tintedContainer,
-            background = tintedBackground,
-            surface = tintedSurface,
-            surfaceContainer = lerp(seed, AniNyaTokens.ElevatedSurface, 0.88f),
-        )
     }
 
-    val animatedPrimary by animateColorAsState(targetScheme.primary, tween(450), label = "primary")
-    val animatedContainer by animateColorAsState(targetScheme.primaryContainer, tween(450), label = "container")
-    val animatedBackground by animateColorAsState(targetScheme.background, tween(450), label = "bg")
-    val animatedSurface by animateColorAsState(targetScheme.surface, tween(450), label = "surface")
+    val animatedPrimary by animateColorAsState(targetScheme.primary, tween(200), label = "primary")
+    val animatedContainer by animateColorAsState(targetScheme.primaryContainer, tween(200), label = "container")
+    val animatedBackground by animateColorAsState(targetScheme.background, tween(200), label = "bg")
 
     MaterialTheme(
         colorScheme = targetScheme.copy(
             primary = animatedPrimary,
             primaryContainer = animatedContainer,
             background = animatedBackground,
-            surface = animatedSurface,
         ),
         typography = AniNyaTypography,
         content = content,

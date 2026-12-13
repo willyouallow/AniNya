@@ -40,22 +40,24 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
 import com.aninya.core.designsystem.component.AniNyaWatchPillButton
 import com.aninya.core.designsystem.component.HomeShimmerSkeleton
 import com.aninya.core.designsystem.component.RatingPill
-import com.aninya.core.designsystem.component.aninyaSharedPoster
 import com.aninya.core.designsystem.theme.AniNyaTokens
 import com.aninya.core.model.Anime
 import com.aninya.core.model.AnimeStatus
@@ -69,6 +71,7 @@ fun HomeScreen(
     onAnimeClick: (String) -> Unit,
     onContinueClick: (animeId: String, episodeNumber: Int) -> Unit,
     onOpenCatalog: () -> Unit,
+    onOpenSchedule: () -> Unit = onOpenCatalog,
     onOpenMoodSwiper: () -> Unit = {},
     onOpenTraceSearch: () -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel(),
@@ -110,10 +113,10 @@ fun HomeScreen(
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 28.dp),
-                    verticalArrangement = Arrangement.spacedBy(22.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
                 ) {
                     if (state.heroItems.isNotEmpty()) {
-                        item(key = "hero_carousel") {
+                        item(key = "hero_carousel", contentType = "hero") {
                             HeroCarousel(
                                 items = state.heroItems,
                                 onAnimeClick = onAnimeClick,
@@ -121,8 +124,8 @@ fun HomeScreen(
                         }
                     }
 
-                    // Быстрые действия: Свайпер настроения + Поиск по кадру + Случайное
-                    item(key = "quick_actions") {
+                    // Быстрые инструменты открытия: Свайпер + Поиск по кадру + Случайное
+                    item(key = "quick_actions", contentType = "quick_actions") {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -164,7 +167,7 @@ fun HomeScreen(
                     }
 
                     if (state.continueWatching.isNotEmpty()) {
-                        item(key = "continue") {
+                        item(key = "continue", contentType = "continue_rail") {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 SectionHeader(
                                     title = "Продолжить просмотр",
@@ -174,7 +177,11 @@ fun HomeScreen(
                                     contentPadding = PaddingValues(horizontal = 16.dp),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    items(state.continueWatching, key = { "${it.anime.id}_${it.progress.episodeNumber}" }) { item ->
+                                    items(
+                                        items = state.continueWatching,
+                                        key = { "${it.anime.id}_${it.progress.episodeNumber}" },
+                                        contentType = { "continue_card" },
+                                    ) { item ->
                                         ContinueWatchingCard(
                                             item = item,
                                             onClick = { onContinueClick(item.anime.id, item.progress.episodeNumber) },
@@ -186,12 +193,12 @@ fun HomeScreen(
                     }
 
                     if (state.airingToday.isNotEmpty()) {
-                        item(key = "airing_today") {
+                        item(key = "airing_today", contentType = "poster_rail") {
                             AnimePosterRail(
                                 title = "Выходит сегодня",
                                 subtitle = "Свежие серии по расписанию",
                                 actionLabel = "Календарь",
-                                onActionClick = onOpenCatalog,
+                                onActionClick = onOpenSchedule,
                                 items = state.airingToday,
                                 keyPrefix = "today",
                                 onAnimeClick = onAnimeClick,
@@ -274,13 +281,15 @@ private fun HeroCarousel(
 ) {
     val pagerState = rememberPagerState(pageCount = { items.size })
 
-    // Плавное авто-перелистывание карусели каждые 6 секунд
+    // Плавное авто-перелистывание карусели (на паузе, пока пользователь листает вручную)
     LaunchedEffect(items.size) {
         if (items.size > 1) {
             while (true) {
                 delay(6_000L)
-                val next = (pagerState.currentPage + 1) % items.size
-                pagerState.animateScrollToPage(next)
+                if (!pagerState.isScrollInProgress) {
+                    val next = (pagerState.currentPage + 1) % items.size
+                    pagerState.animateScrollToPage(next)
+                }
             }
         }
     }
@@ -293,6 +302,7 @@ private fun HeroCarousel(
             state = pagerState,
             contentPadding = PaddingValues(horizontal = 16.dp),
             pageSpacing = 12.dp,
+            beyondViewportPageCount = 1,
             modifier = Modifier.fillMaxWidth(),
         ) { page ->
             val anime = items[page]
@@ -333,15 +343,23 @@ private fun HeroBannerCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val imageUrl = anime.bannerUrl ?: anime.posterUrl
+    val heroRequest = remember(imageUrl) {
+        ImageRequest.Builder(context)
+            .data(imageUrl)
+            .size(800, 460)
+            .build()
+    }
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(265.dp)
+            .height(255.dp)
             .clip(RoundedCornerShape(24.dp))
             .clickable(onClick = onClick),
     ) {
         AsyncImage(
-            model = anime.bannerUrl ?: anime.posterUrl,
+            model = heroRequest,
             contentDescription = anime.titleRu,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
@@ -400,14 +418,16 @@ private fun HeroBannerCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                val meta = buildList {
-                    anime.genres.firstOrNull()?.let { add(it) }
-                    anime.year?.let { add(it.toString()) }
-                    anime.episodesAired?.let { ep ->
-                        val total = anime.episodesTotal?.let { "/$it" } ?: ""
-                        add("$ep$total сер.")
-                    }
-                }.joinToString(" • ")
+                val meta = remember(anime.id, anime.episodesAired) {
+                    buildList {
+                        anime.genres.firstOrNull()?.let { add(it) }
+                        anime.year?.let { add(it.toString()) }
+                        anime.episodesAired?.let { ep ->
+                            val total = anime.episodesTotal?.let { "/$it" } ?: ""
+                            add("$ep$total сер.")
+                        }
+                    }.joinToString(" • ")
+                }
                 if (meta.isNotBlank()) {
                     Surface(
                         shape = RoundedCornerShape(999.dp),
@@ -454,7 +474,11 @@ private fun AnimePosterRail(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            items(items, key = { "${keyPrefix}_${it.id}" }) { anime ->
+            items(
+                items = items,
+                key = { "${keyPrefix}_${it.id}" },
+                contentType = { "poster_card" },
+            ) { anime ->
                 AnimePosterCard(
                     anime = anime,
                     onClick = { onAnimeClick(anime.id) },
@@ -469,6 +493,14 @@ private fun ContinueWatchingCard(
     item: ContinueWatchingItem,
     onClick: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val thumbUrl = item.anime.bannerUrl ?: item.anime.posterUrl
+    val thumbRequest = remember(thumbUrl) {
+        ImageRequest.Builder(context)
+            .data(thumbUrl)
+            .size(480, 270)
+            .build()
+    }
     Card(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
@@ -482,7 +514,7 @@ private fun ContinueWatchingCard(
                     .aspectRatio(16f / 9f),
             ) {
                 AsyncImage(
-                    model = item.anime.bannerUrl ?: item.anime.posterUrl,
+                    model = thumbRequest,
                     contentDescription = item.anime.titleRu,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -546,9 +578,16 @@ private fun AnimePosterCard(
     anime: Anime,
     onClick: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val posterRequest = remember(anime.posterUrl) {
+        ImageRequest.Builder(context)
+            .data(anime.posterUrl)
+            .size(300, 420)
+            .build()
+    }
     Column(
         modifier = Modifier
-            .width(126.dp)
+            .width(124.dp)
             .clickable(onClick = onClick),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -560,12 +599,10 @@ private fun AnimePosterCard(
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh),
         ) {
             AsyncImage(
-                model = anime.posterUrl,
+                model = posterRequest,
                 contentDescription = anime.titleRu,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .aninyaSharedPoster(anime.id),
+                modifier = Modifier.fillMaxSize(),
             )
             anime.score?.let { score ->
                 RatingPill(

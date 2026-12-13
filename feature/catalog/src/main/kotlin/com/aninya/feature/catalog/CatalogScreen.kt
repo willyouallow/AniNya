@@ -73,6 +73,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -81,8 +82,8 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
 import com.aninya.core.designsystem.component.RatingPill
-import com.aninya.core.designsystem.component.aninyaSharedPoster
 import com.aninya.core.designsystem.theme.AniNyaTokens
 import com.aninya.core.model.Anime
 import com.aninya.core.model.AnimeKind
@@ -123,6 +124,7 @@ fun CatalogScreen(
     onAnimeClick: (String) -> Unit,
     onOpenTraceSearch: () -> Unit = {},
     searchFocusRequestId: Int = 0,
+    openScheduleRequestId: Int = 0,
     viewModel: CatalogViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -131,6 +133,12 @@ fun CatalogScreen(
     LaunchedEffect(searchFocusRequestId) {
         if (searchFocusRequestId > 0) {
             viewModel.selectTab(CatalogTab.CATALOG)
+        }
+    }
+
+    LaunchedEffect(openScheduleRequestId) {
+        if (openScheduleRequestId > 0) {
+            viewModel.selectTab(CatalogTab.SCHEDULE)
         }
     }
 
@@ -177,7 +185,6 @@ fun CatalogScreen(
                 onToggleMovies = viewModel::toggleQuickMovies,
                 onToggleYear = viewModel::toggleQuickYear,
                 onResetFilters = viewModel::resetFilters,
-                onPickRandom = { viewModel.pickRandomAnime(onAnimeClick) },
                 onRefresh = viewModel::refresh,
                 onLoadNextPage = viewModel::loadNextPage,
                 onAnimeClick = onAnimeClick,
@@ -213,7 +220,6 @@ private fun CatalogBrowseContent(
     onToggleMovies: () -> Unit,
     onToggleYear: (Int) -> Unit,
     onResetFilters: () -> Unit,
-    onPickRandom: () -> Unit,
     onRefresh: () -> Unit,
     onLoadNextPage: () -> Unit,
     onAnimeClick: (String) -> Unit,
@@ -313,31 +319,16 @@ private fun CatalogBrowseContent(
             }
         }
 
-        // Быстрая панель: источник (Вся база / AniLiberty) + быстрые фильтры + Случайное
+        // Быстрая панель: источник (Вся база / AniLiberty) + быстрые фильтры
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            items(CatalogSourceMode.entries) { mode ->
+            items(CatalogSourceMode.entries, key = { it.name }) { mode ->
                 FilterChip(
                     selected = filter.sourceMode == mode,
                     onClick = { onSelectSourceMode(mode) },
                     label = { Text(mode.label) },
-                )
-            }
-            item(key = "random_chip") {
-                FilterChip(
-                    selected = false,
-                    onClick = onPickRandom,
-                    enabled = !state.isPickingRandom,
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Rounded.Casino,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    },
-                    label = { Text(if (state.isPickingRandom) "..." else "Случайное") },
                 )
             }
             item(key = "ongoing_chip") {
@@ -478,7 +469,11 @@ private fun CatalogBrowseContent(
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        items(state.items, key = { it.id }) { anime ->
+                        items(
+                            items = state.items,
+                            key = { it.id },
+                            contentType = { "catalog_grid_card" },
+                        ) { anime ->
                             CatalogGridCard(anime = anime, onClick = { onAnimeClick(anime.id) })
                         }
 
@@ -852,6 +847,13 @@ private fun CatalogGridCard(
     anime: Anime,
     onClick: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val posterRequest = remember(anime.posterUrl) {
+        ImageRequest.Builder(context)
+            .data(anime.posterUrl)
+            .size(300, 420)
+            .build()
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -866,12 +868,10 @@ private fun CatalogGridCard(
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh),
         ) {
             AsyncImage(
-                model = anime.posterUrl,
+                model = posterRequest,
                 contentDescription = anime.titleRu,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .aninyaSharedPoster(anime.id),
+                modifier = Modifier.fillMaxSize(),
             )
             if (anime.status == AnimeStatus.ONGOING) {
                 Surface(

@@ -56,6 +56,26 @@ fun Modifier.aninyaShimmer(): Modifier = composed {
 
 @Composable
 fun HomeShimmerSkeleton(modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "home_shimmer")
+    val translate by transition.animateFloat(
+        initialValue = -300f,
+        targetValue = 1100f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1100, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "home_shimmer_x",
+    )
+    val shimmerBrush = Brush.linearGradient(
+        colors = listOf(
+            Color(0xFF151521),
+            Color(0xFF232336),
+            Color(0xFF151521),
+        ),
+        start = Offset(translate, 0f),
+        end = Offset(translate + 320f, 180f),
+    )
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(vertical = 8.dp),
@@ -67,9 +87,9 @@ fun HomeShimmerSkeleton(modifier: Modifier = Modifier) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
-                    .height(270.dp)
+                    .height(265.dp)
                     .clip(RoundedCornerShape(24.dp))
-                    .aninyaShimmer(),
+                    .background(shimmerBrush),
             )
         }
         items(3) {
@@ -80,14 +100,14 @@ fun HomeShimmerSkeleton(modifier: Modifier = Modifier) {
                         .width(170.dp)
                         .height(22.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .aninyaShimmer(),
+                        .background(shimmerBrush),
                 )
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     userScrollEnabled = false,
                 ) {
-                    items(5) {
+                    items(4) {
                         Column(
                             modifier = Modifier.width(126.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -97,14 +117,14 @@ fun HomeShimmerSkeleton(modifier: Modifier = Modifier) {
                                     .fillMaxWidth()
                                     .aspectRatio(0.7f)
                                     .clip(RoundedCornerShape(16.dp))
-                                    .aninyaShimmer(),
+                                    .background(shimmerBrush),
                             )
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth(0.85f)
                                     .height(14.dp)
                                     .clip(RoundedCornerShape(6.dp))
-                                    .aninyaShimmer(),
+                                    .background(shimmerBrush),
                             )
                         }
                     }

@@ -17,51 +17,56 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Backup
-import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
 import com.aninya.core.model.WatchStatus
 
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.material.icons.rounded.CreateNewFolder
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material3.Button
-import androidx.compose.material3.Surface
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.window.Dialog
 
 private val STATUS_LABELS = mapOf(
     WatchStatus.WATCHING to "Смотрю",
@@ -78,12 +83,11 @@ private val LIBRARY_COLLECTION_EMOJIS = listOf("📁", "❤️", "🔥", "🌙",
 fun LibraryScreen(
     onAnimeClick: (String) -> Unit,
     onOpenSyncAndBackup: () -> Unit,
-    onOpenDownloads: () -> Unit = {},
-    onOpenProfileStats: () -> Unit = {},
     viewModel: LibraryViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var createCollectionDialogOpen by remember { mutableStateOf(false) }
+    var sortMenuExpanded by remember { mutableStateOf(false) }
 
     if (createCollectionDialogOpen) {
         var name by remember { mutableStateOf("") }
@@ -143,88 +147,81 @@ fun LibraryScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Поиск по локальной базе (FTS4)
-        OutlinedTextField(
-            value = state.searchQuery,
-            onValueChange = viewModel::updateSearchQuery,
-            placeholder = { Text("Поиск по библиотеке (FTS)…") },
-            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-            trailingIcon = {
-                if (state.searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { viewModel.updateSearchQuery("") }) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Очистить")
-                    }
-                }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(999.dp),
+        // Компактная строка поиска + кнопки синхронизации и сортировки (без дублей с вкладкой «Ещё»)
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-        )
-
-        // Быстрые действия: Статистика + Загрузки + Shikimori Sync + Импорт/Бекап + Сортировка
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            item {
-                AssistChip(
-                    onClick = onOpenProfileStats,
-                    label = { Text("Статистика") },
-                    leadingIcon = {
-                        Icon(Icons.Rounded.BarChart, contentDescription = null, modifier = Modifier.size(18.dp))
-                    },
-                )
-            }
-            item {
-                AssistChip(
-                    onClick = onOpenDownloads,
-                    label = { Text("Загрузки") },
-                    leadingIcon = {
-                        Icon(Icons.Rounded.DownloadDone, contentDescription = null, modifier = Modifier.size(18.dp))
-                    },
-                )
-            }
-            item {
-                AssistChip(
+            OutlinedTextField(
+                value = state.searchQuery,
+                onValueChange = viewModel::updateSearchQuery,
+                placeholder = { Text("Поиск по моим спискам…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (state.searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { viewModel.updateSearchQuery("") }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Очистить")
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier.weight(1f),
+            )
+
+            BadgedBox(
+                badge = {
+                    if (state.pendingSyncCount > 0) {
+                        Badge { Text(state.pendingSyncCount.toString()) }
+                    }
+                },
+            ) {
+                FilledTonalIconButton(
                     onClick = {
                         if (state.shikimoriAccount != null) viewModel.syncNow() else onOpenSyncAndBackup()
                     },
-                    label = {
-                        val label = when {
-                            state.isSyncing -> "Синхронизация…"
-                            state.shikimoriAccount != null && state.pendingSyncCount > 0 ->
-                                "Shikimori (${state.pendingSyncCount})"
-                            state.shikimoriAccount != null -> "Синхр. ${state.shikimoriAccount!!.nickname}"
-                            else -> "Войти в Shikimori"
-                        }
-                        Text(label)
-                    },
-                    leadingIcon = {
-                        if (state.isSyncing) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
-                        }
-                    },
-                )
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    if (state.isSyncing) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(
+                            Icons.Rounded.Sync,
+                            contentDescription = if (state.shikimoriAccount != null) "Синхронизировать" else "Подключить трекер",
+                        )
+                    }
+                }
             }
-            item {
-                AssistChip(
-                    onClick = onOpenSyncAndBackup,
-                    label = { Text("Импорт / Бекап") },
-                    leadingIcon = {
-                        Icon(Icons.Rounded.Backup, contentDescription = null, modifier = Modifier.size(18.dp))
-                    },
-                )
-            }
-            items(LibrarySort.entries) { sortOption ->
-                FilterChip(
-                    selected = state.sort == sortOption,
-                    onClick = { viewModel.selectSort(sortOption) },
-                    label = { Text(sortOption.label) },
-                )
+
+            Box {
+                FilledTonalIconButton(
+                    onClick = { sortMenuExpanded = true },
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Сортировка")
+                }
+                DropdownMenu(
+                    expanded = sortMenuExpanded,
+                    onDismissRequest = { sortMenuExpanded = false },
+                ) {
+                    LibrarySort.entries.forEach { sortOption ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (state.sort == sortOption) "✓ ${sortOption.label}" else sortOption.label,
+                                    fontWeight = if (state.sort == sortOption) FontWeight.Bold else FontWeight.Normal,
+                                )
+                            },
+                            onClick = {
+                                viewModel.selectSort(sortOption)
+                                sortMenuExpanded = false
+                            },
+                        )
+                    }
+                }
             }
         }
 
@@ -250,7 +247,7 @@ fun LibraryScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            items(WatchStatus.entries) { status ->
+            items(WatchStatus.entries, key = { it.name }) { status ->
                 val count = state.countsByStatus[status] ?: 0
                 FilterChip(
                     selected = state.selectedCollectionId == null && state.selectedStatus == status,
@@ -329,7 +326,11 @@ fun LibraryScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    items(state.items, key = { it.entry.animeId }) { item ->
+                    items(
+                        items = state.items,
+                        key = { it.entry.animeId },
+                        contentType = { "library_entry" },
+                    ) { item ->
                         LibraryEntryCard(
                             item = item,
                             onClick = { onAnimeClick(item.entry.animeId) },
@@ -348,6 +349,14 @@ private fun LibraryEntryCard(
     onClick: () -> Unit,
     onIncrementEpisode: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val posterUrl = item.anime?.posterUrl
+    val thumbRequest = remember(posterUrl) {
+        ImageRequest.Builder(context)
+            .data(posterUrl)
+            .size(180, 250)
+            .build()
+    }
     val total = item.anime?.episodesTotal
     val watched = item.entry.watchedEpisodesCount
     val canIncrement = item.anime != null &&
@@ -370,7 +379,7 @@ private fun LibraryEntryCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             AsyncImage(
-                model = item.anime?.posterUrl,
+                model = thumbRequest,
                 contentDescription = item.anime?.titleRu,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier

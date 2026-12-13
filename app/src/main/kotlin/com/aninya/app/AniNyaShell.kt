@@ -1,7 +1,11 @@
 package com.aninya.app
 
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,14 +23,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.ImageSearch
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Palette
@@ -41,7 +43,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -61,8 +62,6 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import coil3.compose.AsyncImage
 import com.aninya.core.designsystem.component.AniNyaBrandLogo
-import com.aninya.core.designsystem.component.LocalAniNyaAnimatedVisibilityScope
-import com.aninya.core.designsystem.component.LocalAniNyaSharedTransitionScope
 import com.aninya.core.designsystem.component.NetworkShieldBadge
 import com.aninya.core.model.Anime4kPreset
 import com.aninya.core.model.DohProvider
@@ -133,7 +132,6 @@ private enum class TopDestination(
     MORE("Ещё", Icons.Rounded.Menu),
 }
 
-@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun AniNyaShell(
     state: AppShellUiState,
@@ -210,134 +208,143 @@ fun AniNyaShell(
         }
     }
 
-    SharedTransitionLayout {
-        CompositionLocalProvider(LocalAniNyaSharedTransitionScope provides this) {
-            NavHost(
-                navController = navController,
-                startDestination = MainTabsRoute,
-            ) {
-                composable<MainTabsRoute> {
-                    CompositionLocalProvider(LocalAniNyaAnimatedVisibilityScope provides this) {
-                        MainTabsScaffold(
-                            state = state,
-                            onOpenDetails = { animeId -> navController.navigate(DetailsRoute(animeId)) },
-                            onOpenPlayer = { animeId, ep -> navController.navigate(PlayerRoute(animeId, ep)) },
-                            onOpenMoodSwiper = { navController.navigate(MoodSwiperRoute) },
-                            onOpenTraceSearch = { navController.navigate(TraceSearchRoute()) },
-                            onOpenExtensions = { navController.navigate(ExtensionsRoute) },
-                            onOpenSyncBackup = { navController.navigate(SyncBackupRoute) },
-                            onOpenDownloads = { navController.navigate(DownloadsRoute) },
-                            onOpenProfileStats = { navController.navigate(ProfileStatsRoute) },
-                            onOpenAppearancePlayer = { navController.navigate(AppearancePlayerRoute) },
-                            onOpenNetworkSettings = { navController.navigate(NetworkSettingsRoute) },
-                            onOpenAboutUpdates = { navController.navigate(AboutUpdatesRoute) },
-                        )
-                    }
-                }
-                composable<DetailsRoute> { backStackEntry ->
-                    val route = backStackEntry.toRoute<DetailsRoute>()
-                    CompositionLocalProvider(LocalAniNyaAnimatedVisibilityScope provides this) {
-                        DetailsScreen(
-                            animeId = route.animeId,
-                            onBack = { navController.popBackStack() },
-                            onWatchEpisode = { id, ep, providerId, voiceover ->
-                                navController.navigate(PlayerRoute(id, ep, providerId, voiceover))
-                            },
-                            onOpenAnime = { nextAnimeId ->
-                                navController.navigate(DetailsRoute(nextAnimeId))
-                            },
-                        )
-                    }
-                }
-                composable<PlayerRoute> { backStackEntry ->
-                    val route = backStackEntry.toRoute<PlayerRoute>()
-                    PlayerScreen(
-                        animeId = route.animeId,
-                        episodeNumber = route.episodeNumber,
-                        providerId = route.providerId,
-                        voiceover = route.voiceover,
-                        initialRoomCode = route.roomCode,
-                        onBack = { navController.popBackStack() },
-                        isInPictureInPicture = isInPictureInPicture,
-                        onRegisterUserLeaveHint = onRegisterUserLeaveHint,
-                    )
-                }
-                composable<TraceSearchRoute> { backStackEntry ->
-                    val route = backStackEntry.toRoute<TraceSearchRoute>()
-                    TraceSearchScreen(
-                        initialImageUri = route.initialImageUri,
-                        onBack = { navController.popBackStack() },
-                        onOpenAnime = { animeId -> navController.navigate(DetailsRoute(animeId)) },
-                        onWatchEpisode = { id, ep -> navController.navigate(PlayerRoute(id, ep)) },
-                    )
-                }
-                composable<MoodSwiperRoute> {
-                    MoodSwiperScreen(
-                        onBack = { navController.popBackStack() },
-                        onOpenAnime = { animeId -> navController.navigate(DetailsRoute(animeId)) },
-                    )
-                }
-                composable<ExtensionsRoute> {
-                    ExtensionsScreen(onBack = { navController.popBackStack() })
-                }
-                composable<SyncBackupRoute> {
-                    SyncAndBackupScreen(
-                        onBack = { navController.popBackStack() },
-                        pendingTrackerAuth = pendingTrackerAuth,
-                        onConsumeTrackerAuth = onConsumeTrackerAuth,
-                    )
-                }
-                composable<DownloadsRoute> {
-                    DownloadsScreen(
-                        onBack = { navController.popBackStack() },
-                        onPlayOffline = { id, ep, providerId, voiceover ->
-                            navController.navigate(PlayerRoute(id, ep, providerId, voiceover))
-                        },
-                    )
-                }
-                composable<ProfileStatsRoute> {
-                    ProfileStatsScreen(
-                        onBack = { navController.popBackStack() },
-                        onOpenSyncAndBackup = { navController.navigate(SyncBackupRoute) },
-                        onOpenAnime = { animeId -> navController.navigate(DetailsRoute(animeId)) },
-                        onWatchHistoryItem = { id, ep, providerId, voiceover ->
-                            navController.navigate(PlayerRoute(id, ep, providerId, voiceover))
-                        },
-                    )
-                }
-                composable<AppearancePlayerRoute> {
-                    AppearancePlayerSettingsScreen(
-                        state = state,
-                        onBack = { navController.popBackStack() },
-                        onToggleOled = onToggleOled,
-                        onToggleDynamicPoster = onToggleDynamicPoster,
-                        onSelectAnime4k = onSelectAnime4k,
-                        onToggleAutoSkipOpening = onToggleAutoSkipOpening,
-                        onToggleAutoSkipEnding = onToggleAutoSkipEnding,
-                    )
-                }
-                composable<NetworkSettingsRoute> {
-                    NetworkSettingsScreen(
-                        state = state,
-                        onBack = { navController.popBackStack() },
-                        onSelectDoh = onSelectDoh,
-                        onSaveProxy = onSaveProxy,
-                        onProbeMirrors = onProbeMirrors,
-                    )
-                }
-                composable<AboutUpdatesRoute> {
-                    AboutUpdatesScreen(
-                        state = state,
-                        onBack = { navController.popBackStack() },
-                        onCheckForUpdates = onCheckForUpdates,
-                        onInstallUpdate = onInstallUpdate,
-                        onReopenOnboarding = {
-                            navController.popBackStack()
-                            onReopenOnboarding()
-                        },
-                    )
-                }
-            }
+    NavHost(
+        navController = navController,
+        startDestination = MainTabsRoute,
+        enterTransition = {
+            slideInHorizontally(animationSpec = tween(220)) { it / 6 } + fadeIn(animationSpec = tween(180))
+        },
+        exitTransition = {
+            fadeOut(animationSpec = tween(120))
+        },
+        popEnterTransition = {
+            fadeIn(animationSpec = tween(150))
+        },
+        popExitTransition = {
+            slideOutHorizontally(animationSpec = tween(200)) { it / 6 } + fadeOut(animationSpec = tween(150))
+        },
+    ) {
+        composable<MainTabsRoute> {
+            MainTabsScaffold(
+                state = state,
+                onOpenDetails = { animeId -> navController.navigate(DetailsRoute(animeId)) },
+                onOpenPlayer = { animeId, ep -> navController.navigate(PlayerRoute(animeId, ep)) },
+                onOpenMoodSwiper = { navController.navigate(MoodSwiperRoute) },
+                onOpenTraceSearch = { navController.navigate(TraceSearchRoute()) },
+                onOpenExtensions = { navController.navigate(ExtensionsRoute) },
+                onOpenSyncBackup = { navController.navigate(SyncBackupRoute) },
+                onOpenDownloads = { navController.navigate(DownloadsRoute) },
+                onOpenProfileStats = { navController.navigate(ProfileStatsRoute) },
+                onOpenAppearancePlayer = { navController.navigate(AppearancePlayerRoute) },
+                onOpenNetworkSettings = { navController.navigate(NetworkSettingsRoute) },
+                onOpenAboutUpdates = { navController.navigate(AboutUpdatesRoute) },
+            )
+        }
+        composable<DetailsRoute> { backStackEntry ->
+            val route = backStackEntry.toRoute<DetailsRoute>()
+            DetailsScreen(
+                animeId = route.animeId,
+                onBack = { navController.popBackStack() },
+                onWatchEpisode = { id, ep, providerId, voiceover ->
+                    navController.navigate(PlayerRoute(id, ep, providerId, voiceover))
+                },
+                onOpenAnime = { nextAnimeId ->
+                    navController.navigate(DetailsRoute(nextAnimeId))
+                },
+            )
+        }
+        composable<PlayerRoute>(
+            enterTransition = { fadeIn(animationSpec = tween(160)) },
+            exitTransition = { fadeOut(animationSpec = tween(140)) },
+            popEnterTransition = { fadeIn(animationSpec = tween(140)) },
+            popExitTransition = { fadeOut(animationSpec = tween(140)) },
+        ) { backStackEntry ->
+            val route = backStackEntry.toRoute<PlayerRoute>()
+            PlayerScreen(
+                animeId = route.animeId,
+                episodeNumber = route.episodeNumber,
+                providerId = route.providerId,
+                voiceover = route.voiceover,
+                initialRoomCode = route.roomCode,
+                onBack = { navController.popBackStack() },
+                isInPictureInPicture = isInPictureInPicture,
+                onRegisterUserLeaveHint = onRegisterUserLeaveHint,
+            )
+        }
+        composable<TraceSearchRoute> { backStackEntry ->
+            val route = backStackEntry.toRoute<TraceSearchRoute>()
+            TraceSearchScreen(
+                initialImageUri = route.initialImageUri,
+                onBack = { navController.popBackStack() },
+                onOpenAnime = { animeId -> navController.navigate(DetailsRoute(animeId)) },
+                onWatchEpisode = { id, ep -> navController.navigate(PlayerRoute(id, ep)) },
+            )
+        }
+        composable<MoodSwiperRoute> {
+            MoodSwiperScreen(
+                onBack = { navController.popBackStack() },
+                onOpenAnime = { animeId -> navController.navigate(DetailsRoute(animeId)) },
+            )
+        }
+        composable<ExtensionsRoute> {
+            ExtensionsScreen(onBack = { navController.popBackStack() })
+        }
+        composable<SyncBackupRoute> {
+            SyncAndBackupScreen(
+                onBack = { navController.popBackStack() },
+                pendingTrackerAuth = pendingTrackerAuth,
+                onConsumeTrackerAuth = onConsumeTrackerAuth,
+            )
+        }
+        composable<DownloadsRoute> {
+            DownloadsScreen(
+                onBack = { navController.popBackStack() },
+                onPlayOffline = { id, ep, providerId, voiceover ->
+                    navController.navigate(PlayerRoute(id, ep, providerId, voiceover))
+                },
+            )
+        }
+        composable<ProfileStatsRoute> {
+            ProfileStatsScreen(
+                onBack = { navController.popBackStack() },
+                onOpenSyncAndBackup = { navController.navigate(SyncBackupRoute) },
+                onOpenAnime = { animeId -> navController.navigate(DetailsRoute(animeId)) },
+                onWatchHistoryItem = { id, ep, providerId, voiceover ->
+                    navController.navigate(PlayerRoute(id, ep, providerId, voiceover))
+                },
+            )
+        }
+        composable<AppearancePlayerRoute> {
+            AppearancePlayerSettingsScreen(
+                state = state,
+                onBack = { navController.popBackStack() },
+                onToggleOled = onToggleOled,
+                onToggleDynamicPoster = onToggleDynamicPoster,
+                onSelectAnime4k = onSelectAnime4k,
+                onToggleAutoSkipOpening = onToggleAutoSkipOpening,
+                onToggleAutoSkipEnding = onToggleAutoSkipEnding,
+            )
+        }
+        composable<NetworkSettingsRoute> {
+            NetworkSettingsScreen(
+                state = state,
+                onBack = { navController.popBackStack() },
+                onSelectDoh = onSelectDoh,
+                onSaveProxy = onSaveProxy,
+                onProbeMirrors = onProbeMirrors,
+            )
+        }
+        composable<AboutUpdatesRoute> {
+            AboutUpdatesScreen(
+                state = state,
+                onBack = { navController.popBackStack() },
+                onCheckForUpdates = onCheckForUpdates,
+                onInstallUpdate = onInstallUpdate,
+                onReopenOnboarding = {
+                    navController.popBackStack()
+                    onReopenOnboarding()
+                },
+            )
         }
     }
 }
@@ -359,6 +366,7 @@ private fun MainTabsScaffold(
 ) {
     var currentTab by rememberSaveable { mutableStateOf(TopDestination.HOME) }
     var searchFocusRequestId by rememberSaveable { mutableIntStateOf(0) }
+    var openScheduleRequestId by rememberSaveable { mutableIntStateOf(0) }
 
     val shieldActive = state.networkSettings.dohProvider != DohProvider.SYSTEM ||
         state.networkSettings.proxy.isActive
@@ -398,22 +406,18 @@ private fun MainTabsScaffold(
                 AniNyaBrandLogo()
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    IconButton(
-                        onClick = {
-                            currentTab = TopDestination.CATALOG
-                            searchFocusRequestId += 1
-                        },
-                        modifier = Modifier.size(38.dp),
-                    ) {
-                        Icon(Icons.Rounded.Search, contentDescription = "Быстрый поиск")
-                    }
-                    IconButton(
-                        onClick = onOpenTraceSearch,
-                        modifier = Modifier.size(38.dp),
-                    ) {
-                        Icon(Icons.Rounded.ImageSearch, contentDescription = "Поиск по кадру")
+                    if (currentTab != TopDestination.CATALOG) {
+                        IconButton(
+                            onClick = {
+                                currentTab = TopDestination.CATALOG
+                                searchFocusRequestId += 1
+                            },
+                            modifier = Modifier.size(38.dp),
+                        ) {
+                            Icon(Icons.Rounded.Search, contentDescription = "Быстрый поиск")
+                        }
                     }
                     NetworkShieldBadge(
                         label = shieldLabel,
@@ -423,36 +427,46 @@ private fun MainTabsScaffold(
                 }
             }
 
-            when (currentTab) {
-                TopDestination.HOME -> HomeScreen(
-                    onAnimeClick = onOpenDetails,
-                    onContinueClick = onOpenPlayer,
-                    onOpenCatalog = { currentTab = TopDestination.CATALOG },
-                    onOpenMoodSwiper = onOpenMoodSwiper,
-                    onOpenTraceSearch = onOpenTraceSearch,
-                )
-                TopDestination.CATALOG -> CatalogScreen(
-                    onAnimeClick = onOpenDetails,
-                    onOpenTraceSearch = onOpenTraceSearch,
-                    searchFocusRequestId = searchFocusRequestId,
-                )
-                TopDestination.LIBRARY -> LibraryScreen(
-                    onAnimeClick = onOpenDetails,
-                    onOpenSyncAndBackup = onOpenSyncBackup,
-                    onOpenDownloads = onOpenDownloads,
-                    onOpenProfileStats = onOpenProfileStats,
-                )
-                TopDestination.MORE -> MoreHubTab(
-                    state = state,
-                    shieldLabel = shieldLabel,
-                    onOpenProfileStats = onOpenProfileStats,
-                    onOpenDownloads = onOpenDownloads,
-                    onOpenSyncBackup = onOpenSyncBackup,
-                    onOpenExtensions = onOpenExtensions,
-                    onOpenAppearancePlayer = onOpenAppearancePlayer,
-                    onOpenNetworkSettings = onOpenNetworkSettings,
-                    onOpenAboutUpdates = onOpenAboutUpdates,
-                )
+            Crossfade(
+                targetState = currentTab,
+                animationSpec = tween(durationMillis = 120),
+                label = "main_tab_crossfade",
+                modifier = Modifier.weight(1f),
+            ) { tab ->
+                when (tab) {
+                    TopDestination.HOME -> HomeScreen(
+                        onAnimeClick = onOpenDetails,
+                        onContinueClick = onOpenPlayer,
+                        onOpenCatalog = { currentTab = TopDestination.CATALOG },
+                        onOpenSchedule = {
+                            currentTab = TopDestination.CATALOG
+                            openScheduleRequestId += 1
+                        },
+                        onOpenMoodSwiper = onOpenMoodSwiper,
+                        onOpenTraceSearch = onOpenTraceSearch,
+                    )
+                    TopDestination.CATALOG -> CatalogScreen(
+                        onAnimeClick = onOpenDetails,
+                        onOpenTraceSearch = onOpenTraceSearch,
+                        searchFocusRequestId = searchFocusRequestId,
+                        openScheduleRequestId = openScheduleRequestId,
+                    )
+                    TopDestination.LIBRARY -> LibraryScreen(
+                        onAnimeClick = onOpenDetails,
+                        onOpenSyncAndBackup = onOpenSyncBackup,
+                    )
+                    TopDestination.MORE -> MoreHubTab(
+                        state = state,
+                        shieldLabel = shieldLabel,
+                        onOpenProfileStats = onOpenProfileStats,
+                        onOpenDownloads = onOpenDownloads,
+                        onOpenSyncBackup = onOpenSyncBackup,
+                        onOpenExtensions = onOpenExtensions,
+                        onOpenAppearancePlayer = onOpenAppearancePlayer,
+                        onOpenNetworkSettings = onOpenNetworkSettings,
+                        onOpenAboutUpdates = onOpenAboutUpdates,
+                    )
+                }
             }
         }
     }
@@ -478,7 +492,7 @@ private fun MoreHubTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Живая карточка Профиля + статистики
+        // Единая карточка Профиля, статистики, истории и Аниме-Паспорта
         item(key = "profile_card") {
             Card(
                 onClick = onOpenProfileStats,
@@ -527,9 +541,9 @@ private fun MoreHubTab(
                         val hours = (profile.totalEpisodes * 24L) / 60L
                         Text(
                             text = if (profile.totalTitles > 0) {
-                                "${profile.totalTitles} тайтлов · ${profile.totalEpisodes} сер. · ~$hours ч."
+                                "${profile.totalTitles} тайтлов · ${profile.totalEpisodes} сер. · ~$hours ч. · Паспорт и история"
                             } else {
-                                "История просмотров, статистика жанров и Shikimori"
+                                "Статистика, аниме-паспорт и история просмотров"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -547,32 +561,26 @@ private fun MoreHubTab(
         item(key = "group_content") {
             SettingsGroupCard {
                 SettingsRowItem(
-                    icon = Icons.Rounded.BarChart,
-                    title = "Статистика и история просмотров",
-                    subtitle = "Любимые жанры, время просмотра и недавние серии",
-                    onClick = onOpenProfileStats,
-                )
-                SettingsRowItem(
                     icon = Icons.Rounded.DownloadDone,
                     title = "Загрузки и уведомления",
-                    subtitle = "Офлайн-серии (HLS → MKV), Smart Auto-Download и пуши по студии",
+                    subtitle = "Офлайн-серии, автозагрузка следующих серий и пуши по студии",
                     onClick = onOpenDownloads,
                 )
                 SettingsRowItem(
                     icon = Icons.Rounded.CloudSync,
-                    title = "Shikimori, импорт Anixart и бекапы",
+                    title = "Трекеры, импорт и бекапы",
                     subtitle = if (profile.account != null) {
-                        "Подключён ${profile.account.nickname} · 2-Way Sync, JSON-импорт, WebDAV"
+                        "Shikimori (${profile.account.nickname}), AniList, MAL, Anixart и WebDAV"
                     } else {
-                        "Вход в Shikimori в 2 клика, перенос списков из Anixart и бекапы"
+                        "Вход в Shikimori / AniList / MAL в 2 клика, импорт и бекапы"
                     },
                     onClick = onOpenSyncBackup,
                 )
                 SettingsRowItem(
                     icon = Icons.Rounded.Extension,
-                    title = if (BuildConfig.HAS_EXTENSIONS) "Расширения Aniyomi и озвучки" else "Приоритет студий озвучки",
+                    title = if (BuildConfig.HAS_EXTENSIONS) "Расширения и озвучки" else "Приоритет студий озвучки",
                     subtitle = if (BuildConfig.HAS_EXTENSIONS) {
-                        "Пользовательские репозитории (index.min.json), SHA-256 и порядок студий"
+                        "Репозитории Aniyomi (index.min.json) и приоритет студий"
                     } else {
                         "Настройка приоритета любимых студий озвучки"
                     },
@@ -592,7 +600,7 @@ private fun MoreHubTab(
                 SettingsRowItem(
                     icon = Icons.Rounded.Shield,
                     title = "Сеть и обход блокировок",
-                    subtitle = "Текущий режим: $shieldLabel · DoH, SOCKS5/HTTP Split-Routing, зеркала",
+                    subtitle = "Текущий режим: $shieldLabel · DoH, прокси и проверка зеркал",
                     onClick = onOpenNetworkSettings,
                 )
                 SettingsRowItem(

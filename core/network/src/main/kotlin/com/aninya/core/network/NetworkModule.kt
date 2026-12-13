@@ -2,7 +2,10 @@ package com.aninya.core.network
 
 import android.content.Context
 import coil3.ImageLoader
+import coil3.disk.DiskCache
+import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.allowRgb565
 import coil3.request.crossfade
 import com.aninya.core.common.ApplicationScope
 import com.aninya.core.datastore.SettingsRepository
@@ -18,6 +21,8 @@ import kotlinx.serialization.json.Json
 import okhttp3.Authenticator
 import okhttp3.Credentials
 import okhttp3.OkHttpClient
+import okio.Path.Companion.toOkioPath
+import java.io.File
 import java.net.PasswordAuthentication
 import java.util.concurrent.TimeUnit
 import javax.inject.Singleton
@@ -87,8 +92,10 @@ object NetworkModule {
     }
 
     /**
-     * Единый Coil 3 ImageLoader поверх нашего OkHttpClient — постеры с Shikimori
-     * автоматически проходят через настроенный DoH и Split-Routing прокси.
+     * Единый оптимизированный Coil 3 ImageLoader поверх нашего OkHttpClient:
+     * - постеры проходят через DoH и Split-Routing прокси;
+     * - 25% RAM MemoryCache + 128 MiB DiskCache + RGB_565;
+     * - отключённый crossfade убирает лишний alpha-слой при быстром скролле.
      */
     @Provides
     @Singleton
@@ -99,6 +106,18 @@ object NetworkModule {
         .components {
             add(OkHttpNetworkFetcherFactory(callFactory = { okHttpClient }))
         }
-        .crossfade(true)
+        .memoryCache {
+            MemoryCache.Builder()
+                .maxSizePercent(context, percent = 0.25)
+                .build()
+        }
+        .diskCache {
+            DiskCache.Builder()
+                .directory(File(context.cacheDir, "coil_image_cache").toOkioPath())
+                .maxSizeBytes(128L * 1024L * 1024L)
+                .build()
+        }
+        .allowRgb565(true)
+        .crossfade(false)
         .build()
 }

@@ -49,10 +49,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -64,10 +64,10 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.palette.graphics.Palette
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
 import coil3.toBitmap
 import com.aninya.core.designsystem.component.AniNyaWatchPillButton
 import com.aninya.core.designsystem.component.RatingPill
-import com.aninya.core.designsystem.component.aninyaSharedPoster
 import com.aninya.core.designsystem.theme.AniNyaTokens
 import com.aninya.core.designsystem.theme.DynamicPosterTheme
 import com.aninya.core.model.Anime
@@ -75,6 +75,9 @@ import com.aninya.core.model.AnimeStatus
 import com.aninya.core.model.Episode
 import com.aninya.core.model.EpisodeProgress
 import com.aninya.core.model.WatchStatus
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 import androidx.compose.material.icons.rounded.Download
@@ -204,12 +207,27 @@ private fun DetailsContent(
     onPostComment: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    var statusMenuExpanded by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    var paletteExtracted by remember(anime.id) { mutableStateOf(false) }
     var manualBindDialogOpen by remember { mutableStateOf(false) }
     var ratingDialogOpen by remember { mutableStateOf(false) }
     var collectionsDialogOpen by remember { mutableStateOf(false) }
     var episodesGridMode by rememberSaveable { mutableStateOf(false) }
     var episodesDescending by rememberSaveable { mutableStateOf(false) }
+
+    val bannerUrl = anime.bannerUrl ?: anime.posterUrl
+    val bannerRequest = remember(bannerUrl) {
+        ImageRequest.Builder(context)
+            .data(bannerUrl)
+            .size(720, 420)
+            .build()
+    }
+    val posterRequest = remember(anime.posterUrl) {
+        ImageRequest.Builder(context)
+            .data(anime.posterUrl)
+            .size(360, 510)
+            .build()
+    }
 
     if (collectionsDialogOpen) {
         AnimeCollectionsDialog(
@@ -256,27 +274,26 @@ private fun DetailsContent(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 32.dp),
     ) {
-        item(key = "header") {
+        item(key = "header", contentType = "details_header") {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(290.dp),
+                    .height(276.dp),
             ) {
+                // Без live RenderEffect .blur() — чистый затемнённый градиент экономит GPU при скролле
                 AsyncImage(
-                    model = anime.bannerUrl ?: anime.posterUrl,
+                    model = bannerRequest,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .blur(18.dp),
+                    modifier = Modifier.fillMaxSize(),
                 )
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                0.0f to Color(0x6609090D),
-                                0.65f to MaterialTheme.colorScheme.background.copy(alpha = 0.82f),
+                                0.0f to Color(0x8809090D),
+                                0.55f to MaterialTheme.colorScheme.background.copy(alpha = 0.84f),
                                 1.0f to MaterialTheme.colorScheme.background,
                             ),
                         ),
@@ -297,46 +314,12 @@ private fun DetailsContent(
                             tint = Color.White,
                         )
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { shareAnime(context, anime) }) {
-                            Icon(
-                                imageVector = Icons.Rounded.Share,
-                                contentDescription = "Поделиться",
-                                tint = Color.White,
-                            )
-                        }
-                        Box {
-                            IconButton(onClick = { statusMenuExpanded = true }) {
-                                Icon(
-                                    imageVector = if (state.libraryEntry != null) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                                    contentDescription = "В списки",
-                                    tint = if (state.libraryEntry != null) MaterialTheme.colorScheme.primary else Color.White,
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = statusMenuExpanded,
-                                onDismissRequest = { statusMenuExpanded = false },
-                            ) {
-                                WatchStatus.entries.forEach { st ->
-                                    DropdownMenuItem(
-                                        text = { Text(WATCH_STATUS_LABELS[st] ?: st.name) },
-                                        onClick = {
-                                            onSetWatchStatus(st)
-                                            statusMenuExpanded = false
-                                        },
-                                    )
-                                }
-                                if (state.libraryEntry != null) {
-                                    DropdownMenuItem(
-                                        text = { Text("Убрать из списков", color = AniNyaTokens.ErrorRed) },
-                                        onClick = {
-                                            onSetWatchStatus(null)
-                                            statusMenuExpanded = false
-                                        },
-                                    )
-                                }
-                            }
-                        }
+                    IconButton(onClick = { shareAnime(context, anime) }) {
+                        Icon(
+                            imageVector = Icons.Rounded.Share,
+                            contentDescription = "Поделиться",
+                            tint = Color.White,
+                        )
                     }
                 }
 
@@ -349,28 +332,39 @@ private fun DetailsContent(
                     verticalAlignment = Alignment.Bottom,
                 ) {
                     AsyncImage(
-                        model = anime.posterUrl,
+                        model = posterRequest,
                         contentDescription = anime.titleRu,
                         contentScale = ContentScale.Crop,
                         onSuccess = { success ->
-                            runCatching {
-                                val bmp = success.result.image.toBitmap()
-                                val swBmp = if (bmp.config == Bitmap.Config.HARDWARE) {
-                                    bmp.copy(Bitmap.Config.ARGB_8888, false)
-                                } else {
-                                    bmp
-                                }
-                                Palette.from(swBmp).generate { palette ->
-                                    val color = palette?.vibrantSwatch?.rgb
-                                        ?: palette?.dominantSwatch?.rgb
-                                        ?: palette?.mutedSwatch?.rgb
-                                    if (color != null) onPosterColorExtracted(color)
+                            if (!paletteExtracted && state.dynamicPosterThemeEnabled) {
+                                paletteExtracted = true
+                                val img = success.result.image
+                                scope.launch(Dispatchers.Default) {
+                                    val extracted = runCatching {
+                                        val bmp = img.toBitmap()
+                                        val sw = if (bmp.config == Bitmap.Config.HARDWARE) {
+                                            bmp.copy(Bitmap.Config.ARGB_8888, false)
+                                        } else {
+                                            bmp
+                                        }
+                                        val tiny = Bitmap.createScaledBitmap(sw, 64, 64, false)
+                                        val palette = Palette.from(tiny).maximumColorCount(8).generate()
+                                        if (tiny !== sw) tiny.recycle()
+                                        if (sw !== bmp) sw.recycle()
+                                        palette.vibrantSwatch?.rgb
+                                            ?: palette.dominantSwatch?.rgb
+                                            ?: palette.mutedSwatch?.rgb
+                                    }.getOrNull()
+                                    if (extracted != null) {
+                                        withContext(Dispatchers.Main) {
+                                            onPosterColorExtracted(extracted)
+                                        }
+                                    }
                                 }
                             }
                         },
                         modifier = Modifier
-                            .aninyaSharedPoster(anime.id)
-                            .width(116.dp)
+                            .width(114.dp)
                             .aspectRatio(0.7f)
                             .clip(RoundedCornerShape(16.dp))
                             .background(MaterialTheme.colorScheme.surfaceContainerHigh),
@@ -413,19 +407,12 @@ private fun DetailsContent(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        state.libraryEntry?.let { entry ->
-                            Text(
-                                text = "Список: ${WATCH_STATUS_LABELS[entry.status] ?: entry.status.name}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
                     }
                 }
             }
         }
 
-        item(key = "cta_and_voiceovers") {
+        item(key = "cta_and_voiceovers", contentType = "details_cta") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -441,30 +428,30 @@ private fun DetailsContent(
                     )
                 }
 
-                LibraryRatingQuickBar(
-                    anime = anime,
-                    entry = state.libraryEntry,
-                    nextEpisodeCountdown = remember(state.richExtras.nextEpisodeAtIso) {
-                        formatNextEpisodeCountdown(state.richExtras.nextEpisodeAtIso)
-                    },
-                    onOpenRatingDialog = { ratingDialogOpen = true },
-                )
-
+                // Единая аккуратная панель: Список / Оценка + Папки-коллекции
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    LibraryRatingQuickBar(
+                        anime = anime,
+                        entry = state.libraryEntry,
+                        nextEpisodeCountdown = remember(state.richExtras.nextEpisodeAtIso) {
+                            formatNextEpisodeCountdown(state.richExtras.nextEpisodeAtIso)
+                        },
+                        onOpenRatingDialog = { ratingDialogOpen = true },
+                        modifier = Modifier.weight(1f),
+                    )
                     val colCount = state.animeCollectionIds.size
                     OutlinedButton(
                         onClick = { collectionsDialogOpen = true },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
                     ) {
                         Text(
-                            text = if (colCount > 0) "📁 В коллекциях ($colCount)" else "📁 Добавить в коллекцию",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            text = if (colCount > 0) "📁 $colCount" else "📁",
+                            style = MaterialTheme.typography.titleSmall,
                         )
                     }
                 }
@@ -769,19 +756,11 @@ private fun EpisodeRowCard(
                         .clip(RoundedCornerShape(12.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                 ) {
-                    AsyncImage(
-                        model = episode.previewUrl,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .then(if (hideSpoiler) Modifier.blur(18.dp) else Modifier),
-                    )
                     if (hideSpoiler) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.45f)),
+                                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
@@ -789,6 +768,20 @@ private fun EpisodeRowCard(
                                 style = MaterialTheme.typography.titleMedium,
                             )
                         }
+                    } else {
+                        val ctx = LocalContext.current
+                        val previewRequest = remember(episode.previewUrl) {
+                            ImageRequest.Builder(ctx)
+                                .data(episode.previewUrl)
+                                .size(240, 140)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = previewRequest,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
                     }
                     if (isWatched) {
                         Icon(
