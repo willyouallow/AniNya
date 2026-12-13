@@ -95,7 +95,12 @@ android {
         abi {
             isEnable = true
             reset()
-            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            val devAbi = providers.gradleProperty("devAbi").orNull?.trim()
+            if (!devAbi.isNullOrEmpty()) {
+                include(devAbi)
+            } else {
+                include("arm64-v8a", "armeabi-v7a", "x86_64")
+            }
             isUniversalApk = false
         }
     }

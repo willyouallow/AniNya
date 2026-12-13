@@ -247,6 +247,17 @@ class MpvPlayerEngine(
         }
     }
 
+    override fun addExternalSubtitle(filePath: String, title: String?) {
+        if (released || !mpv.isInitialized || filePath.isBlank()) return
+        runCatching {
+            val label = title?.takeIf { it.isNotBlank() } ?: "Внешние"
+            mpv.command("sub-add", filePath, "select", label)
+            refreshTracks()
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to add external subtitle: $filePath", err)
+        }
+    }
+
     override fun setSubtitleScale(scale: Float) {
         if (released || !mpv.isInitialized) return
         val clamped = scale.coerceIn(0.5f, 2.0f)
@@ -259,6 +270,50 @@ class MpvPlayerEngine(
         val clamped = delaySec.coerceIn(-10.0, 10.0)
         runCatching { mpv.setPropertyDouble("sub-delay", clamped) }
         _state.update { it.copy(subtitleDelaySec = clamped) }
+    }
+
+    override fun setAspectMode(mode: VideoAspectMode) {
+        _state.update { it.copy(aspectMode = mode) }
+        if (released || !mpv.isInitialized) return
+        runCatching {
+            when (mode) {
+                VideoAspectMode.FIT -> {
+                    mpv.setPropertyDouble("panscan", 0.0)
+                    mpv.setPropertyString("keepaspect", "yes")
+                    mpv.setPropertyString("video-aspect-override", "-1")
+                }
+                VideoAspectMode.FILL -> {
+                    mpv.setPropertyDouble("panscan", 1.0)
+                    mpv.setPropertyString("keepaspect", "yes")
+                    mpv.setPropertyString("video-aspect-override", "-1")
+                }
+                VideoAspectMode.STRETCH -> {
+                    mpv.setPropertyDouble("panscan", 0.0)
+                    mpv.setPropertyString("keepaspect", "no")
+                    mpv.setPropertyString("video-aspect-override", "-1")
+                }
+                VideoAspectMode.WIDE_16_9 -> {
+                    mpv.setPropertyDouble("panscan", 0.0)
+                    mpv.setPropertyString("keepaspect", "yes")
+                    mpv.setPropertyString("video-aspect-override", "16:9")
+                }
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to switch aspect mode $mode", err)
+        }
+    }
+
+    override fun captureScreenshot(outputFile: java.io.File, includeSubtitles: Boolean): Boolean {
+        if (released || !mpv.isInitialized) return false
+        return runCatching {
+            outputFile.parentFile?.mkdirs()
+            val flags = if (includeSubtitles) "subtitles" else "video"
+            mpv.command("screenshot-to-file", outputFile.absolutePath, flags)
+            outputFile.exists() && outputFile.length() > 0L
+        }.getOrElse { err ->
+            Log.w(TAG, "Failed to capture libmpv screenshot", err)
+            false
+        }
     }
 
     override fun setAnime4kPreset(preset: Anime4kPreset) {

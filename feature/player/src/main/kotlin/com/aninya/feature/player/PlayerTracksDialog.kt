@@ -12,7 +12,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -29,14 +31,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.aninya.core.player.PlayerState
+import com.aninya.core.player.VideoAspectMode
 import java.util.Locale
 
 private val SUB_SCALE_PRESETS = listOf(0.75f, 0.9f, 1.0f, 1.2f, 1.4f)
 private val SUB_DELAY_DELTAS = listOf(-0.5, -0.2, 0.0, 0.2, 0.5)
 
 /**
- * Компактное полупрозрачное окно выбора аудиодорожек, ASS-субтитров,
- * масштаба/задержки субтитров и автопропуска OP/ED прямо поверх видео.
+ * Компактное полупрозрачное окно выбора аудиодорожек, ASS-субтитров, внешних субтитров,
+ * масштаба видео (Fit/Fill/Stretch/16:9), масштаба/задержки субтитров и автопропуска OP/ED.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -46,9 +49,11 @@ internal fun PlayerTracksDialog(
     autoSkipEnding: Boolean,
     onSelectAudio: (Int) -> Unit,
     onSelectSubtitle: (Int?) -> Unit,
+    onPickExternalSubtitle: () -> Unit,
     onSetSubtitleScale: (Float) -> Unit,
     onAdjustSubtitleDelay: (Double) -> Unit,
     onResetSubtitleDelay: () -> Unit,
+    onSelectAspectMode: (VideoAspectMode) -> Unit,
     onToggleAutoSkipOpening: (Boolean) -> Unit,
     onToggleAutoSkipEnding: (Boolean) -> Unit,
     onDismiss: () -> Unit,
@@ -60,7 +65,7 @@ internal fun PlayerTracksDialog(
             contentColor = Color.White,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 460.dp),
+                .heightIn(max = 500.dp),
         ) {
             Column(
                 modifier = Modifier
@@ -74,7 +79,7 @@ internal fun PlayerTracksDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "Дорожки, субтитры и пропуск",
+                        text = "Дорожки, субтитры и экран",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = Color.White,
                     )
@@ -82,6 +87,23 @@ internal fun PlayerTracksDialog(
                         Icon(Icons.Rounded.Close, contentDescription = "Закрыть", tint = Color.White)
                     }
                 }
+
+                // Масштаб экрана (Fit / Fill / Stretch / 16:9)
+                Text("Масштаб видео", style = MaterialTheme.typography.labelLarge, color = Color(0xCCFFFFFF))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    VideoAspectMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = playerState.aspectMode == mode,
+                            onClick = { onSelectAspectMode(mode) },
+                            label = { Text(mode.label) },
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = Color(0x22FFFFFF))
 
                 // Аудиодорожки
                 Text("Аудиодорожка", style = MaterialTheme.typography.labelLarge, color = Color(0xCCFFFFFF))
@@ -126,6 +148,14 @@ internal fun PlayerTracksDialog(
                             label = { Text(track.displayLabel) },
                         )
                     }
+                }
+
+                FilledTonalButton(
+                    onClick = onPickExternalSubtitle,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null)
+                    Text("Подключить файл субтитров (.ass / .srt / .vtt)")
                 }
 
                 if (playerState.subtitleTracks.isNotEmpty()) {

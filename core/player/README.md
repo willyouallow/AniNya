@@ -2,8 +2,8 @@
 
 Движок воспроизведения видео **AniNya** поверх нативного **`libmpv`** (`io.github.secozzi:mpv-android-lib`):
 
-- `PlayerEngine` / `PlayerState` — чистая абстракция поверх плеера с реактивным `StateFlow` (позиция, длительность, дорожки аудио/субтитров, масштаб/задержка субтитров, пресет Anime4K, разрешение кадра для PiP).
-- `MpvPlayerEngine` — конфигурация `libmpv` (`hwdec=auto-safe`, `vo=gpu` при создании `Surface`, кэш 64 MiB, проброс HTTP-заголовков, выбор аудио/ASS-субтитров, переключение GLSL-шейдеров на лету и авто-фоллбэк при ошибках GPU).
+- `PlayerEngine` / `PlayerState` — чистая абстракция поверх плеера с реактивным `StateFlow` (позиция, длительность, дорожки аудио/субтитров, внешние субтитры, масштаб видео `VideoAspectMode`, чистый скриншот `captureScreenshot`, масштаб/задержка субтитров, пресет Anime4K, разрешение кадра для PiP).
+- `MpvPlayerEngine` — конфигурация `libmpv` (`hwdec=auto-safe`, `vo=gpu` при создании `Surface`, кэш 64 MiB, проброс HTTP-заголовков, выбор аудио/ASS/внешних субтитров `sub-add`, режимы `panscan`/`keepaspect`/`video-aspect-override`, `screenshot-to-file`, переключение GLSL-шейдеров на лету и авто-фоллбэк при ошибках GPU).
 - `Anime4kShaderManager` — распаковка и сборка цепочек официальных GLSL-шейдеров **Anime4K v4** (MIT, `assets/shaders/`) для пресетов `OFF`, `FAST`, `BALANCED` (Mode A) и `HIGH` (Mode A+A).
 - `PlayerMediaSessionController` — интеграция с системной `MediaSession`, `AudioFocusRequest` и автопауза при отключении наушников (`ACTION_AUDIO_BECOMING_NOISY`).
 - `ExternalPlayerLauncher` — запуск потока во внешнем плеере (MPV / VLC / MX Player) с пробросом `headers`, названия и позиции.

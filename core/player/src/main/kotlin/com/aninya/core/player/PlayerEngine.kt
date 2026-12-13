@@ -29,6 +29,16 @@ data class MediaTrack(
         }
 }
 
+enum class VideoAspectMode(
+    val label: String,
+    val shortBadge: String,
+) {
+    FIT("Вместить", "Fit"),
+    FILL("Заполнить (Zoom)", "Fill"),
+    STRETCH("Растянуть", "Stretch"),
+    WIDE_16_9("16:9", "16:9"),
+}
+
 data class PlayerState(
     val isReady: Boolean = false,
     val isPlaying: Boolean = false,
@@ -45,6 +55,7 @@ data class PlayerState(
     val subtitleScale: Float = 1.0f,
     val subtitleDelaySec: Double = 0.0,
     val anime4kPreset: Anime4kPreset = Anime4kPreset.OFF,
+    val aspectMode: VideoAspectMode = VideoAspectMode.FIT,
     val shaderFallbackMessage: String? = null,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
@@ -64,8 +75,11 @@ interface PlayerEngine {
     fun setSpeed(speed: Float)
     fun selectAudioTrack(trackId: Int)
     fun selectSubtitleTrack(trackId: Int?)
+    fun addExternalSubtitle(filePath: String, title: String? = null)
     fun setSubtitleScale(scale: Float)
     fun setSubtitleDelay(delaySec: Double)
+    fun setAspectMode(mode: VideoAspectMode)
+    fun captureScreenshot(outputFile: java.io.File, includeSubtitles: Boolean = false): Boolean
     fun setAnime4kPreset(preset: Anime4kPreset)
     fun clearShaderFallbackMessage()
     fun refreshTracks()

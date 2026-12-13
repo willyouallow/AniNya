@@ -248,6 +248,11 @@ class PlayerViewModel @Inject constructor(
         switchToEpisode(prev)
     }
 
+    fun playEpisode(episode: Episode) {
+        if (_uiState.value.currentEpisode?.number == episode.number) return
+        switchToEpisode(episode)
+    }
+
     fun selectAnime4kPreset(preset: Anime4kPreset) {
         viewModelScope.launch {
             settingsRepository.setAnime4kPreset(preset)
