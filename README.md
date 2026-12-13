@@ -104,11 +104,13 @@ flowchart TD
 
 Workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) автоматически запускает все тесты, собирает R8-оптимизированные `full` и `store` APK по ABI, считает `SHA256SUMS.txt` и публикует **GitHub Release** при пуше тега `v*.*.*`.
 
-Для подписи релизов добавьте в **Settings → Secrets and variables → Actions**:
+Для подписи релизов и входа в Shikimori в 2 клика добавьте в **Settings → Secrets and variables → Actions**:
 - `ANINYA_KEYSTORE_BASE64` — ваш `.jks` в base64 (`base64 -w0 release.jks`)
 - `ANINYA_KEYSTORE_PASSWORD`
 - `ANINYA_KEY_ALIAS`
 - `ANINYA_KEY_PASSWORD`
+- `SHIKIMORI_CLIENT_ID` *(опционально — для входа пользователей в Shikimori в 2 клика без ручного ввода ключей)*
+- `SHIKIMORI_CLIENT_SECRET` *(опционально)*
 
 ---
 

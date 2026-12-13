@@ -26,6 +26,7 @@ import javax.inject.Inject
 data class SyncBackupUiState(
     val account: ShikimoriAccount? = null,
     val pendingSyncCount: Int = 0,
+    val hasBuiltInOAuth: Boolean = false,
     val clientId: String = "",
     val clientSecret: String = "",
     val webDavConfig: WebDavConfig = WebDavConfig(),
@@ -44,6 +45,7 @@ class SyncAndBackupViewModel @Inject constructor(
 
     private val localState = MutableStateFlow(
         SyncBackupUiState(
+            hasBuiltInOAuth = shikimoriSyncRepository.hasBuiltInCredentials,
             clientId = shikimoriSyncRepository.getClientCredentials().first,
             clientSecret = shikimoriSyncRepository.getClientCredentials().second,
             webDavConfig = backupManager.getWebDavConfig(),
@@ -62,14 +64,15 @@ class SyncAndBackupViewModel @Inject constructor(
         initialValue = localState.value,
     )
 
-    fun openShikimoriOAuth(context: Context, clientId: String, useOob: Boolean) {
-        if (clientId.isBlank()) {
+    fun openShikimoriOAuth(context: Context, clientId: String = "", useOob: Boolean = false) {
+        val effectiveId = clientId.trim().ifBlank { shikimoriSyncRepository.getClientCredentials().first }
+        if (effectiveId.isBlank()) {
             localState.update { it.copy(statusMessage = "Введите Client ID приложения Shikimori") }
             return
         }
         viewModelScope.launch {
             val redirect = if (useOob) ShikimoriClient.OOB_REDIRECT_URI else ShikimoriClient.DEFAULT_REDIRECT_URI
-            val url = shikimoriSyncRepository.buildAuthorizeUrl(clientId, redirect)
+            val url = shikimoriSyncRepository.buildAuthorizeUrl(effectiveId, redirect)
             runCatching {
                 context.startActivity(
                     Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
@@ -82,23 +85,43 @@ class SyncAndBackupViewModel @Inject constructor(
 
     fun exchangeCode(
         code: String,
-        clientId: String,
-        clientSecret: String,
-        useOob: Boolean,
+        clientId: String = "",
+        clientSecret: String = "",
+        useOob: Boolean = false,
     ) {
+        val defaults = shikimoriSyncRepository.getClientCredentials()
+        val effectiveId = clientId.trim().ifBlank { defaults.first }
+        val effectiveSecret = clientSecret.trim().ifBlank { defaults.second }
+
         viewModelScope.launch {
-            localState.update { it.copy(isBusy = true, statusMessage = null) }
+            localState.update { it.copy(isBusy = true, statusMessage = "Выполняем вход в Shikimori...") }
             val redirect = if (useOob) ShikimoriClient.OOB_REDIRECT_URI else ShikimoriClient.DEFAULT_REDIRECT_URI
-            val res = shikimoriSyncRepository.completeOAuthLogin(code, clientId, clientSecret, redirect)
-            localState.update {
-                when (res) {
-                    is AppResult.Success -> it.copy(
-                        isBusy = false,
-                        clientId = clientId.trim(),
-                        clientSecret = clientSecret.trim(),
-                        statusMessage = "Вход выполнен: ${res.data.nickname}",
-                    )
-                    is AppResult.Error -> it.copy(isBusy = false, statusMessage = res.error.message)
+            when (val res = shikimoriSyncRepository.completeOAuthLogin(code, effectiveId, effectiveSecret, redirect)) {
+                is AppResult.Success -> {
+                    localState.update {
+                        it.copy(
+                            clientId = effectiveId,
+                            clientSecret = effectiveSecret,
+                            statusMessage = "Вход выполнен: ${res.data.nickname}. Синхронизируем списки...",
+                        )
+                    }
+                    when (val sync = shikimoriSyncRepository.syncTwoWay()) {
+                        is AppResult.Success -> localState.update {
+                            it.copy(
+                                isBusy = false,
+                                statusMessage = "Вход выполнен (${res.data.nickname}) · получено ${sync.data.pulledCount}, отправлено ${sync.data.pushedCount}",
+                            )
+                        }
+                        is AppResult.Error -> localState.update {
+                            it.copy(
+                                isBusy = false,
+                                statusMessage = "Вход выполнен (${res.data.nickname}), но синхронизация не удалась: ${sync.error.message}",
+                            )
+                        }
+                    }
+                }
+                is AppResult.Error -> localState.update {
+                    it.copy(isBusy = false, statusMessage = res.error.message)
                 }
             }
         }

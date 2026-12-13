@@ -29,9 +29,13 @@ class ShikimoriClient @Inject constructor(
     private val okHttpClient: OkHttpClient,
     private val mirrorConfigManager: MirrorConfigManager,
     private val secureTokenStore: SecureTokenStore,
+    private val oauthConfig: ShikimoriOAuthConfig,
     private val json: Json,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
+    val hasBuiltInCredentials: Boolean
+        get() = oauthConfig.isConfigured
+
     fun getSavedAccount(): ShikimoriAccount? {
         val uid = secureTokenStore.getSecret(KEY_USER_ID)?.toLongOrNull() ?: return null
         val nick = secureTokenStore.getSecret(KEY_NICKNAME) ?: return null
@@ -39,13 +43,27 @@ class ShikimoriClient @Inject constructor(
         return ShikimoriAccount(userId = uid, nickname = nick, avatarUrl = avatar)
     }
 
-    fun getClientCredentials(): Pair<String, String> =
-        (secureTokenStore.getSecret(KEY_CLIENT_ID) ?: "") to
-            (secureTokenStore.getSecret(KEY_CLIENT_SECRET) ?: "")
+    fun getClientCredentials(): Pair<String, String> {
+        val savedId = secureTokenStore.getSecret(KEY_CLIENT_ID).orEmpty().trim()
+        val savedSecret = secureTokenStore.getSecret(KEY_CLIENT_SECRET).orEmpty().trim()
+        return if (savedId.isNotBlank() && savedSecret.isNotBlank()) {
+            savedId to savedSecret
+        } else {
+            oauthConfig.defaultClientId.trim() to oauthConfig.defaultClientSecret.trim()
+        }
+    }
 
     fun saveClientCredentials(clientId: String, clientSecret: String) {
-        secureTokenStore.putSecret(KEY_CLIENT_ID, clientId.trim())
-        secureTokenStore.putSecret(KEY_CLIENT_SECRET, clientSecret.trim())
+        val cleanId = clientId.trim()
+        val cleanSecret = clientSecret.trim()
+        // Не дублируем встроенные ключи в пользовательское хранилище, если они совпадают с дефолтными
+        if (cleanId == oauthConfig.defaultClientId.trim() && cleanSecret == oauthConfig.defaultClientSecret.trim()) {
+            secureTokenStore.removeSecret(KEY_CLIENT_ID)
+            secureTokenStore.removeSecret(KEY_CLIENT_SECRET)
+        } else {
+            secureTokenStore.putSecret(KEY_CLIENT_ID, cleanId)
+            secureTokenStore.putSecret(KEY_CLIENT_SECRET, cleanSecret)
+        }
     }
 
     suspend fun buildAuthorizeUrl(
@@ -351,7 +369,7 @@ class ShikimoriClient @Inject constructor(
     companion object {
         const val DEFAULT_REDIRECT_URI = "aninya://auth/shikimori"
         const val OOB_REDIRECT_URI = "urn:ietf:wg:oauth:2.0:oob"
-        private const val USER_AGENT = "AniNya-Android/0.1"
+        private const val USER_AGENT = "AniNya"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         private const val KEY_CLIENT_ID = "shiki_client_id"

@@ -36,6 +36,9 @@ class ShikimoriSyncRepository @Inject constructor(
 
     val pendingSyncCount: Flow<Int> = syncQueueDao.observePendingCount()
 
+    val hasBuiltInCredentials: Boolean
+        get() = shikimoriClient.hasBuiltInCredentials
+
     fun getClientCredentials(): Pair<String, String> = shikimoriClient.getClientCredentials()
 
     suspend fun buildAuthorizeUrl(clientId: String, redirectUri: String = ShikimoriClient.DEFAULT_REDIRECT_URI): String =

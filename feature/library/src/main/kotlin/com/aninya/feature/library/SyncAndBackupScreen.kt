@@ -34,6 +34,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -67,6 +68,7 @@ fun SyncAndBackupScreen(
     var clientSecret by rememberSaveable(state.clientSecret) { mutableStateOf(state.clientSecret) }
     var authCode by rememberSaveable { mutableStateOf("") }
     var useOob by rememberSaveable { mutableStateOf(false) }
+    var showAdvancedOAuth by rememberSaveable(state.hasBuiltInOAuth) { mutableStateOf(!state.hasBuiltInOAuth) }
 
     var webDavUrl by rememberSaveable(state.webDavConfig.baseUrl) { mutableStateOf(state.webDavConfig.baseUrl) }
     var webDavUser by rememberSaveable(state.webDavConfig.username) { mutableStateOf(state.webDavConfig.username) }
@@ -77,9 +79,12 @@ fun SyncAndBackupScreen(
     LaunchedEffect(pendingOAuthCode) {
         if (!pendingOAuthCode.isNullOrBlank()) {
             authCode = pendingOAuthCode
-            if (clientId.isNotBlank() && clientSecret.isNotBlank()) {
-                viewModel.exchangeCode(pendingOAuthCode, clientId, clientSecret, useOob = false)
-            }
+            viewModel.exchangeCode(
+                code = pendingOAuthCode,
+                clientId = clientId,
+                clientSecret = clientSecret,
+                useOob = false,
+            )
             onConsumeOAuthCode()
         }
     }
@@ -188,53 +193,83 @@ fun SyncAndBackupScreen(
                                 }
                             } else {
                                 Text(
-                                    text = "Токены шифруются через Android Keystore (AES-256-GCM) и работают через настроенные зеркала Shikimori.",
+                                    text = if (state.hasBuiltInOAuth) {
+                                        "Нажми кнопку и подтверди доступ в браузере — AniNya сама войдёт и синхронизирует списки. Токены шифруются через Android Keystore."
+                                    } else {
+                                        "Укажите Client ID и Client Secret вашего OAuth-приложения Shikimori. Токены шифруются через Android Keystore (AES-256-GCM)."
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                OutlinedTextField(
-                                    value = clientId,
-                                    onValueChange = { clientId = it },
-                                    label = { Text("OAuth Client ID") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                OutlinedTextField(
-                                    value = clientSecret,
-                                    onValueChange = { clientSecret = it },
-                                    label = { Text("OAuth Client Secret") },
-                                    visualTransformation = PasswordVisualTransformation(),
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text("Режим ручного кода (OOB)", style = MaterialTheme.typography.bodySmall)
-                                    Switch(checked = useOob, onCheckedChange = { useOob = it })
-                                }
+
                                 Button(
                                     onClick = { viewModel.openShikimoriOAuth(context, clientId, useOob) },
-                                    enabled = clientId.isNotBlank() && !state.isBusy,
+                                    enabled = (state.hasBuiltInOAuth || clientId.isNotBlank()) && !state.isBusy,
                                     shape = RoundedCornerShape(999.dp),
-                                ) {
-                                    Text("Открыть авторизацию Shikimori")
-                                }
-                                OutlinedTextField(
-                                    value = authCode,
-                                    onValueChange = { authCode = it },
-                                    label = { Text("Код авторизации (или авто из диплинка)") },
-                                    singleLine = true,
                                     modifier = Modifier.fillMaxWidth(),
-                                )
-                                OutlinedButton(
-                                    onClick = { viewModel.exchangeCode(authCode, clientId, clientSecret, useOob) },
-                                    enabled = authCode.isNotBlank() && clientId.isNotBlank() && clientSecret.isNotBlank() && !state.isBusy,
-                                    shape = RoundedCornerShape(999.dp),
                                 ) {
-                                    Text("Завершить вход")
+                                    if (state.isBusy) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                        )
+                                        Spacer(Modifier.size(8.dp))
+                                    }
+                                    Text("Войти через Shikimori")
+                                }
+
+                                if (state.hasBuiltInOAuth) {
+                                    TextButton(
+                                        onClick = { showAdvancedOAuth = !showAdvancedOAuth },
+                                    ) {
+                                        Text(
+                                            if (showAdvancedOAuth) "Скрыть ручные настройки OAuth"
+                                            else "Ручной код (OOB) или свои OAuth-ключи",
+                                        )
+                                    }
+                                }
+
+                                if (showAdvancedOAuth) {
+                                    OutlinedTextField(
+                                        value = clientId,
+                                        onValueChange = { clientId = it },
+                                        label = { Text("OAuth Client ID") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    OutlinedTextField(
+                                        value = clientSecret,
+                                        onValueChange = { clientSecret = it },
+                                        label = { Text("OAuth Client Secret") },
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text("Режим ручного кода (OOB)", style = MaterialTheme.typography.bodySmall)
+                                        Switch(checked = useOob, onCheckedChange = { useOob = it })
+                                    }
+                                    OutlinedTextField(
+                                        value = authCode,
+                                        onValueChange = { authCode = it },
+                                        label = { Text("Код авторизации (если входили по OOB)") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    OutlinedButton(
+                                        onClick = { viewModel.exchangeCode(authCode, clientId, clientSecret, useOob) },
+                                        enabled = authCode.isNotBlank() &&
+                                            (state.hasBuiltInOAuth || (clientId.isNotBlank() && clientSecret.isNotBlank())) &&
+                                            !state.isBusy,
+                                        shape = RoundedCornerShape(999.dp),
+                                    ) {
+                                        Text("Завершить вход по коду")
+                                    }
                                 }
                             }
                         }

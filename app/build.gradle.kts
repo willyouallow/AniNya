@@ -1,4 +1,5 @@
 import java.io.File
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.aninya.android.application)
@@ -7,9 +8,22 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
-val githubUpdateRepo = (findProperty("aninyaGithubRepo") as? String)
-    ?: System.getenv("ANINYA_GITHUB_REPO")
-    ?: ""
+val localProps = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) {
+        file.inputStream().use { load(it) }
+    }
+}
+
+fun resolveSecret(propName: String, localKey: String, envName: String): String =
+    ((findProperty(propName) as? String)
+        ?: System.getenv(envName)
+        ?: localProps.getProperty(localKey)
+        ?: "").trim().replace("\"", "")
+
+val githubUpdateRepo = resolveSecret("aninyaGithubRepo", "aninya.github.repo", "ANINYA_GITHUB_REPO")
+val shikimoriClientId = resolveSecret("aninyaShikimoriClientId", "aninya.shikimori.clientId", "SHIKIMORI_CLIENT_ID")
+val shikimoriClientSecret = resolveSecret("aninyaShikimoriClientSecret", "aninya.shikimori.clientSecret", "SHIKIMORI_CLIENT_SECRET")
 
 val releaseKeystorePath = (findProperty("aninyaKeystorePath") as? String)
     ?: System.getenv("ANINYA_KEYSTORE_PATH")
@@ -34,7 +48,9 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        buildConfigField("String", "GITHUB_UPDATE_REPO", "\"${githubUpdateRepo.replace("\"", "")}\"")
+        buildConfigField("String", "GITHUB_UPDATE_REPO", "\"$githubUpdateRepo\"")
+        buildConfigField("String", "SHIKIMORI_CLIENT_ID", "\"$shikimoriClientId\"")
+        buildConfigField("String", "SHIKIMORI_CLIENT_SECRET", "\"$shikimoriClientSecret\"")
     }
 
     buildFeatures {
