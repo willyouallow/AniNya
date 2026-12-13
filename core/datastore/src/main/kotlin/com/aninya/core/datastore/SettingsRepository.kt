@@ -1,0 +1,99 @@
+package com.aninya.core.datastore
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.aninya.core.model.Anime4kPreset
+import com.aninya.core.model.DohProvider
+import com.aninya.core.model.MirrorConfig
+import com.aninya.core.model.NetworkSettings
+import com.aninya.core.model.ProxyConfig
+import com.aninya.core.model.UserPreferences
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.IOException
+import javax.inject.Inject
+import javax.inject.Singleton
+
+private val Context.aninyaDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "aninya_preferences",
+)
+
+@Singleton
+class SettingsRepository @Inject constructor(
+    @ApplicationContext private val context: Context,
+) {
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    private object Keys {
+        val NETWORK_SETTINGS_JSON = stringPreferencesKey("network_settings_json")
+        val USER_PREFERENCES_JSON = stringPreferencesKey("user_preferences_json")
+    }
+
+    val networkSettings: Flow<NetworkSettings> = context.aninyaDataStore.data
+        .catch { e ->
+            if (e is IOException) emit(androidx.datastore.preferences.core.emptyPreferences())
+            else throw e
+        }
+        .map { prefs ->
+            prefs[Keys.NETWORK_SETTINGS_JSON]?.let { raw ->
+                runCatching { json.decodeFromString<NetworkSettings>(raw) }.getOrNull()
+            } ?: NetworkSettings()
+        }
+
+    val userPreferences: Flow<UserPreferences> = context.aninyaDataStore.data
+        .catch { e ->
+            if (e is IOException) emit(androidx.datastore.preferences.core.emptyPreferences())
+            else throw e
+        }
+        .map { prefs ->
+            prefs[Keys.USER_PREFERENCES_JSON]?.let { raw ->
+                runCatching { json.decodeFromString<UserPreferences>(raw) }.getOrNull()
+            } ?: UserPreferences()
+        }
+
+    suspend fun updateNetworkSettings(transform: (NetworkSettings) -> NetworkSettings) {
+        context.aninyaDataStore.edit { prefs ->
+            val current = prefs[Keys.NETWORK_SETTINGS_JSON]?.let { raw ->
+                runCatching { json.decodeFromString<NetworkSettings>(raw) }.getOrNull()
+            } ?: NetworkSettings()
+            prefs[Keys.NETWORK_SETTINGS_JSON] = json.encodeToString(transform(current))
+        }
+    }
+
+    suspend fun setDohProvider(provider: DohProvider, customUrl: String = "") {
+        updateNetworkSettings { it.copy(dohProvider = provider, customDohUrl = customUrl) }
+    }
+
+    suspend fun setProxyConfig(proxy: ProxyConfig) {
+        updateNetworkSettings { it.copy(proxy = proxy) }
+    }
+
+    suspend fun setMirrorConfig(mirrors: MirrorConfig) {
+        updateNetworkSettings { it.copy(mirrors = mirrors) }
+    }
+
+    suspend fun updateUserPreferences(transform: (UserPreferences) -> UserPreferences) {
+        context.aninyaDataStore.edit { prefs ->
+            val current = prefs[Keys.USER_PREFERENCES_JSON]?.let { raw ->
+                runCatching { json.decodeFromString<UserPreferences>(raw) }.getOrNull()
+            } ?: UserPreferences()
+            prefs[Keys.USER_PREFERENCES_JSON] = json.encodeToString(transform(current))
+        }
+    }
+
+    suspend fun setOledDarkMode(enabled: Boolean) = updateUserPreferences { it.copy(oledDarkMode = enabled) }
+    suspend fun setDynamicPosterTheme(enabled: Boolean) = updateUserPreferences { it.copy(dynamicPosterTheme = enabled) }
+    suspend fun setAnime4kPreset(preset: Anime4kPreset) = updateUserPreferences { it.copy(anime4kPreset = preset) }
+    suspend fun setVoiceoverPriority(studios: List<String>) = updateUserPreferences { it.copy(voiceoverPriority = studios) }
+}

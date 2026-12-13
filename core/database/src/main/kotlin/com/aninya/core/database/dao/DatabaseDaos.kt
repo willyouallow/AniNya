@@ -1,0 +1,146 @@
+package com.aninya.core.database.dao
+
+import androidx.room.Dao
+import androidx.room.Embedded
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Upsert
+import com.aninya.core.database.entity.AnimeEntity
+import com.aninya.core.database.entity.DownloadEntryEntity
+import com.aninya.core.database.entity.EpisodeProgressEntity
+import com.aninya.core.database.entity.LibraryEntryEntity
+import com.aninya.core.database.entity.SourceTitleMappingEntity
+import com.aninya.core.database.entity.SyncQueueEntity
+import com.aninya.core.model.DownloadStatus
+import com.aninya.core.model.WatchStatus
+import kotlinx.coroutines.flow.Flow
+
+data class ContinueWatchingRow(
+    @Embedded(prefix = "anime_") val anime: AnimeEntity,
+    @Embedded(prefix = "ep_") val progress: EpisodeProgressEntity,
+)
+
+@Dao
+interface AnimeDao {
+    @Upsert
+    suspend fun upsertAll(items: List<AnimeEntity>)
+
+    @Upsert
+    suspend fun upsert(item: AnimeEntity)
+
+    @Query("SELECT * FROM anime_cache WHERE id = :id")
+    fun observeById(id: String): Flow<AnimeEntity?>
+
+    @Query("SELECT * FROM anime_cache WHERE id = :id")
+    suspend fun getById(id: String): AnimeEntity?
+
+    @Query("SELECT * FROM anime_cache WHERE shikimoriId = :shikimoriId LIMIT 1")
+    suspend fun getByShikimoriId(shikimoriId: Long): AnimeEntity?
+
+    @Query(
+        """
+        SELECT anime_cache.* FROM anime_cache
+        JOIN anime_fts ON anime_cache.rowid = anime_fts.rowid
+        WHERE anime_fts MATCH :ftsQuery
+        LIMIT :limit
+        """,
+    )
+    suspend fun searchFts(ftsQuery: String, limit: Int = 50): List<AnimeEntity>
+}
+
+@Dao
+interface LibraryDao {
+    @Upsert
+    suspend fun upsert(entry: LibraryEntryEntity)
+
+    @Query("DELETE FROM library_entry WHERE animeId = :animeId")
+    suspend fun delete(animeId: String)
+
+    @Query("SELECT * FROM library_entry WHERE animeId = :animeId")
+    fun observeEntry(animeId: String): Flow<LibraryEntryEntity?>
+
+    @Query("SELECT * FROM library_entry WHERE status = :status ORDER BY updatedAt DESC")
+    fun observeByStatus(status: WatchStatus): Flow<List<LibraryEntryEntity>>
+
+    @Query("SELECT * FROM library_entry WHERE status = 'WATCHING' AND notifyNewEpisodes = 1")
+    suspend fun getNotificationCandidates(): List<LibraryEntryEntity>
+}
+
+@Dao
+interface EpisodeProgressDao {
+    @Upsert
+    suspend fun upsert(progress: EpisodeProgressEntity)
+
+    @Query("SELECT * FROM episode_progress WHERE animeId = :animeId ORDER BY episodeNumber ASC")
+    fun observeForAnime(animeId: String): Flow<List<EpisodeProgressEntity>>
+
+    @Query(
+        """
+        SELECT
+            a.id AS anime_id, a.shikimoriId AS anime_shikimoriId, a.malId AS anime_malId,
+            a.anilistId AS anime_anilistId, a.anilibertyId AS anime_anilibertyId,
+            a.titleRu AS anime_titleRu, a.titleEn AS anime_titleEn, a.titleRomaji AS anime_titleRomaji,
+            a.synonymsJson AS anime_synonymsJson, a.description AS anime_description,
+            a.posterUrl AS anime_posterUrl, a.bannerUrl AS anime_bannerUrl,
+            a.episodesTotal AS anime_episodesTotal, a.episodesAired AS anime_episodesAired,
+            a.status AS anime_status, a.kind AS anime_kind, a.year AS anime_year,
+            a.score AS anime_score, a.genresJson AS anime_genresJson,
+            a.seedColorArgb AS anime_seedColorArgb, a.updatedAt AS anime_updatedAt,
+            ep.animeId AS ep_animeId, ep.episodeNumber AS ep_episodeNumber,
+            ep.positionMs AS ep_positionMs, ep.durationMs AS ep_durationMs,
+            ep.isWatched AS ep_isWatched, ep.lastProviderId AS ep_lastProviderId,
+            ep.lastVoiceover AS ep_lastVoiceover, ep.watchedAt AS ep_watchedAt
+        FROM episode_progress ep
+        INNER JOIN anime_cache a ON a.id = ep.animeId
+        WHERE ep.watchedAt = (
+            SELECT MAX(ep2.watchedAt) FROM episode_progress ep2 WHERE ep2.animeId = ep.animeId
+        )
+        ORDER BY ep.watchedAt DESC
+        LIMIT :limit
+        """,
+    )
+    fun observeContinueWatching(limit: Int = 20): Flow<List<ContinueWatchingRow>>
+}
+
+@Dao
+interface SourceMappingDao {
+    @Upsert
+    suspend fun upsert(mapping: SourceTitleMappingEntity)
+
+    @Query("SELECT * FROM source_title_mapping WHERE animeId = :animeId AND providerId = :providerId")
+    suspend fun getMapping(animeId: String, providerId: String): SourceTitleMappingEntity?
+
+    @Query("SELECT * FROM source_title_mapping WHERE animeId = :animeId")
+    fun observeMappings(animeId: String): Flow<List<SourceTitleMappingEntity>>
+}
+
+@Dao
+interface SyncQueueDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun enqueue(item: SyncQueueEntity): Long
+
+    @Query("SELECT * FROM sync_queue WHERE tracker = :tracker ORDER BY createdAt ASC LIMIT :limit")
+    suspend fun peekBatch(tracker: String, limit: Int = 30): List<SyncQueueEntity>
+
+    @Query("DELETE FROM sync_queue WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<Long>)
+
+    @Query("UPDATE sync_queue SET retryCount = retryCount + 1 WHERE id = :id")
+    suspend fun incrementRetry(id: Long)
+}
+
+@Dao
+interface DownloadDao {
+    @Upsert
+    suspend fun upsert(entry: DownloadEntryEntity)
+
+    @Query("SELECT * FROM download_entry ORDER BY updatedAt DESC")
+    fun observeAll(): Flow<List<DownloadEntryEntity>>
+
+    @Query("SELECT * FROM download_entry WHERE status = :status")
+    suspend fun getByStatus(status: DownloadStatus): List<DownloadEntryEntity>
+
+    @Query("DELETE FROM download_entry WHERE animeId = :animeId AND episodeNumber = :episodeNumber AND voiceover = :voiceover")
+    suspend fun delete(animeId: String, episodeNumber: Int, voiceover: String)
+}
