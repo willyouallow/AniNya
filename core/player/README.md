@@ -8,4 +8,5 @@
 - `PlayerMediaSessionController` — интеграция с системной `MediaSession`, `AudioFocusRequest` и автопауза при отключении наушников (`ACTION_AUDIO_BECOMING_NOISY`).
 - `ExternalPlayerLauncher` — запуск потока во внешнем плеере (MPV / VLC / MX Player) с пробросом `headers`, названия и позиции.
 - `AniNyaMpvSurface` — Jetpack Compose обёртка (`AndroidView` вокруг `BaseMPVView`).
+- `WatchTogetherClient` — клиент совместного просмотра (**SyncPlay**) поверх HTTPS NDJSON-стриминга (`ntfy.sh`) без своего бэкенда: комнаты `NYA-XXXX`, ссылки `aninya://room/<CODE>?animeId=...&ep=...`, автокоррекция рассинхрона (>1.8 сек), эмодзи-реакции и мини-чат.
 - **Нативные зависимости:** `libmpv.so` / `libplayer.so` динамически линкуются с библиотеками FFmpeg (`libavcodec.so`, `libavformat.so`, `libavutil.so` и др.), поэтому модуль подключает `com.github.jmir1:ffmpeg-kit` и `com.arthenica:smart-exception-java` (в `:app` добавлен `pickFirsts` для `libc++_shared.so`).

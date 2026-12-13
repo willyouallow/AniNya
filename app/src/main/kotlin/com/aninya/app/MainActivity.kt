@@ -26,6 +26,7 @@ data class PendingWatchDeepLink(
     val episodeNumber: Int,
     val providerId: String,
     val voiceover: String?,
+    val roomCode: String? = null,
 )
 
 @AndroidEntryPoint
@@ -72,6 +73,8 @@ class MainActivity : ComponentActivity() {
                     onProbeMirrors = viewModel::probeMirrors,
                     onCheckForUpdates = viewModel::checkForAppUpdates,
                     onInstallUpdate = viewModel::installAvailableUpdate,
+                    onCompleteOnboarding = viewModel::completeOnboarding,
+                    onReopenOnboarding = viewModel::reopenOnboarding,
                 )
             }
         }
@@ -137,6 +140,16 @@ class MainActivity : ComponentActivity() {
                 val provider = uri.getQueryParameter("provider") ?: "aniliberty"
                 val voice = uri.getQueryParameter("voiceover")
                 pendingWatchLink = PendingWatchDeepLink(animeId, ep, provider, voice)
+            }
+            "room" -> {
+                val roomCode = uri.path?.trim('/')?.takeIf { it.isNotBlank() }
+                    ?: uri.getQueryParameter("code")
+                    ?: return
+                val animeId = uri.getQueryParameter("animeId") ?: return
+                val ep = uri.getQueryParameter("ep")?.toIntOrNull() ?: 1
+                val provider = uri.getQueryParameter("provider") ?: "aniliberty"
+                val voice = uri.getQueryParameter("voiceover")
+                pendingWatchLink = PendingWatchDeepLink(animeId, ep, provider, voice, roomCode = roomCode)
             }
             "download" -> {
                 val animeId = uri.getQueryParameter("animeId") ?: return

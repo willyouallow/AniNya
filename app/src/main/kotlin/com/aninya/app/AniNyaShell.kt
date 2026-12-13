@@ -1,5 +1,7 @@
 package com.aninya.app
 
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -24,20 +26,25 @@ import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.ImageSearch
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -54,6 +61,8 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import coil3.compose.AsyncImage
 import com.aninya.core.designsystem.component.AniNyaBrandLogo
+import com.aninya.core.designsystem.component.LocalAniNyaAnimatedVisibilityScope
+import com.aninya.core.designsystem.component.LocalAniNyaSharedTransitionScope
 import com.aninya.core.designsystem.component.NetworkShieldBadge
 import com.aninya.core.model.Anime4kPreset
 import com.aninya.core.model.DohProvider
@@ -84,6 +93,7 @@ private data class PlayerRoute(
     val episodeNumber: Int,
     val providerId: String = "aniliberty",
     val voiceover: String? = null,
+    val roomCode: String? = null,
 )
 
 @Serializable
@@ -123,6 +133,7 @@ private enum class TopDestination(
     MORE("Ещё", Icons.Rounded.Menu),
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun AniNyaShell(
     state: AppShellUiState,
@@ -144,8 +155,26 @@ fun AniNyaShell(
     onProbeMirrors: () -> Unit,
     onCheckForUpdates: (String?) -> Unit = {},
     onInstallUpdate: () -> Unit = {},
+    onCompleteOnboarding: () -> Unit = {},
+    onReopenOnboarding: () -> Unit = {},
 ) {
     val navController = rememberNavController()
+
+    if (state.shouldShowOnboarding) {
+        OnboardingScreen(
+            state = state,
+            onToggleOled = onToggleOled,
+            onToggleDynamicPoster = onToggleDynamicPoster,
+            onSelectAnime4k = onSelectAnime4k,
+            onSelectDoh = { doh -> onSelectDoh(doh, "") },
+            onOpenTrackersAfterFinish = {
+                onCompleteOnboarding()
+                navController.navigate(SyncBackupRoute) { launchSingleTop = true }
+            },
+            onFinish = onCompleteOnboarding,
+        )
+        return
+    }
 
     LaunchedEffect(pendingTrackerAuth) {
         if (pendingTrackerAuth != null) {
@@ -163,6 +192,7 @@ fun AniNyaShell(
                     episodeNumber = link.episodeNumber,
                     providerId = link.providerId,
                     voiceover = link.voiceover,
+                    roomCode = link.roomCode,
                 ),
             ) {
                 launchSingleTop = true
@@ -180,121 +210,134 @@ fun AniNyaShell(
         }
     }
 
-    NavHost(
-        navController = navController,
-        startDestination = MainTabsRoute,
-    ) {
-        composable<MainTabsRoute> {
-            MainTabsScaffold(
-                state = state,
-                onOpenDetails = { animeId -> navController.navigate(DetailsRoute(animeId)) },
-                onOpenPlayer = { animeId, ep -> navController.navigate(PlayerRoute(animeId, ep)) },
-                onOpenMoodSwiper = { navController.navigate(MoodSwiperRoute) },
-                onOpenTraceSearch = { navController.navigate(TraceSearchRoute()) },
-                onOpenExtensions = { navController.navigate(ExtensionsRoute) },
-                onOpenSyncBackup = { navController.navigate(SyncBackupRoute) },
-                onOpenDownloads = { navController.navigate(DownloadsRoute) },
-                onOpenProfileStats = { navController.navigate(ProfileStatsRoute) },
-                onOpenAppearancePlayer = { navController.navigate(AppearancePlayerRoute) },
-                onOpenNetworkSettings = { navController.navigate(NetworkSettingsRoute) },
-                onOpenAboutUpdates = { navController.navigate(AboutUpdatesRoute) },
-            )
-        }
-        composable<DetailsRoute> { backStackEntry ->
-            val route = backStackEntry.toRoute<DetailsRoute>()
-            DetailsScreen(
-                animeId = route.animeId,
-                onBack = { navController.popBackStack() },
-                onWatchEpisode = { id, ep, providerId, voiceover ->
-                    navController.navigate(PlayerRoute(id, ep, providerId, voiceover))
-                },
-                onOpenAnime = { nextAnimeId ->
-                    navController.navigate(DetailsRoute(nextAnimeId))
-                },
-            )
-        }
-        composable<PlayerRoute> { backStackEntry ->
-            val route = backStackEntry.toRoute<PlayerRoute>()
-            PlayerScreen(
-                animeId = route.animeId,
-                episodeNumber = route.episodeNumber,
-                providerId = route.providerId,
-                voiceover = route.voiceover,
-                onBack = { navController.popBackStack() },
-                isInPictureInPicture = isInPictureInPicture,
-                onRegisterUserLeaveHint = onRegisterUserLeaveHint,
-            )
-        }
-        composable<TraceSearchRoute> { backStackEntry ->
-            val route = backStackEntry.toRoute<TraceSearchRoute>()
-            TraceSearchScreen(
-                initialImageUri = route.initialImageUri,
-                onBack = { navController.popBackStack() },
-                onOpenAnime = { animeId -> navController.navigate(DetailsRoute(animeId)) },
-                onWatchEpisode = { id, ep -> navController.navigate(PlayerRoute(id, ep)) },
-            )
-        }
-        composable<MoodSwiperRoute> {
-            MoodSwiperScreen(
-                onBack = { navController.popBackStack() },
-                onOpenAnime = { animeId -> navController.navigate(DetailsRoute(animeId)) },
-            )
-        }
-        composable<ExtensionsRoute> {
-            ExtensionsScreen(onBack = { navController.popBackStack() })
-        }
-        composable<SyncBackupRoute> {
-            SyncAndBackupScreen(
-                onBack = { navController.popBackStack() },
-                pendingTrackerAuth = pendingTrackerAuth,
-                onConsumeTrackerAuth = onConsumeTrackerAuth,
-            )
-        }
-        composable<DownloadsRoute> {
-            DownloadsScreen(
-                onBack = { navController.popBackStack() },
-                onPlayOffline = { id, ep, providerId, voiceover ->
-                    navController.navigate(PlayerRoute(id, ep, providerId, voiceover))
-                },
-            )
-        }
-        composable<ProfileStatsRoute> {
-            ProfileStatsScreen(
-                onBack = { navController.popBackStack() },
-                onOpenSyncAndBackup = { navController.navigate(SyncBackupRoute) },
-                onOpenAnime = { animeId -> navController.navigate(DetailsRoute(animeId)) },
-                onWatchHistoryItem = { id, ep, providerId, voiceover ->
-                    navController.navigate(PlayerRoute(id, ep, providerId, voiceover))
-                },
-            )
-        }
-        composable<AppearancePlayerRoute> {
-            AppearancePlayerSettingsScreen(
-                state = state,
-                onBack = { navController.popBackStack() },
-                onToggleOled = onToggleOled,
-                onToggleDynamicPoster = onToggleDynamicPoster,
-                onSelectAnime4k = onSelectAnime4k,
-                onToggleAutoSkipOpening = onToggleAutoSkipOpening,
-                onToggleAutoSkipEnding = onToggleAutoSkipEnding,
-            )
-        }
-        composable<NetworkSettingsRoute> {
-            NetworkSettingsScreen(
-                state = state,
-                onBack = { navController.popBackStack() },
-                onSelectDoh = onSelectDoh,
-                onSaveProxy = onSaveProxy,
-                onProbeMirrors = onProbeMirrors,
-            )
-        }
-        composable<AboutUpdatesRoute> {
-            AboutUpdatesScreen(
-                state = state,
-                onBack = { navController.popBackStack() },
-                onCheckForUpdates = onCheckForUpdates,
-                onInstallUpdate = onInstallUpdate,
-            )
+    SharedTransitionLayout {
+        CompositionLocalProvider(LocalAniNyaSharedTransitionScope provides this) {
+            NavHost(
+                navController = navController,
+                startDestination = MainTabsRoute,
+            ) {
+                composable<MainTabsRoute> {
+                    CompositionLocalProvider(LocalAniNyaAnimatedVisibilityScope provides this) {
+                        MainTabsScaffold(
+                            state = state,
+                            onOpenDetails = { animeId -> navController.navigate(DetailsRoute(animeId)) },
+                            onOpenPlayer = { animeId, ep -> navController.navigate(PlayerRoute(animeId, ep)) },
+                            onOpenMoodSwiper = { navController.navigate(MoodSwiperRoute) },
+                            onOpenTraceSearch = { navController.navigate(TraceSearchRoute()) },
+                            onOpenExtensions = { navController.navigate(ExtensionsRoute) },
+                            onOpenSyncBackup = { navController.navigate(SyncBackupRoute) },
+                            onOpenDownloads = { navController.navigate(DownloadsRoute) },
+                            onOpenProfileStats = { navController.navigate(ProfileStatsRoute) },
+                            onOpenAppearancePlayer = { navController.navigate(AppearancePlayerRoute) },
+                            onOpenNetworkSettings = { navController.navigate(NetworkSettingsRoute) },
+                            onOpenAboutUpdates = { navController.navigate(AboutUpdatesRoute) },
+                        )
+                    }
+                }
+                composable<DetailsRoute> { backStackEntry ->
+                    val route = backStackEntry.toRoute<DetailsRoute>()
+                    CompositionLocalProvider(LocalAniNyaAnimatedVisibilityScope provides this) {
+                        DetailsScreen(
+                            animeId = route.animeId,
+                            onBack = { navController.popBackStack() },
+                            onWatchEpisode = { id, ep, providerId, voiceover ->
+                                navController.navigate(PlayerRoute(id, ep, providerId, voiceover))
+                            },
+                            onOpenAnime = { nextAnimeId ->
+                                navController.navigate(DetailsRoute(nextAnimeId))
+                            },
+                        )
+                    }
+                }
+                composable<PlayerRoute> { backStackEntry ->
+                    val route = backStackEntry.toRoute<PlayerRoute>()
+                    PlayerScreen(
+                        animeId = route.animeId,
+                        episodeNumber = route.episodeNumber,
+                        providerId = route.providerId,
+                        voiceover = route.voiceover,
+                        initialRoomCode = route.roomCode,
+                        onBack = { navController.popBackStack() },
+                        isInPictureInPicture = isInPictureInPicture,
+                        onRegisterUserLeaveHint = onRegisterUserLeaveHint,
+                    )
+                }
+                composable<TraceSearchRoute> { backStackEntry ->
+                    val route = backStackEntry.toRoute<TraceSearchRoute>()
+                    TraceSearchScreen(
+                        initialImageUri = route.initialImageUri,
+                        onBack = { navController.popBackStack() },
+                        onOpenAnime = { animeId -> navController.navigate(DetailsRoute(animeId)) },
+                        onWatchEpisode = { id, ep -> navController.navigate(PlayerRoute(id, ep)) },
+                    )
+                }
+                composable<MoodSwiperRoute> {
+                    MoodSwiperScreen(
+                        onBack = { navController.popBackStack() },
+                        onOpenAnime = { animeId -> navController.navigate(DetailsRoute(animeId)) },
+                    )
+                }
+                composable<ExtensionsRoute> {
+                    ExtensionsScreen(onBack = { navController.popBackStack() })
+                }
+                composable<SyncBackupRoute> {
+                    SyncAndBackupScreen(
+                        onBack = { navController.popBackStack() },
+                        pendingTrackerAuth = pendingTrackerAuth,
+                        onConsumeTrackerAuth = onConsumeTrackerAuth,
+                    )
+                }
+                composable<DownloadsRoute> {
+                    DownloadsScreen(
+                        onBack = { navController.popBackStack() },
+                        onPlayOffline = { id, ep, providerId, voiceover ->
+                            navController.navigate(PlayerRoute(id, ep, providerId, voiceover))
+                        },
+                    )
+                }
+                composable<ProfileStatsRoute> {
+                    ProfileStatsScreen(
+                        onBack = { navController.popBackStack() },
+                        onOpenSyncAndBackup = { navController.navigate(SyncBackupRoute) },
+                        onOpenAnime = { animeId -> navController.navigate(DetailsRoute(animeId)) },
+                        onWatchHistoryItem = { id, ep, providerId, voiceover ->
+                            navController.navigate(PlayerRoute(id, ep, providerId, voiceover))
+                        },
+                    )
+                }
+                composable<AppearancePlayerRoute> {
+                    AppearancePlayerSettingsScreen(
+                        state = state,
+                        onBack = { navController.popBackStack() },
+                        onToggleOled = onToggleOled,
+                        onToggleDynamicPoster = onToggleDynamicPoster,
+                        onSelectAnime4k = onSelectAnime4k,
+                        onToggleAutoSkipOpening = onToggleAutoSkipOpening,
+                        onToggleAutoSkipEnding = onToggleAutoSkipEnding,
+                    )
+                }
+                composable<NetworkSettingsRoute> {
+                    NetworkSettingsScreen(
+                        state = state,
+                        onBack = { navController.popBackStack() },
+                        onSelectDoh = onSelectDoh,
+                        onSaveProxy = onSaveProxy,
+                        onProbeMirrors = onProbeMirrors,
+                    )
+                }
+                composable<AboutUpdatesRoute> {
+                    AboutUpdatesScreen(
+                        state = state,
+                        onBack = { navController.popBackStack() },
+                        onCheckForUpdates = onCheckForUpdates,
+                        onInstallUpdate = onInstallUpdate,
+                        onReopenOnboarding = {
+                            navController.popBackStack()
+                            onReopenOnboarding()
+                        },
+                    )
+                }
+            }
         }
     }
 }
@@ -315,6 +358,7 @@ private fun MainTabsScaffold(
     onOpenAboutUpdates: () -> Unit,
 ) {
     var currentTab by rememberSaveable { mutableStateOf(TopDestination.HOME) }
+    var searchFocusRequestId by rememberSaveable { mutableIntStateOf(0) }
 
     val shieldActive = state.networkSettings.dohProvider != DohProvider.SYSTEM ||
         state.networkSettings.proxy.isActive
@@ -347,16 +391,36 @@ private fun MainTabsScaffold(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 AniNyaBrandLogo()
-                NetworkShieldBadge(
-                    label = shieldLabel,
-                    active = shieldActive,
-                    onClick = onOpenNetworkSettings,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    IconButton(
+                        onClick = {
+                            currentTab = TopDestination.CATALOG
+                            searchFocusRequestId += 1
+                        },
+                        modifier = Modifier.size(38.dp),
+                    ) {
+                        Icon(Icons.Rounded.Search, contentDescription = "Быстрый поиск")
+                    }
+                    IconButton(
+                        onClick = onOpenTraceSearch,
+                        modifier = Modifier.size(38.dp),
+                    ) {
+                        Icon(Icons.Rounded.ImageSearch, contentDescription = "Поиск по кадру")
+                    }
+                    NetworkShieldBadge(
+                        label = shieldLabel,
+                        active = shieldActive,
+                        onClick = onOpenNetworkSettings,
+                    )
+                }
             }
 
             when (currentTab) {
@@ -370,6 +434,7 @@ private fun MainTabsScaffold(
                 TopDestination.CATALOG -> CatalogScreen(
                     onAnimeClick = onOpenDetails,
                     onOpenTraceSearch = onOpenTraceSearch,
+                    searchFocusRequestId = searchFocusRequestId,
                 )
                 TopDestination.LIBRARY -> LibraryScreen(
                     onAnimeClick = onOpenDetails,

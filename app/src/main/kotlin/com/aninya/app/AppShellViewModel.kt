@@ -43,11 +43,21 @@ data class ProfileSummaryUi(
 data class AppShellUiState(
     val networkSettings: NetworkSettings = NetworkSettings(),
     val userPreferences: UserPreferences = UserPreferences(),
+    val isPreferencesLoaded: Boolean = false,
+    val forceShowOnboarding: Boolean = false,
     val isProbingMirrors: Boolean = false,
     val mirrorProbeResults: List<MirrorProbeResult> = emptyList(),
     val updateState: UpdateUiState = UpdateUiState(),
     val profileSummary: ProfileSummaryUi = ProfileSummaryUi(),
-)
+) {
+    val shouldShowOnboarding: Boolean
+        get() = forceShowOnboarding || (
+            isPreferencesLoaded &&
+                !userPreferences.onboardingCompleted &&
+                profileSummary.totalTitles == 0 &&
+                profileSummary.account == null
+            )
+}
 
 @HiltViewModel
 class AppShellViewModel @Inject constructor(
@@ -61,6 +71,7 @@ class AppShellViewModel @Inject constructor(
     private val probingState = MutableStateFlow(false)
     private val probeResults = MutableStateFlow<List<MirrorProbeResult>>(emptyList())
     private val updateState = MutableStateFlow(UpdateUiState(isSupported = appUpdater.isSupported))
+    private val forceOnboarding = MutableStateFlow(false)
 
     private val profileSummaryFlow = combine(
         shikimoriSyncRepository.account,
@@ -86,10 +97,13 @@ class AppShellViewModel @Inject constructor(
         settingsAndProbing,
         updateState,
         profileSummaryFlow,
-    ) { base, updater, profile ->
+        forceOnboarding,
+    ) { base, updater, profile, forceOnb ->
         AppShellUiState(
             networkSettings = base.network,
             userPreferences = base.prefs,
+            isPreferencesLoaded = true,
+            forceShowOnboarding = forceOnb,
             isProbingMirrors = base.probing,
             mirrorProbeResults = base.results,
             updateState = updater,
@@ -100,6 +114,17 @@ class AppShellViewModel @Inject constructor(
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = AppShellUiState(updateState = UpdateUiState(isSupported = appUpdater.isSupported)),
     )
+
+    fun completeOnboarding() {
+        forceOnboarding.value = false
+        viewModelScope.launch {
+            settingsRepository.setOnboardingCompleted(true)
+        }
+    }
+
+    fun reopenOnboarding() {
+        forceOnboarding.value = true
+    }
 
     fun selectDoh(provider: DohProvider, customUrl: String = "") {
         viewModelScope.launch {

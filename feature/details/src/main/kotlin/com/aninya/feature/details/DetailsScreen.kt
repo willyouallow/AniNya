@@ -67,6 +67,7 @@ import coil3.compose.AsyncImage
 import coil3.toBitmap
 import com.aninya.core.designsystem.component.AniNyaWatchPillButton
 import com.aninya.core.designsystem.component.RatingPill
+import com.aninya.core.designsystem.component.aninyaSharedPoster
 import com.aninya.core.designsystem.theme.AniNyaTokens
 import com.aninya.core.designsystem.theme.DynamicPosterTheme
 import com.aninya.core.model.Anime
@@ -368,6 +369,7 @@ private fun DetailsContent(
                             }
                         },
                         modifier = Modifier
+                            .aninyaSharedPoster(anime.id)
                             .width(116.dp)
                             .aspectRatio(0.7f)
                             .clip(RoundedCornerShape(16.dp))

@@ -69,6 +69,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
@@ -80,6 +82,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.aninya.core.designsystem.component.RatingPill
+import com.aninya.core.designsystem.component.aninyaSharedPoster
 import com.aninya.core.designsystem.theme.AniNyaTokens
 import com.aninya.core.model.Anime
 import com.aninya.core.model.AnimeKind
@@ -119,10 +122,17 @@ private val FILTER_YEARS = (2026 downTo 2015).toList()
 fun CatalogScreen(
     onAnimeClick: (String) -> Unit,
     onOpenTraceSearch: () -> Unit = {},
+    searchFocusRequestId: Int = 0,
     viewModel: CatalogViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var filterSheetOpen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(searchFocusRequestId) {
+        if (searchFocusRequestId > 0) {
+            viewModel.selectTab(CatalogTab.CATALOG)
+        }
+    }
 
     if (filterSheetOpen) {
         CatalogFilterBottomSheet(
@@ -153,6 +163,7 @@ fun CatalogScreen(
         when (state.selectedTab) {
             CatalogTab.CATALOG -> CatalogBrowseContent(
                 state = state,
+                searchFocusRequestId = searchFocusRequestId,
                 onQueryChange = viewModel::onQueryChange,
                 onSubmitSearch = viewModel::submitSearch,
                 onSelectHistory = { viewModel.submitSearch(it) },
@@ -188,6 +199,7 @@ fun CatalogScreen(
 @Composable
 private fun CatalogBrowseContent(
     state: CatalogUiState,
+    searchFocusRequestId: Int,
     onQueryChange: (String) -> Unit,
     onSubmitSearch: () -> Unit,
     onSelectHistory: (String) -> Unit,
@@ -207,8 +219,15 @@ private fun CatalogBrowseContent(
     onAnimeClick: (String) -> Unit,
 ) {
     val focusManager = LocalFocusManager.current
+    val searchFocusRequester = remember { FocusRequester() }
     val gridState = rememberLazyGridState()
     val filter = state.filter
+
+    LaunchedEffect(searchFocusRequestId) {
+        if (searchFocusRequestId > 0) {
+            runCatching { searchFocusRequester.requestFocus() }
+        }
+    }
 
     // Бесконечная прокрутка: подгружаем следующую страницу за 6 карточек до конца списка
     val shouldLoadMore by remember {
@@ -273,7 +292,9 @@ private fun CatalogBrowseContent(
                     },
                 ),
                 shape = RoundedCornerShape(999.dp),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .focusRequester(searchFocusRequester),
             )
 
             BadgedBox(
@@ -848,7 +869,9 @@ private fun CatalogGridCard(
                 model = anime.posterUrl,
                 contentDescription = anime.titleRu,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .aninyaSharedPoster(anime.id),
             )
             if (anime.status == AnimeStatus.ONGOING) {
                 Surface(

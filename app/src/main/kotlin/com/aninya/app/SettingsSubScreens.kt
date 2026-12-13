@@ -29,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -394,6 +395,7 @@ internal fun AboutUpdatesScreen(
     onBack: () -> Unit,
     onCheckForUpdates: (String?) -> Unit,
     onInstallUpdate: () -> Unit,
+    onReopenOnboarding: () -> Unit = {},
 ) {
     val prefs = state.userPreferences
     val updater = state.updateState
@@ -528,10 +530,16 @@ internal fun AboutUpdatesScreen(
                     ) {
                         Text("Лицензии и стек", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
                         Text(
-                            text = "• AniNya — GNU GPL-3.0 (open-source)\n• Плеер — libmpv + ffmpeg-kit\n• Апскейл — Anime4K v4 (MIT)\n• Каталог — Shikimori GraphQL, AniLiberty API, AniList",
+                            text = "• AniNya — GNU GPL-3.0 (open-source)\n• Плеер — libmpv + ffmpeg-kit\n• Апскейл — Anime4K v4 (MIT)\n• Каталог — Shikimori GraphQL, AniLiberty API, AniList, trace.moe",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        OutlinedButton(
+                            onClick = onReopenOnboarding,
+                            shape = RoundedCornerShape(999.dp),
+                        ) {
+                            Text("Пройти знакомство заново")
+                        }
                     }
                 }
             }

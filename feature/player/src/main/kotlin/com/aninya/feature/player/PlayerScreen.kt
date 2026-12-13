@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Pause
@@ -100,7 +101,10 @@ import com.aninya.core.player.AniNyaMpvSurface
 import com.aninya.core.player.ExternalPlayerLauncher
 import com.aninya.core.player.MpvPlayerEngine
 import com.aninya.core.player.PlayerMediaSessionController
+import com.aninya.core.player.SyncPlayEventType
 import com.aninya.core.player.VideoAspectMode
+import com.aninya.core.player.WatchTogetherClient
+import com.aninya.core.player.WatchTogetherReaction
 import com.aninya.data.skip.SkipSegment
 import com.aninya.data.skip.SkipSegmentType
 import kotlinx.coroutines.Dispatchers
@@ -127,6 +131,7 @@ fun PlayerScreen(
     episodeNumber: Int,
     providerId: String = "aniliberty",
     voiceover: String? = null,
+    initialRoomCode: String? = null,
     onBack: () -> Unit,
     isInPictureInPicture: Boolean = false,
     onRegisterUserLeaveHint: ((() -> Unit)?) -> Unit = {},
@@ -136,10 +141,12 @@ fun PlayerScreen(
     val activity = remember(context) { context.findActivity() }
     val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val engine = remember(context) { MpvPlayerEngine(context) }
+    val watchTogether = remember { WatchTogetherClient() }
     val coroutineScope = rememberCoroutineScope()
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val playerState by engine.state.collectAsStateWithLifecycle()
+    val watchTogetherState by watchTogether.state.collectAsStateWithLifecycle()
 
     var controlsVisible by remember { mutableStateOf(true) }
     var isLocked by remember { mutableStateOf(false) }
@@ -150,8 +157,13 @@ fun PlayerScreen(
     var sleepDialogVisible by remember { mutableStateOf(false) }
     var screenshotDialogVisible by remember { mutableStateOf(false) }
     var episodesDialogVisible by remember { mutableStateOf(false) }
+    var watchTogetherDialogVisible by remember { mutableStateOf(false) }
     var isSeeking by remember { mutableStateOf(false) }
     var seekFraction by remember { mutableFloatStateOf(0f) }
+
+    // Watch Together: летающие реакции и защита от эха
+    var floatingReactions by remember { mutableStateOf<List<WatchTogetherReaction>>(emptyList()) }
+    var suppressSyncUntilMs by remember { mutableLongStateOf(0L) }
 
     // Таймер сна
     var sleepTimerOption by remember { mutableStateOf(SleepTimerOption.OFF) }
@@ -160,6 +172,88 @@ fun PlayerScreen(
     // Плашка уведомления (скриншот / режим экрана / субтитры / таймер сна)
     var playerToastText by remember { mutableStateOf<String?>(null) }
     var lastScreenshotUri by remember { mutableStateOf<Uri?>(null) }
+
+    // Автоподключение к комнате Watch Together по диплинку aninya://room/NYA-XXXX
+    LaunchedEffect(initialRoomCode) {
+        if (!initialRoomCode.isNullOrBlank()) {
+            watchTogether.joinRoom(
+                rawCode = initialRoomCode,
+                nickname = "Отаку",
+                animeId = animeId,
+                episodeNumber = episodeNumber,
+            )
+            playerToastText = "👥 Подключение к комнате ${WatchTogetherClient.normalizeRoomCode(initialRoomCode)}"
+        }
+    }
+
+    DisposableEffect(watchTogether) {
+        onDispose { watchTogether.release() }
+    }
+
+    // Приём удалённых событий синхронизации Watch Together
+    LaunchedEffect(watchTogether) {
+        watchTogether.remoteEvents.collect { ev ->
+            when (ev.type) {
+                SyncPlayEventType.JOIN -> {
+                    playerToastText = "👥 ${ev.nickname} зашёл в комнату"
+                    lastScreenshotUri = null
+                    // Отдаём новичку нашу текущую позицию
+                    watchTogether.broadcastPlaybackState(
+                        animeId = uiState.anime?.id ?: animeId,
+                        episodeNumber = uiState.currentEpisode?.number ?: episodeNumber,
+                        positionMs = engine.state.value.positionMs,
+                        isPlaying = engine.state.value.isPlaying,
+                        playbackSpeed = engine.state.value.playbackSpeed,
+                    )
+                }
+                SyncPlayEventType.STATE -> {
+                    suppressSyncUntilMs = System.currentTimeMillis() + 1200L
+                    val localPos = engine.state.value.positionMs
+                    if (WatchTogetherClient.shouldCorrectDrift(localPos, ev.positionMs)) {
+                        engine.seekTo(ev.positionMs)
+                    }
+                    if (engine.state.value.isPlaying != ev.isPlaying) {
+                        engine.setPaused(!ev.isPlaying)
+                    }
+                    if (abs(engine.state.value.playbackSpeed - ev.playbackSpeed) > 0.05f) {
+                        engine.setSpeed(ev.playbackSpeed)
+                    }
+                    val targetEp = ev.episodeNumber
+                    if (targetEp != null && targetEp != uiState.currentEpisode?.number) {
+                        uiState.episodes.firstOrNull { it.number == targetEp }?.let { ep ->
+                            viewModel.playEpisode(ep)
+                        }
+                    }
+                    playerToastText = "👥 ${ev.nickname}: ${if (ev.isPlaying) "▶" else "⏸"} ${formatTime(ev.positionMs)}"
+                    lastScreenshotUri = null
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    // Поток летающих эмодзи-реакций
+    LaunchedEffect(watchTogether) {
+        watchTogether.reactions.collect { r ->
+            floatingReactions = (floatingReactions + r).takeLast(12)
+            coroutineScope.launch {
+                delay(2600L)
+                floatingReactions = floatingReactions.filterNot { it.id == r.id }
+            }
+        }
+    }
+
+    fun broadcastSyncIfActive(isPlaying: Boolean = engine.state.value.isPlaying, posMs: Long = engine.state.value.positionMs) {
+        if (!watchTogetherState.isConnected) return
+        if (System.currentTimeMillis() < suppressSyncUntilMs) return
+        watchTogether.broadcastPlaybackState(
+            animeId = uiState.anime?.id ?: animeId,
+            episodeNumber = uiState.currentEpisode?.number ?: episodeNumber,
+            positionMs = posMs,
+            isPlaying = isPlaying,
+            playbackSpeed = engine.state.value.playbackSpeed,
+        )
+    }
 
     // Жесты и HUD-индикаторы
     var isBoost2x by remember { mutableStateOf(false) }
@@ -1035,6 +1129,19 @@ fun PlayerScreen(
                                 }
                             }
 
+                            // Кинотеатр вдвоём (Watch Together)
+                            if (watchTogetherState.roomCode != null) {
+                                GlassBadge(
+                                    text = "👥 ${watchTogetherState.roomCode} (${watchTogetherState.peers.size})",
+                                    accent = true,
+                                    onClick = { watchTogetherDialogVisible = true },
+                                )
+                            } else {
+                                IconButton(onClick = { watchTogetherDialogVisible = true }) {
+                                    Icon(Icons.Rounded.Groups, contentDescription = "Кинотеатр вдвоём", tint = Color.White)
+                                }
+                            }
+
                             // Чистый скриншот кадра из libmpv
                             IconButton(onClick = { screenshotDialogVisible = true }) {
                                 Icon(Icons.Rounded.CameraAlt, contentDescription = "Скриншот кадра", tint = Color.White)
@@ -1158,8 +1265,10 @@ fun PlayerScreen(
                         }
                         Surface(
                             onClick = {
+                                val nextPlaying = !playerState.isPlaying
                                 engine.togglePlayPause()
                                 viewModel.saveProgress(playerState.positionMs, playerState.durationMs)
+                                broadcastSyncIfActive(isPlaying = nextPlaying, posMs = playerState.positionMs)
                             },
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.primary.copy(alpha = 0.92f),
@@ -1174,7 +1283,11 @@ fun PlayerScreen(
                             )
                         }
                         Surface(
-                            onClick = { engine.seekBy(10_000L) },
+                            onClick = {
+                                val nextPos = (playerState.positionMs + 10_000L).coerceAtMost(playerState.durationMs.coerceAtLeast(1L))
+                                engine.seekBy(10_000L)
+                                broadcastSyncIfActive(posMs = nextPos)
+                            },
                             shape = CircleShape,
                             color = Color(0x9909090D),
                         ) {
@@ -1186,6 +1299,29 @@ fun PlayerScreen(
                                     .padding(12.dp)
                                     .size(28.dp),
                             )
+                        }
+                    }
+
+                    // Быстрая полоска реакций поверх плеера при активной комнате Watch Together
+                    if (watchTogetherState.isConnected) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 20.dp, bottom = 104.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            QUICK_REACTIONS.forEach { emoji ->
+                                Surface(
+                                    onClick = { watchTogether.sendReaction(emoji) },
+                                    shape = CircleShape,
+                                    color = Color(0x9909090D),
+                                ) {
+                                    Text(
+                                        text = emoji,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -1220,7 +1356,9 @@ fun PlayerScreen(
                                 },
                                 onValueChangeFinished = {
                                     isSeeking = false
-                                    engine.seekTo((seekFraction * durationMs).toLong())
+                                    val targetMs = (seekFraction * durationMs).toLong()
+                                    engine.seekTo(targetMs)
+                                    broadcastSyncIfActive(posMs = targetMs)
                                 },
                                 colors = SliderDefaults.colors(
                                     thumbColor = MaterialTheme.colorScheme.primary,
@@ -1329,6 +1467,17 @@ fun PlayerScreen(
                     }
                 }
             }
+        }
+
+        // Летающие реакции и живой чат Watch Together (видны даже при скрытых контролах!)
+        if (!isInPictureInPicture && floatingReactions.isNotEmpty()) {
+            FloatingReactionsOverlay(reactions = floatingReactions)
+        }
+        if (!isInPictureInPicture && watchTogetherState.isConnected && watchTogetherState.messages.isNotEmpty()) {
+            LiveChatOverlay(
+                messages = watchTogetherState.messages,
+                modifier = Modifier.align(Alignment.BottomStart),
+            )
         }
 
         // Плашка уведомления (скриншот + кнопка «Поделиться», масштаб, таймер сна, внешние сабы)
@@ -1452,6 +1601,48 @@ fun PlayerScreen(
                     viewModel.playEpisode(ep)
                 },
                 onDismiss = { episodesDialogVisible = false },
+            )
+        }
+
+        if (watchTogetherDialogVisible) {
+            WatchTogetherDialog(
+                context = context,
+                state = watchTogetherState,
+                animeId = uiState.anime?.id ?: animeId,
+                animeTitle = uiState.anime?.titleRu,
+                episodeNumber = uiState.currentEpisode?.number ?: episodeNumber,
+                onCreateRoom = { nick ->
+                    val code = WatchTogetherClient.generateRoomCode()
+                    watchTogether.joinRoom(
+                        rawCode = code,
+                        nickname = nick,
+                        animeId = uiState.anime?.id ?: animeId,
+                        episodeNumber = uiState.currentEpisode?.number ?: episodeNumber,
+                    )
+                },
+                onJoinRoom = { code, nick ->
+                    watchTogether.joinRoom(
+                        rawCode = code,
+                        nickname = nick,
+                        animeId = uiState.anime?.id ?: animeId,
+                        episodeNumber = uiState.currentEpisode?.number ?: episodeNumber,
+                    )
+                },
+                onLeaveRoom = { watchTogether.leaveRoom() },
+                onForceSyncNow = {
+                    watchTogether.broadcastPlaybackState(
+                        animeId = uiState.anime?.id ?: animeId,
+                        episodeNumber = uiState.currentEpisode?.number ?: episodeNumber,
+                        positionMs = playerState.positionMs,
+                        isPlaying = playerState.isPlaying,
+                        playbackSpeed = playerState.playbackSpeed,
+                    )
+                    playerToastText = "👥 Позиция отправлена всем участникам"
+                    lastScreenshotUri = null
+                },
+                onSendReaction = { watchTogether.sendReaction(it) },
+                onSendChat = { watchTogether.sendChatMessage(it) },
+                onDismiss = { watchTogetherDialogVisible = false },
             )
         }
     }

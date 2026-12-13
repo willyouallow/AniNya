@@ -1,0 +1,8 @@
+AniNya v0.4.0 — Major Feature Update:
+• Anime screenshot/frame search via trace.moe (+ Android Share Intent) with instant episode jump.
+• Mood Swiper ("What to Watch?") Tinder-style discovery deck with 8 mood presets & 1-swipe Plan to Watch + tracker sync.
+• Shareable 9:16 "Anime Passport" PNG card (1080x1920) with Viewer Archetype, KPIs, top-3 posters & top genres.
+• libmpv Pro upgrades: Sleep Timer, clean frame screenshot (video or with subtitles -> Pictures/AniNya + Share), Fit/Fill/Stretch/16:9 aspect modes, external .ass/.srt/.vtt subtitles, and in-player episode switcher.
+• Characters & Japanese Seiyuu (Shikimori + AniList), Anti-Spoiler mode, Batch Season Download, Mark Watched Up To N, and Custom User Collections (Room v2).
+• Watch Together (SyncPlay) rooms (NYA-XXXX & aninya://room/... deep-links) with synced play/pause/seek, floating emoji reactions, and live mini-chat.
+• Shared Element poster transitions, instant global search from top bar, and 3-step first-launch onboarding.

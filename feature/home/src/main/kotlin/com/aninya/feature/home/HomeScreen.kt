@@ -55,6 +55,7 @@ import coil3.compose.AsyncImage
 import com.aninya.core.designsystem.component.AniNyaWatchPillButton
 import com.aninya.core.designsystem.component.HomeShimmerSkeleton
 import com.aninya.core.designsystem.component.RatingPill
+import com.aninya.core.designsystem.component.aninyaSharedPoster
 import com.aninya.core.designsystem.theme.AniNyaTokens
 import com.aninya.core.model.Anime
 import com.aninya.core.model.AnimeStatus
@@ -562,7 +563,9 @@ private fun AnimePosterCard(
                 model = anime.posterUrl,
                 contentDescription = anime.titleRu,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .aninyaSharedPoster(anime.id),
             )
             anime.score?.let { score ->
                 RatingPill(

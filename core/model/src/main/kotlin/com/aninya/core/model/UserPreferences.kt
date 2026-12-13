@@ -29,6 +29,7 @@ data class UserPreferences(
     val githubUpdateRepo: String = "",
     val searchHistory: List<String> = emptyList(),
     val antiSpoilerMode: Boolean = false,
+    val onboardingCompleted: Boolean = false,
 ) {
     companion object {
         val DEFAULT_VOICEOVER_PRIORITY = listOf(
