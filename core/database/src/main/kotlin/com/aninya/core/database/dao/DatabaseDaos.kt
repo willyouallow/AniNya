@@ -38,6 +38,9 @@ interface AnimeDao {
     @Query("SELECT * FROM anime_cache WHERE shikimoriId = :shikimoriId LIMIT 1")
     suspend fun getByShikimoriId(shikimoriId: Long): AnimeEntity?
 
+    @Query("SELECT * FROM anime_cache")
+    suspend fun getAll(): List<AnimeEntity>
+
     @Query(
         """
         SELECT anime_cache.* FROM anime_cache
@@ -54,11 +57,23 @@ interface LibraryDao {
     @Upsert
     suspend fun upsert(entry: LibraryEntryEntity)
 
+    @Upsert
+    suspend fun upsertAll(entries: List<LibraryEntryEntity>)
+
     @Query("DELETE FROM library_entry WHERE animeId = :animeId")
     suspend fun delete(animeId: String)
 
     @Query("SELECT * FROM library_entry WHERE animeId = :animeId")
     fun observeEntry(animeId: String): Flow<LibraryEntryEntity?>
+
+    @Query("SELECT * FROM library_entry WHERE animeId = :animeId")
+    suspend fun getEntry(animeId: String): LibraryEntryEntity?
+
+    @Query("SELECT * FROM library_entry ORDER BY updatedAt DESC")
+    fun observeAll(): Flow<List<LibraryEntryEntity>>
+
+    @Query("SELECT * FROM library_entry")
+    suspend fun getAll(): List<LibraryEntryEntity>
 
     @Query("SELECT * FROM library_entry WHERE status = :status ORDER BY updatedAt DESC")
     fun observeByStatus(status: WatchStatus): Flow<List<LibraryEntryEntity>>
@@ -71,6 +86,12 @@ interface LibraryDao {
 interface EpisodeProgressDao {
     @Upsert
     suspend fun upsert(progress: EpisodeProgressEntity)
+
+    @Upsert
+    suspend fun upsertAll(items: List<EpisodeProgressEntity>)
+
+    @Query("SELECT * FROM episode_progress")
+    suspend fun getAll(): List<EpisodeProgressEntity>
 
     @Query("SELECT * FROM episode_progress WHERE animeId = :animeId ORDER BY episodeNumber ASC")
     fun observeForAnime(animeId: String): Flow<List<EpisodeProgressEntity>>
@@ -108,6 +129,12 @@ interface SourceMappingDao {
     @Upsert
     suspend fun upsert(mapping: SourceTitleMappingEntity)
 
+    @Upsert
+    suspend fun upsertAll(mappings: List<SourceTitleMappingEntity>)
+
+    @Query("SELECT * FROM source_title_mapping")
+    suspend fun getAll(): List<SourceTitleMappingEntity>
+
     @Query("SELECT * FROM source_title_mapping WHERE animeId = :animeId AND providerId = :providerId")
     suspend fun getMapping(animeId: String, providerId: String): SourceTitleMappingEntity?
 
@@ -119,6 +146,9 @@ interface SourceMappingDao {
 interface SyncQueueDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun enqueue(item: SyncQueueEntity): Long
+
+    @Query("SELECT COUNT(*) FROM sync_queue")
+    fun observePendingCount(): Flow<Int>
 
     @Query("SELECT * FROM sync_queue WHERE tracker = :tracker ORDER BY createdAt ASC LIMIT :limit")
     suspend fun peekBatch(tracker: String, limit: Int = 30): List<SyncQueueEntity>

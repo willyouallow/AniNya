@@ -67,10 +67,13 @@ import com.aninya.core.model.LibraryEntry
 import com.aninya.core.model.ProxyConfig
 import com.aninya.core.model.ProxyType
 import com.aninya.core.model.WatchStatus
+import androidx.compose.runtime.LaunchedEffect
 import com.aninya.feature.catalog.CatalogScreen
 import com.aninya.feature.details.DetailsScreen
 import com.aninya.feature.extensions.ExtensionsScreen
 import com.aninya.feature.home.HomeScreen
+import com.aninya.feature.library.LibraryScreen
+import com.aninya.feature.library.SyncAndBackupScreen
 import com.aninya.feature.player.PlayerScreen
 import kotlinx.serialization.Serializable
 
@@ -91,6 +94,9 @@ private data class PlayerRoute(
 @Serializable
 private data object ExtensionsRoute
 
+@Serializable
+private data object SyncBackupRoute
+
 private enum class TopDestination(
     val label: String,
     val icon: ImageVector,
@@ -101,20 +107,13 @@ private enum class TopDestination(
     MORE("Ещё", Icons.Rounded.Menu),
 }
 
-private val STATUS_TITLES = mapOf(
-    WatchStatus.WATCHING to "Смотрю",
-    WatchStatus.PLANNED to "В планах",
-    WatchStatus.COMPLETED to "Просмотрено",
-    WatchStatus.ON_HOLD to "Отложено",
-    WatchStatus.DROPPED to "Брошено",
-)
-
 @Composable
 fun AniNyaShell(
     state: AppShellUiState,
     isInPictureInPicture: Boolean,
+    pendingOAuthCode: String? = null,
+    onConsumeOAuthCode: () -> Unit = {},
     onRegisterUserLeaveHint: ((() -> Unit)?) -> Unit,
-    libraryItemsFlow: (WatchStatus) -> kotlinx.coroutines.flow.Flow<List<Pair<LibraryEntry, Anime?>>>,
     onSelectDoh: (DohProvider, String) -> Unit,
     onSaveProxy: (ProxyConfig) -> Unit,
     onToggleOled: (Boolean) -> Unit,
@@ -126,6 +125,14 @@ fun AniNyaShell(
 ) {
     val navController = rememberNavController()
 
+    LaunchedEffect(pendingOAuthCode) {
+        if (!pendingOAuthCode.isNullOrBlank()) {
+            navController.navigate(SyncBackupRoute) {
+                launchSingleTop = true
+            }
+        }
+    }
+
     NavHost(
         navController = navController,
         startDestination = MainTabsRoute,
@@ -133,7 +140,6 @@ fun AniNyaShell(
         composable<MainTabsRoute> {
             MainTabsScaffold(
                 state = state,
-                libraryItemsFlow = libraryItemsFlow,
                 onSelectDoh = onSelectDoh,
                 onSaveProxy = onSaveProxy,
                 onToggleOled = onToggleOled,
@@ -145,6 +151,7 @@ fun AniNyaShell(
                 onOpenDetails = { animeId -> navController.navigate(DetailsRoute(animeId)) },
                 onOpenPlayer = { animeId, ep -> navController.navigate(PlayerRoute(animeId, ep)) },
                 onOpenExtensions = { navController.navigate(ExtensionsRoute) },
+                onOpenSyncBackup = { navController.navigate(SyncBackupRoute) },
             )
         }
         composable<DetailsRoute> { backStackEntry ->
@@ -172,13 +179,19 @@ fun AniNyaShell(
         composable<ExtensionsRoute> {
             ExtensionsScreen(onBack = { navController.popBackStack() })
         }
+        composable<SyncBackupRoute> {
+            SyncAndBackupScreen(
+                onBack = { navController.popBackStack() },
+                pendingOAuthCode = pendingOAuthCode,
+                onConsumeOAuthCode = onConsumeOAuthCode,
+            )
+        }
     }
 }
 
 @Composable
 private fun MainTabsScaffold(
     state: AppShellUiState,
-    libraryItemsFlow: (WatchStatus) -> kotlinx.coroutines.flow.Flow<List<Pair<LibraryEntry, Anime?>>>,
     onSelectDoh: (DohProvider, String) -> Unit,
     onSaveProxy: (ProxyConfig) -> Unit,
     onToggleOled: (Boolean) -> Unit,
@@ -190,6 +203,7 @@ private fun MainTabsScaffold(
     onOpenDetails: (String) -> Unit,
     onOpenPlayer: (String, Int) -> Unit,
     onOpenExtensions: () -> Unit,
+    onOpenSyncBackup: () -> Unit,
 ) {
     var currentTab by rememberSaveable { mutableStateOf(TopDestination.HOME) }
 
@@ -245,9 +259,9 @@ private fun MainTabsScaffold(
                 TopDestination.CATALOG -> CatalogScreen(
                     onAnimeClick = onOpenDetails,
                 )
-                TopDestination.LIBRARY -> LocalLibraryTab(
-                    libraryItemsFlow = libraryItemsFlow,
+                TopDestination.LIBRARY -> LibraryScreen(
                     onAnimeClick = onOpenDetails,
+                    onOpenSyncAndBackup = onOpenSyncBackup,
                 )
                 TopDestination.MORE -> MoreNetworkSettingsTab(
                     state = state,
@@ -260,91 +274,8 @@ private fun MainTabsScaffold(
                     onToggleAutoSkipEnding = onToggleAutoSkipEnding,
                     onProbeMirrors = onProbeMirrors,
                     onOpenExtensions = onOpenExtensions,
+                    onOpenSyncBackup = onOpenSyncBackup,
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun LocalLibraryTab(
-    libraryItemsFlow: (WatchStatus) -> kotlinx.coroutines.flow.Flow<List<Pair<LibraryEntry, Anime?>>>,
-    onAnimeClick: (String) -> Unit,
-) {
-    var selectedStatus by rememberSaveable { mutableStateOf(WatchStatus.WATCHING) }
-    val items by libraryItemsFlow(selectedStatus).collectAsStateWithLifecycle(initialValue = emptyList())
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            items(WatchStatus.entries) { status ->
-                FilterChip(
-                    selected = selectedStatus == status,
-                    onClick = { selectedStatus = status },
-                    label = { Text(STATUS_TITLES[status] ?: status.name) },
-                )
-            }
-        }
-
-        if (items.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(24.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "В списке «${STATUS_TITLES[selectedStatus]}» пока пусто.\nОткрой любое аниме и нажми на иконку закладки сверху.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        } else {
-            LazyColumn(
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                items(items, key = { it.first.animeId }) { (entry, anime) ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainer)
-                            .clickable { onAnimeClick(entry.animeId) }
-                            .padding(10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        AsyncImage(
-                            model = anime?.posterUrl,
-                            contentDescription = anime?.titleRu,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(width = 56.dp, height = 78.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                        )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = anime?.titleRu ?: entry.animeId,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = entry.preferredVoiceover ?: "AniLiberty",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                    }
-                }
             }
         }
     }
@@ -363,6 +294,7 @@ private fun MoreNetworkSettingsTab(
     onToggleAutoSkipEnding: (Boolean) -> Unit,
     onProbeMirrors: () -> Unit,
     onOpenExtensions: () -> Unit,
+    onOpenSyncBackup: () -> Unit,
 ) {
     val net = state.networkSettings
     val prefs = state.userPreferences
@@ -377,6 +309,40 @@ private fun MoreNetworkSettingsTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        item {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenSyncBackup() }
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "Shikimori, Импорт Anixart и Бекапы",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        )
+                        Text(
+                            text = "OAuth 2.0 и 2-Way Sync, перенос списков из Anixart JSON, локальный и WebDAV бекап",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Button(onClick = onOpenSyncBackup, shape = RoundedCornerShape(999.dp)) {
+                        Text("Открыть")
+                    }
+                }
+            }
+        }
+
         item {
             Card(
                 shape = RoundedCornerShape(20.dp),

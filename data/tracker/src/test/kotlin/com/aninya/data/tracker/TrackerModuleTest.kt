@@ -1,0 +1,109 @@
+package com.aninya.data.tracker
+
+import com.aninya.core.database.entity.LibraryEntryEntity
+import com.aninya.core.model.Anime4kPreset
+import com.aninya.core.model.UserPreferences
+import com.aninya.core.model.WatchStatus
+import kotlinx.serialization.json.Json
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TrackerModuleTest {
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    @Test
+    fun `bbcode parser extracts spoilers and quotes cleanly`() {
+        val raw = "Отличная серия! [b]Рекомендую[/b] [spoiler=Концовка]Главный герой победит[/spoiler] [quote=User1]Согласен[/quote]"
+        val nodes = BbCodeParser.parse(raw)
+
+        assertEquals(3, nodes.size)
+        assertEquals(BbCodeNode.PlainText("Отличная серия! Рекомендую"), nodes[0])
+        assertEquals(BbCodeNode.Spoiler("Концовка", "Главный герой победит"), nodes[1])
+        assertEquals(BbCodeNode.Quote("User1", "Согласен"), nodes[2])
+    }
+
+    @Test
+    fun `anixart importer parses nested status lists and flat arrays`() {
+        val nestedJson = """
+            {
+              "watching": [
+                {"title_ru": "Поднятие уровня в одиночку", "title_original": "Solo Leveling", "episodes": 7, "my_vote": 5}
+              ],
+              "completed": [
+                {"title": "Фрирен", "episodes_watched": 28, "score": 10}
+              ]
+            }
+        """.trimIndent()
+        val parsed = AnixartImporter.parseAnixartJson(json, nestedJson)
+        assertEquals(2, parsed.size)
+        val first = parsed.first { it.title == "Поднятие уровня в одиночку" }
+        assertEquals(WatchStatus.WATCHING, first.status)
+        assertEquals(7, first.episodesWatched)
+        assertEquals(10, first.score)
+
+        val second = parsed.first { it.title == "Фрирен" }
+        assertEquals(WatchStatus.COMPLETED, second.status)
+        assertEquals(28, second.episodesWatched)
+    }
+
+    @Test
+    fun `backup gzip round trip preserves library progress and preferences`() {
+        val snapshot = AniNyaBackupSnapshot(
+            animeCache = listOf(BackupAnimeDto(id = "libria:100", titleRu = "Тест")),
+            libraryEntries = listOf(BackupLibraryEntryDto(animeId = "libria:100", status = WatchStatus.WATCHING, watchedEpisodesCount = 5)),
+            episodeProgress = listOf(BackupEpisodeProgressDto(animeId = "libria:100", episodeNumber = 5, positionMs = 120_000L, durationMs = 1_440_000L, isWatched = false)),
+            sourceMappings = listOf(BackupSourceMappingDto(animeId = "libria:100", providerId = "aniyomi:ru.test", remoteUrl = "/test", remoteTitle = "Тест", isManualOverride = true)),
+            userPreferences = UserPreferences(anime4kPreset = Anime4kPreset.BALANCED, autoSkipOpening = true),
+        )
+        val gz = BackupManager.encodeGzip(json, snapshot)
+        assertTrue(gz.size > 10)
+        val restored = BackupManager.decodeGzip(json, gz)
+
+        assertEquals(1, restored.libraryEntries.size)
+        assertEquals(5, restored.libraryEntries.first().watchedEpisodesCount)
+        assertEquals(120_000L, restored.episodeProgress.first().positionMs)
+        assertEquals(Anime4kPreset.BALANCED, restored.userPreferences.anime4kPreset)
+        assertTrue(restored.userPreferences.autoSkipOpening)
+    }
+
+    @Test
+    fun `sync merge keeps max episode and lastModifiedWins for status`() {
+        val local = LibraryEntryEntity(
+            animeId = "libria:1",
+            status = WatchStatus.WATCHING,
+            score = 8,
+            watchedEpisodesCount = 9,
+            updatedAt = 2_000L,
+        )
+        val merged = ShikimoriSyncRepository.mergeEntry(
+            animeId = "libria:1",
+            local = local,
+            remoteStatus = WatchStatus.ON_HOLD,
+            remoteEpisodes = 6,
+            remoteScore = 7,
+            remoteUpdatedAtMs = 1_000L,
+        )
+        // Локальная запись новее и с большим числом серий
+        assertEquals(WatchStatus.WATCHING, merged.status)
+        assertEquals(9, merged.watchedEpisodesCount)
+        assertEquals(8, merged.score)
+
+        // Удалённая запись новее, но серий меньше → статус обновится, а серии останутся max(9, 6) = 9!
+        val mergedRemoteNewer = ShikimoriSyncRepository.mergeEntry(
+            animeId = "libria:1",
+            local = local,
+            remoteStatus = WatchStatus.COMPLETED,
+            remoteEpisodes = 6,
+            remoteScore = 9,
+            remoteUpdatedAtMs = 5_000L,
+        )
+        assertEquals(WatchStatus.COMPLETED, mergedRemoteNewer.status)
+        assertEquals(9, mergedRemoteNewer.watchedEpisodesCount)
+        assertEquals(9, mergedRemoteNewer.score)
+    }
+}

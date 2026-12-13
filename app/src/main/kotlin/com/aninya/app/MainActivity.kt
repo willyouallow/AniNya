@@ -1,5 +1,6 @@
 package com.aninya.app
 
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
@@ -19,10 +20,12 @@ import dagger.hilt.android.AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
     private var isInPipMode by mutableStateOf(false)
+    private var pendingShikimoriOAuthCode by mutableStateOf<String?>(null)
     private var userLeaveHintAction: (() -> Unit)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        extractOAuthCode(intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -35,8 +38,9 @@ class MainActivity : ComponentActivity() {
                 AniNyaShell(
                     state = state,
                     isInPictureInPicture = isInPipMode,
+                    pendingOAuthCode = pendingShikimoriOAuthCode,
+                    onConsumeOAuthCode = { pendingShikimoriOAuthCode = null },
                     onRegisterUserLeaveHint = { callback -> userLeaveHintAction = callback },
-                    libraryItemsFlow = viewModel::observeLibrary,
                     onSelectDoh = viewModel::selectDoh,
                     onSaveProxy = viewModel::saveProxy,
                     onToggleOled = viewModel::toggleOled,
@@ -50,6 +54,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        extractOAuthCode(intent)
+    }
+
     override fun onPictureInPictureModeChanged(
         isInPictureInPictureMode: Boolean,
         newConfig: Configuration,
@@ -61,5 +70,14 @@ class MainActivity : ComponentActivity() {
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         userLeaveHintAction?.invoke()
+    }
+
+    private fun extractOAuthCode(intent: Intent?) {
+        val uri = intent?.data ?: return
+        if (uri.scheme == "aninya" && uri.host == "auth") {
+            uri.getQueryParameter("code")?.takeIf { it.isNotBlank() }?.let { code ->
+                pendingShikimoriOAuthCode = code
+            }
+        }
     }
 }

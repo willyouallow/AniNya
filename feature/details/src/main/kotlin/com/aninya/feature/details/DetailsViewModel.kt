@@ -12,6 +12,9 @@ import com.aninya.core.model.VoiceoverOption
 import com.aninya.core.model.WatchStatus
 import com.aninya.data.catalog.CatalogRepository
 import com.aninya.data.catalog.ProviderSummary
+import com.aninya.data.tracker.ShikimoriClient
+import com.aninya.data.tracker.ShikimoriComment
+import com.aninya.data.tracker.ShikimoriSyncRepository
 import com.aninya.provider.api.ProviderSearchHit
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
@@ -26,7 +29,7 @@ import javax.inject.Inject
 enum class DetailsTab(val title: String) {
     EPISODES("Серии"),
     OVERVIEW("Обзор"),
-    REVIEWS("Отзывы"),
+    REVIEWS("Комментарии"),
 }
 
 data class DetailsUiState(
@@ -52,6 +55,15 @@ data class DetailsUiState(
     val manualBindSearching: Boolean = false,
     val manualBindHits: List<ProviderSearchHit> = emptyList(),
     val manualBindError: String? = null,
+    // Комментарии Shikimori
+    val commentsTopicId: Long? = null,
+    val comments: List<ShikimoriComment> = emptyList(),
+    val commentsPage: Int = 0,
+    val commentsHasMore: Boolean = false,
+    val isLoadingComments: Boolean = false,
+    val isPostingComment: Boolean = false,
+    val commentsError: String? = null,
+    val isShikimoriSignedIn: Boolean = false,
 ) {
     val nextEpisodeToWatch: Int
         get() {
@@ -78,6 +90,8 @@ data class DetailsUiState(
 class DetailsViewModel @Inject constructor(
     private val catalogRepository: CatalogRepository,
     private val settingsRepository: SettingsRepository,
+    private val shikimoriClient: ShikimoriClient,
+    private val shikimoriSyncRepository: ShikimoriSyncRepository,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(DetailsUiState())
@@ -98,16 +112,18 @@ class DetailsViewModel @Inject constructor(
                 catalogRepository.observeLibraryEntry(animeId),
                 settingsRepository.userPreferences,
                 catalogRepository.observeAvailableProviders(),
-            ) { progress, libEntry, prefs, providers ->
-                Quad(progress, libEntry, prefs, providers)
-            }.collect { (progress, libEntry, prefs, providers) ->
+                shikimoriSyncRepository.account,
+            ) { progress, libEntry, prefs, providers, account ->
+                ObservedBundle(progress, libEntry, prefs.dynamicPosterTheme, prefs.oledDarkMode, providers, account != null)
+            }.collect { obs ->
                 _uiState.update {
                     it.copy(
-                        progressByEpisode = progress,
-                        libraryEntry = libEntry,
-                        dynamicPosterThemeEnabled = prefs.dynamicPosterTheme,
-                        oledDarkMode = prefs.oledDarkMode,
-                        availableProviders = providers,
+                        progressByEpisode = obs.progress,
+                        libraryEntry = obs.libEntry,
+                        dynamicPosterThemeEnabled = obs.dynamicPoster,
+                        oledDarkMode = obs.oled,
+                        availableProviders = obs.providers,
+                        isShikimoriSignedIn = obs.isSignedIn,
                     )
                 }
             }
@@ -141,6 +157,57 @@ class DetailsViewModel @Inject constructor(
 
     fun selectTab(tab: DetailsTab) {
         _uiState.update { it.copy(selectedTab = tab) }
+        if (tab == DetailsTab.REVIEWS && _uiState.value.comments.isEmpty() && !_uiState.value.isLoadingComments) {
+            loadComments(reset = true)
+        }
+    }
+
+    fun loadComments(reset: Boolean = false) {
+        val shikiId = _uiState.value.anime?.shikimoriId ?: _uiState.value.anime?.malId
+        if (shikiId == null || shikiId <= 0L) {
+            _uiState.update { it.copy(commentsError = "У этого тайтла нет привязанного Shikimori ID.") }
+            return
+        }
+        val nextPage = if (reset) 1 else _uiState.value.commentsPage + 1
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingComments = true, commentsError = null) }
+            when (val res = shikimoriClient.fetchAnimeComments(shikiId, page = nextPage)) {
+                is AppResult.Success -> {
+                    val pageData = res.data
+                    _uiState.update { st ->
+                        val merged = if (reset) pageData.comments else (st.comments + pageData.comments).distinctBy { it.id }
+                        st.copy(
+                            isLoadingComments = false,
+                            commentsTopicId = pageData.topicId ?: st.commentsTopicId,
+                            comments = merged,
+                            commentsPage = nextPage,
+                            commentsHasMore = pageData.hasMore,
+                            commentsError = if (merged.isEmpty()) "Комментариев пока нет." else null,
+                        )
+                    }
+                }
+                is AppResult.Error -> {
+                    _uiState.update { it.copy(isLoadingComments = false, commentsError = res.error.message) }
+                }
+            }
+        }
+    }
+
+    fun postComment(body: String) {
+        val topicId = _uiState.value.commentsTopicId ?: return
+        if (body.isBlank()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isPostingComment = true, commentsError = null) }
+            when (val res = shikimoriClient.postComment(topicId, body)) {
+                is AppResult.Success -> {
+                    _uiState.update { it.copy(isPostingComment = false) }
+                    loadComments(reset = true)
+                }
+                is AppResult.Error -> {
+                    _uiState.update { it.copy(isPostingComment = false, commentsError = res.error.message) }
+                }
+            }
+        }
     }
 
     fun selectProvider(providerId: String) {
@@ -258,8 +325,25 @@ class DetailsViewModel @Inject constructor(
                 preferredProviderId = st.selectedProviderId,
                 preferredVoiceover = st.selectedVoiceover,
             )
+            if (status != null) {
+                val watchedCount = st.progressByEpisode.values.count { it.isWatched }
+                shikimoriSyncRepository.enqueueRateUpsert(
+                    animeId = anime.id,
+                    shikimoriId = anime.shikimoriId ?: anime.malId,
+                    status = status,
+                    episodes = maxOf(watchedCount, st.libraryEntry?.watchedEpisodesCount ?: 0),
+                    score = st.libraryEntry?.score ?: 0,
+                )
+            }
         }
     }
 
-    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+    private data class ObservedBundle(
+        val progress: Map<Int, EpisodeProgress>,
+        val libEntry: LibraryEntry?,
+        val dynamicPoster: Boolean,
+        val oled: Boolean,
+        val providers: List<ProviderSummary>,
+        val isSignedIn: Boolean,
+    )
 }

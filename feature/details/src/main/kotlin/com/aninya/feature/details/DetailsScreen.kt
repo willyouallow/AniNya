@@ -149,6 +149,9 @@ fun DetailsScreen(
                         onBindManualMatch = viewModel::bindManualMatch,
                         onSetWatchStatus = viewModel::setWatchStatus,
                         onPosterColorExtracted = viewModel::onPosterColorExtracted,
+                        onLoadMoreComments = { viewModel.loadComments(reset = false) },
+                        onRetryComments = { viewModel.loadComments(reset = true) },
+                        onPostComment = viewModel::postComment,
                     )
                 }
             }
@@ -170,6 +173,9 @@ private fun DetailsContent(
     onBindManualMatch: (ProviderSearchHit) -> Unit,
     onSetWatchStatus: (WatchStatus?) -> Unit,
     onPosterColorExtracted: (Int) -> Unit,
+    onLoadMoreComments: () -> Unit,
+    onRetryComments: () -> Unit,
+    onPostComment: (String) -> Unit,
 ) {
     var statusMenuExpanded by remember { mutableStateOf(false) }
     var manualBindDialogOpen by remember { mutableStateOf(false) }
@@ -548,23 +554,62 @@ private fun DetailsContent(
                 }
             }
             DetailsTab.REVIEWS -> {
-                item(key = "reviews_placeholder") {
-                    Card(
-                        shape = RoundedCornerShape(18.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                item(key = "comments_composer") {
+                    ShikimoriCommentComposer(
+                        isSignedIn = state.isShikimoriSignedIn,
+                        isPosting = state.isPostingComment,
+                        onPost = onPostComment,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                }
+                if (state.isLoadingComments && state.comments.isEmpty()) {
+                    item(key = "comments_loading") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Text("Отзывы и комментарии Shikimori", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                text = "Shikimori ID: ${anime.shikimoriId ?: "не привязан"}. Подключение топиков Shikimori с поддержкой BBCode-спойлеров запланировано в Спринте 4.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                } else if (state.commentsError != null && state.comments.isEmpty()) {
+                    item(key = "comments_error") {
+                        Card(
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = state.commentsError,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Button(onClick = onRetryComments, shape = RoundedCornerShape(999.dp)) {
+                                    Text("Обновить")
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    items(state.comments, key = { "shiki_comment_${it.id}" }) { comment ->
+                        ShikimoriCommentCard(
+                            comment = comment,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp),
+                        )
+                    }
+                    if (state.commentsHasMore) {
+                        item(key = "comments_load_more") {
+                            LoadMoreCommentsButton(
+                                isLoading = state.isLoadingComments,
+                                onClick = onLoadMoreComments,
+                                modifier = Modifier.padding(16.dp),
                             )
                         }
                     }

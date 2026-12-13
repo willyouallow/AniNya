@@ -42,9 +42,11 @@ include(":provider:aniyomi-bridge")
 
 include(":data:catalog")
 include(":data:skip")
+include(":data:tracker")
 
 include(":feature:home")
 include(":feature:catalog")
 include(":feature:details")
 include(":feature:player")
 include(":feature:extensions")
+include(":feature:library")

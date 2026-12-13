@@ -82,12 +82,14 @@ dependencies {
     implementation(projects.provider.aniliberty)
     "fullImplementation"(projects.provider.aniyomiBridge)
     implementation(projects.data.catalog)
+    implementation(projects.data.tracker)
 
     implementation(projects.feature.home)
     implementation(projects.feature.catalog)
     implementation(projects.feature.details)
     implementation(projects.feature.player)
     implementation(projects.feature.extensions)
+    implementation(projects.feature.library)
 
     implementation(libs.coil.compose)
     implementation(libs.androidx.core.ktx)
