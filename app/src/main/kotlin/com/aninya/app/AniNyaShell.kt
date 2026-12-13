@@ -64,6 +64,7 @@ import com.aninya.feature.downloads.DownloadsScreen
 import com.aninya.feature.extensions.ExtensionsScreen
 import com.aninya.feature.home.HomeScreen
 import com.aninya.feature.library.LibraryScreen
+import com.aninya.feature.library.PendingTrackerAuth
 import com.aninya.feature.library.ProfileStatsScreen
 import com.aninya.feature.library.SyncAndBackupScreen
 import com.aninya.feature.player.PlayerScreen
@@ -118,8 +119,8 @@ private enum class TopDestination(
 fun AniNyaShell(
     state: AppShellUiState,
     isInPictureInPicture: Boolean,
-    pendingOAuthCode: String? = null,
-    onConsumeOAuthCode: () -> Unit = {},
+    pendingTrackerAuth: PendingTrackerAuth? = null,
+    onConsumeTrackerAuth: () -> Unit = {},
     pendingWatchLink: PendingWatchDeepLink? = null,
     onConsumeWatchLink: () -> Unit = {},
     onRegisterUserLeaveHint: ((() -> Unit)?) -> Unit,
@@ -136,8 +137,8 @@ fun AniNyaShell(
 ) {
     val navController = rememberNavController()
 
-    LaunchedEffect(pendingOAuthCode) {
-        if (!pendingOAuthCode.isNullOrBlank()) {
+    LaunchedEffect(pendingTrackerAuth) {
+        if (pendingTrackerAuth != null) {
             navController.navigate(SyncBackupRoute) {
                 launchSingleTop = true
             }
@@ -209,8 +210,8 @@ fun AniNyaShell(
         composable<SyncBackupRoute> {
             SyncAndBackupScreen(
                 onBack = { navController.popBackStack() },
-                pendingOAuthCode = pendingOAuthCode,
-                onConsumeOAuthCode = onConsumeOAuthCode,
+                pendingTrackerAuth = pendingTrackerAuth,
+                onConsumeTrackerAuth = onConsumeTrackerAuth,
             )
         }
         composable<DownloadsRoute> {
@@ -392,10 +393,11 @@ private fun MoreHubTab(
                             .background(MaterialTheme.colorScheme.primaryContainer),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (!profile.account?.avatarUrl.isNullOrBlank()) {
+                        val avatarUrl = profile.account?.avatarUrl
+                        if (!avatarUrl.isNullOrBlank()) {
                             AsyncImage(
-                                model = profile.account!!.avatarUrl,
-                                contentDescription = profile.account.nickname,
+                                model = avatarUrl,
+                                contentDescription = profile.account?.nickname,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),
                             )

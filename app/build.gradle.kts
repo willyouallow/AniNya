@@ -24,6 +24,8 @@ fun resolveSecret(propName: String, localKey: String, envName: String): String =
 val githubUpdateRepo = resolveSecret("aninyaGithubRepo", "aninya.github.repo", "ANINYA_GITHUB_REPO")
 val shikimoriClientId = resolveSecret("aninyaShikimoriClientId", "aninya.shikimori.clientId", "SHIKIMORI_CLIENT_ID")
 val shikimoriClientSecret = resolveSecret("aninyaShikimoriClientSecret", "aninya.shikimori.clientSecret", "SHIKIMORI_CLIENT_SECRET")
+val aniListClientId = resolveSecret("aninyaAniListClientId", "aninya.anilist.clientId", "ANILIST_CLIENT_ID")
+val malClientId = resolveSecret("aninyaMalClientId", "aninya.mal.clientId", "MAL_CLIENT_ID")
 
 val releaseKeystorePath = (findProperty("aninyaKeystorePath") as? String)
     ?: System.getenv("ANINYA_KEYSTORE_PATH")
@@ -45,12 +47,14 @@ android {
 
     defaultConfig {
         applicationId = "com.aninya.app"
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GITHUB_UPDATE_REPO", "\"$githubUpdateRepo\"")
         buildConfigField("String", "SHIKIMORI_CLIENT_ID", "\"$shikimoriClientId\"")
         buildConfigField("String", "SHIKIMORI_CLIENT_SECRET", "\"$shikimoriClientSecret\"")
+        buildConfigField("String", "ANILIST_CLIENT_ID", "\"$aniListClientId\"")
+        buildConfigField("String", "MAL_CLIENT_ID", "\"$malClientId\"")
     }
 
     buildFeatures {

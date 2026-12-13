@@ -106,4 +106,73 @@ class TrackerModuleTest {
         assertEquals(9, mergedRemoteNewer.watchedEpisodesCount)
         assertEquals(9, mergedRemoteNewer.score)
     }
+
+    @Test
+    fun `anilist token extraction and status mapping work cleanly`() {
+        val uri = "aninya://auth/anilist#access_token=eyJhbGciOiJSUzI1NiJ9.payload.sig&token_type=Bearer&expires_in=31536000"
+        assertEquals("eyJhbGciOiJSUzI1NiJ9.payload.sig", AniListTrackerClient.extractAccessToken(uri))
+        assertEquals("eyJhbGciOiJSUzI1NiJ9.payload.sig", AniListTrackerClient.extractAccessToken("eyJhbGciOiJSUzI1NiJ9.payload.sig"))
+
+        with(AniListTrackerClient) {
+            assertEquals("CURRENT", WatchStatus.WATCHING.toAniListStatus())
+            assertEquals("PLANNING", WatchStatus.PLANNED.toAniListStatus())
+            assertEquals("PAUSED", WatchStatus.ON_HOLD.toAniListStatus())
+            assertEquals(WatchStatus.WATCHING, "REPEATING".fromAniListStatus())
+            assertEquals(WatchStatus.COMPLETED, "COMPLETED".fromAniListStatus())
+        }
+    }
+
+    @Test
+    fun `mal pkce verifier meets RFC 7636 constraints and maps statuses`() {
+        val verifier = MalTrackerClient.generatePkceVerifier(64)
+        assertEquals(64, verifier.length)
+        assertTrue(verifier.all { it.isLetterOrDigit() || it in "-._~" })
+
+        with(MalTrackerClient) {
+            assertEquals("plan_to_watch", WatchStatus.PLANNED.toMalStatus())
+            assertEquals("on_hold", WatchStatus.ON_HOLD.toMalStatus())
+            assertEquals(WatchStatus.WATCHING, "watching".fromMalStatus())
+            assertEquals(WatchStatus.DROPPED, "dropped".fromMalStatus())
+        }
+    }
+
+    @Test
+    fun `mal xml export and parse round trip preserves titles, special chars, scores and statuses`() {
+        val entries = listOf(
+            MalXmlEntry(
+                malId = 52991L,
+                title = "Frieren: Beyond Journey's End & More <TV>",
+                totalEpisodes = 28,
+                watchedEpisodes = 28,
+                score = 10,
+                status = WatchStatus.COMPLETED,
+            ),
+            MalXmlEntry(
+                malId = 16498L,
+                title = "Attack on Titan",
+                totalEpisodes = 25,
+                watchedEpisodes = 12,
+                score = 9,
+                status = WatchStatus.WATCHING,
+            ),
+            MalXmlEntry(
+                malId = 5114L,
+                title = "Fullmetal Alchemist: Brotherhood",
+                totalEpisodes = 64,
+                watchedEpisodes = 0,
+                score = 0,
+                status = WatchStatus.PLANNED,
+            ),
+        )
+
+        val xml = MalXmlExporter.generateXml(entries, username = "Tester&Co")
+        assertTrue(xml.contains("<user_name>Tester&amp;Co</user_name>"))
+        assertTrue(xml.contains("<user_total_anime>3</user_total_anime>"))
+
+        val parsed = MalXmlExporter.parseXml(xml)
+        assertEquals(3, parsed.size)
+        assertEquals(entries[0], parsed[0])
+        assertEquals(entries[1], parsed[1])
+        assertEquals(entries[2], parsed[2])
+    }
 }

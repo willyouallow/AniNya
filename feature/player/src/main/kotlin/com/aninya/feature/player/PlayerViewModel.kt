@@ -4,15 +4,18 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aninya.core.common.AppResult
 import com.aninya.core.database.dao.AnimeDao
+import com.aninya.core.database.dao.LibraryDao
 import com.aninya.core.datastore.SettingsRepository
 import com.aninya.core.model.Anime
 import com.aninya.core.model.Anime4kPreset
 import com.aninya.core.model.Episode
 import com.aninya.core.model.VideoStream
+import com.aninya.core.model.WatchStatus
 import com.aninya.data.catalog.CatalogRepository
 import com.aninya.data.download.DownloadRepository
 import com.aninya.data.skip.EpisodeSkipTimes
 import com.aninya.data.skip.SkipRepository
+import com.aninya.data.tracker.MultiTrackerSyncCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -61,7 +64,9 @@ class PlayerViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val skipRepository: SkipRepository,
     private val downloadRepository: DownloadRepository,
+    private val multiTrackerSyncCoordinator: MultiTrackerSyncCoordinator,
     private val animeDao: AnimeDao,
+    private val libraryDao: LibraryDao,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(PlayerScreenUiState())
@@ -291,6 +296,32 @@ class PlayerViewModel @Inject constructor(
             )
             if (isWatched && smartDownloadTriggeredForEp != epNumber) {
                 smartDownloadTriggeredForEp = epNumber
+                val existing = libraryDao.getEntry(anime.id)
+                val nextWatched = maxOf(existing?.watchedEpisodesCount ?: 0, epNumber)
+                val totalEpisodes = anime.episodesTotal
+                val nextStatus = when {
+                    totalEpisodes != null && nextWatched >= totalEpisodes -> WatchStatus.COMPLETED
+                    existing == null || existing.status == WatchStatus.PLANNED -> WatchStatus.WATCHING
+                    else -> existing.status
+                }
+                val score = existing?.score ?: 0
+                catalogRepository.updateLibraryEntryDetails(
+                    anime = anime,
+                    status = nextStatus,
+                    score = score,
+                    watchedEpisodes = nextWatched,
+                    preferredProviderId = stream.providerId,
+                    preferredVoiceover = stream.voiceover,
+                )
+                multiTrackerSyncCoordinator.enqueueRateUpsertAll(
+                    animeId = anime.id,
+                    shikimoriId = anime.shikimoriId,
+                    malId = anime.malId,
+                    anilistId = anime.anilistId,
+                    status = nextStatus,
+                    episodes = nextWatched,
+                    score = score,
+                )
                 downloadRepository.onEpisodeWatched(
                     anime = anime,
                     watchedEpisodeNumber = epNumber,

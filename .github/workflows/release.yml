@@ -54,6 +54,8 @@ jobs:
           ANINYA_GITHUB_REPO: ${{ github.repository }}
           SHIKIMORI_CLIENT_ID: ${{ secrets.SHIKIMORI_CLIENT_ID }}
           SHIKIMORI_CLIENT_SECRET: ${{ secrets.SHIKIMORI_CLIENT_SECRET }}
+          ANILIST_CLIENT_ID: ${{ secrets.ANILIST_CLIENT_ID }}
+          MAL_CLIENT_ID: ${{ secrets.MAL_CLIENT_ID }}
         run: ./gradlew assembleFullRelease assembleStoreRelease
 
       - name: Package APKs & Generate SHA256SUMS.txt

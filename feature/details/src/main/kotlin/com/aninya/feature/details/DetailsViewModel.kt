@@ -15,6 +15,7 @@ import com.aninya.data.catalog.AnimeRichExtras
 import com.aninya.data.catalog.CatalogRepository
 import com.aninya.data.catalog.ProviderSummary
 import com.aninya.data.download.DownloadRepository
+import com.aninya.data.tracker.MultiTrackerSyncCoordinator
 import com.aninya.data.tracker.ShikimoriClient
 import com.aninya.data.tracker.ShikimoriComment
 import com.aninya.data.tracker.ShikimoriSyncRepository
@@ -98,6 +99,7 @@ class DetailsViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val shikimoriClient: ShikimoriClient,
     private val shikimoriSyncRepository: ShikimoriSyncRepository,
+    private val multiTrackerSyncCoordinator: MultiTrackerSyncCoordinator,
     private val downloadRepository: DownloadRepository,
 ) : ViewModel() {
 
@@ -378,9 +380,11 @@ class DetailsViewModel @Inject constructor(
             )
             if (status != null) {
                 val watchedCount = st.progressByEpisode.values.count { it.isWatched }
-                shikimoriSyncRepository.enqueueRateUpsert(
+                multiTrackerSyncCoordinator.enqueueRateUpsertAll(
                     animeId = anime.id,
                     shikimoriId = anime.shikimoriId ?: anime.malId,
+                    malId = anime.malId ?: anime.shikimoriId,
+                    anilistId = anime.anilistId,
                     status = status,
                     episodes = maxOf(watchedCount, st.libraryEntry?.watchedEpisodesCount ?: 0),
                     score = st.libraryEntry?.score ?: 0,
@@ -405,9 +409,11 @@ class DetailsViewModel @Inject constructor(
                 preferredProviderId = st.selectedProviderId,
                 preferredVoiceover = st.selectedVoiceover,
             )
-            shikimoriSyncRepository.enqueueRateUpsert(
+            multiTrackerSyncCoordinator.enqueueRateUpsertAll(
                 animeId = anime.id,
                 shikimoriId = anime.shikimoriId ?: anime.malId,
+                malId = anime.malId ?: anime.shikimoriId,
+                anilistId = anime.anilistId,
                 status = status,
                 episodes = watchedEpisodes,
                 score = score,

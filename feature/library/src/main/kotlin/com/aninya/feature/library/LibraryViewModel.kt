@@ -9,6 +9,7 @@ import com.aninya.core.model.Anime
 import com.aninya.core.model.LibraryEntry
 import com.aninya.core.model.WatchStatus
 import com.aninya.data.catalog.CatalogRepository
+import com.aninya.data.tracker.MultiTrackerSyncCoordinator
 import com.aninya.data.tracker.ShikimoriAccount
 import com.aninya.data.tracker.ShikimoriSyncRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -49,6 +50,7 @@ class LibraryViewModel @Inject constructor(
     private val libraryDao: LibraryDao,
     private val animeDao: AnimeDao,
     private val shikimoriSyncRepository: ShikimoriSyncRepository,
+    private val multiTrackerSyncCoordinator: MultiTrackerSyncCoordinator,
 ) : ViewModel() {
 
     private val selectedStatus = MutableStateFlow(WatchStatus.WATCHING)
@@ -190,13 +192,11 @@ class LibraryViewModel @Inject constructor(
             isSyncing.value = true
             syncMessage.value = null
             try {
-                when (val res = shikimoriSyncRepository.syncTwoWay()) {
-                    is AppResult.Success -> {
-                        val s = res.data
-                        syncMessage.value = "Shikimori синхронизирован: ↑${s.pushedCount} ↓${s.pulledCount}" +
-                            if (s.failedCount > 0) " (ошибок: ${s.failedCount})" else ""
-                    }
-                    is AppResult.Error -> syncMessage.value = res.error.message
+                val results = multiTrackerSyncCoordinator.syncAllConnected()
+                syncMessage.value = if (results.isEmpty()) {
+                    "Нет подключённых трекеров"
+                } else {
+                    results.joinToString(" · ")
                 }
             } finally {
                 isSyncing.value = false
@@ -226,9 +226,11 @@ class LibraryViewModel @Inject constructor(
                 preferredProviderId = item.entry.preferredProviderId ?: "aniliberty",
                 preferredVoiceover = item.entry.preferredVoiceover ?: "AniLiberty",
             )
-            shikimoriSyncRepository.enqueueRateUpsert(
+            multiTrackerSyncCoordinator.enqueueRateUpsertAll(
                 animeId = anime.id,
                 shikimoriId = anime.shikimoriId ?: anime.malId,
+                malId = anime.malId ?: anime.shikimoriId,
+                anilistId = anime.anilistId,
                 status = nextStatus,
                 episodes = nextCount,
                 score = item.entry.score,

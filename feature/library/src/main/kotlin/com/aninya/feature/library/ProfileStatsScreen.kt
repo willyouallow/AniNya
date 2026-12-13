@@ -124,9 +124,10 @@ fun ProfileStatsScreen(
                                     .background(MaterialTheme.colorScheme.primaryContainer),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                if (!acc?.avatarUrl.isNullOrBlank()) {
+                                val avatarUrl = acc?.avatarUrl
+                                if (!avatarUrl.isNullOrBlank()) {
                                     AsyncImage(
-                                        model = acc!!.avatarUrl,
+                                        model = avatarUrl,
                                         contentDescription = acc.nickname,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize(),

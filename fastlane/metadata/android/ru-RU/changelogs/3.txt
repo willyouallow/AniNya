@@ -1,0 +1,5 @@
+AniNya v0.3.0 — Мульти-трекеры (AniList + MyAnimeList) и MAL XML:
+• Полная поддержка AniList (OAuth 2.0 Implicit Grant + GraphQL 2-Way Sync).
+• Полная поддержка MyAnimeList (OAuth 2.0 PKCE + API v2 2-Way Sync + автообновление токена).
+• Единый координатор мульти-трекеров: закладки, оценки 1–10 и +1 серия синхронизируются сразу со всеми подключёнными сервисами (Shikimori + AniList + MAL).
+• Экспорт и импорт в универсальном формате MAL XML (.xml и .xml.gz) — совместимо с MAL, AniList, Shikimori и Kitsu.

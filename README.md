@@ -5,11 +5,11 @@
 [![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203%20Expressive-4285F4.svg)](https://developer.android.com/jetpack/compose)
 [![Min SDK](https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3DDC84.svg)](https://developer.android.com)
 
-Современный open-source Android-клиент для каталога и просмотра аниме на русском языке, написанный с нуля на **Kotlin + Jetpack Compose (Material 3 Expressive)** с нативным плеером **`libmpv`**, встроенными шейдерами **Anime4K v4**, двусторонней синхронизацией **Shikimori**, офлайн-загрузками HLS и встроенными сетевыми инструментами.
+Современный open-source Android-клиент для каталога и просмотра аниме на русском языке, написанный с нуля на **Kotlin + Jetpack Compose (Material 3 Expressive)** с нативным плеером **`libmpv`**, встроенными шейдерами **Anime4K v4**, двусторонней мульти-трекерной синхронизацией (**Shikimori + AniList + MyAnimeList**), офлайн-загрузками HLS и встроенными сетевыми инструментами.
 
 ---
 
-## Возможности (v0.2.0)
+## Возможности (v0.3.0)
 
 - **Умный каталог, главная и карточка тайтла:**
   - Полная гибридная база **Shikimori GraphQL (25 000+ аниме)** + **AniLiberty** (мгновенная встроенная озвучка) + **AniList** HD-баннеры.
@@ -20,11 +20,14 @@
   - Аппаратное декодирование (`hwdec=mediacodec-copy`), переключение аудиодорожек и ASS/SSA-субтитров (`aid`/`sid`, масштаб, задержка).
   - 7 встроенных MIT-шейдеров **Anime4K v4** с переключением пресетов на лету (*Выкл / Быстрый S / Mode A / Mode A+A*) и авто-фоллбэком при сбое GPU.
   - Жесты (яркость, громкость, плавная перемотка, двойной тап ±10с, **удержание 2.0x**), кнопка **«−5 сек + субтитры на 8с»**, **PiP** с кнопками управления, `MediaSession` и открытие во внешнем плеере (MPV/VLC/MX).
-  - Автопропуск опенингов/эндингов (**AniLiberty API** → **AniSkip API v2**) с отменой за 5 секунд.
-- **Профиль, библиотека и трекеры:**
+  - Автопропуск опенингов/эндингов (**AniLiberty API** → **AniSkip API v2**) с отменой за 5 секунд и **авто-скробблинг** при просмотре ≥ 85% серии сразу во все подключённые трекеры.
+- **Профиль, библиотека и мульти-трекеры:**
   - Offline-first библиотека (Room + FTS4-поиск + быстрый **`+1`** на карточках + полоса прогресса).
   - Экран **Профиля и Статистики** (часы/дни просмотра, средняя оценка, распределение списков, топ-8 жанров, **История просмотров**).
-  - **Shikimori OAuth 2.0 (вход в 2 клика) + полный 2-Way Sync** всех списков пользователя (пакетная загрузка метаданных через GraphQL, токены в Android Keystore AES-256-GCM, офлайн-очередь `sync_queue`, автоматический перебор зеркал `.io`/`.rip`/`.one`).
+  - **Shikimori OAuth 2.0 (вход в 2 клика) + полный 2-Way Sync** (пакетная загрузка метаданных через GraphQL, токены в Android Keystore AES-256-GCM, офлайн-очередь `sync_queue`, автоматический перебор зеркал `.io`/`.rip`/`.one`).
+  - **AniList OAuth 2.0 + GraphQL v2 2-Way Sync** (`aninya://auth/anilist`, без Client Secret, маппинг по `idMal`).
+  - **MyAnimeList API v2 OAuth 2.0 PKCE + 2-Way Sync** (`aninya://auth/mal`, без Client Secret, автообновление refresh token).
+  - **Единая синхронизация всех трекеров** (`MultiTrackerSyncCoordinator`) в 1 нажатие + экспорт/импорт стандартного **MAL XML** (`.xml` / `.xml.gz`).
   - Живые **комментарии Shikimori** в карточке тайтла с кликабельными спойлерами (`BbCodeParser`) и отправкой отзывов.
   - **Мастер импорта из Anixart** (JSON → Jaro-Winkler матчинг → превью → Room/Shikimori) и **бекапы** `.anibackup.json.gz` (локально SAF и по **WebDAV**).
 - **Офлайн-загрузки и умные уведомления:**
@@ -65,9 +68,9 @@ flowchart TD
 | `:provider:api` | Контракт `AnimeProvider`, `ExtensionManager`, `SourceTitleMatcher`, `VoiceoverExtractor` |
 | `:provider:aniliberty` | Клиент открытого API AniLiberty (каталог, расписание, HLS, таймкоды OP/ED) |
 | `:provider:aniyomi-bridge` | *(Только `full`)* Хост-шим `eu.kanade.tachiyomi.*` (v14–v16) + `PathClassLoader` + проверка SHA-256 |
-| `:data:catalog` | Гибридный `CatalogRepository` (AniLiberty + AniList + матрица источников + Room-кэш) |
+| `:data:catalog` | Гибридный `CatalogRepository` (Shikimori GraphQL + AniLiberty + AniList + Room-кэш) |
 | `:data:skip` | `SkipRepository` + `AniSkipClient` (OP/ED/Recap) |
-| `:data:tracker` | `ShikimoriClient`, `ShikimoriSyncRepository`, `BbCodeParser`, `AnixartImporter`, `BackupManager` |
+| `:data:tracker` | `ShikimoriClient`, `AniListTrackerClient`, `MalTrackerClient`, `MultiTrackerSyncCoordinator`, `MalXmlExporter`, `BbCodeParser`, `AnixartImporter`, `BackupManager` |
 | `:data:download` | `DownloadEpisodeWorker` (HLS + `ffmpeg-kit`), `DownloadRepository`, `SmartNotifyWorker` |
 | `:feature:*` | Экраны `home`, `catalog`, `details`, `player`, `library`, `downloads`, `extensions` |
 
@@ -92,13 +95,14 @@ flowchart TD
   -PaninyaKeyAlias="..." \
   -PaninyaKeyPassword="..."
 
-# 4. Запуск всех 9 наборов unit-тестов
+# 4. Запуск всех 10 наборов unit-тестов
 ./gradlew \
   :core:common:testDebugUnitTest \
   :core:network:testDebugUnitTest \
   :core:player:testDebugUnitTest \
   :provider:api:testDebugUnitTest \
   :provider:aniyomi-bridge:testDebugUnitTest \
+  :data:catalog:testDebugUnitTest \
   :data:skip:testDebugUnitTest \
   :data:tracker:testDebugUnitTest \
   :data:download:testDebugUnitTest \
@@ -109,20 +113,21 @@ flowchart TD
 
 Workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) автоматически запускает все тесты, собирает R8-оптимизированные `full` и `store` APK по ABI, считает `SHA256SUMS.txt` и публикует **GitHub Release** при пуше тега `v*.*.*`.
 
-Для подписи релизов и входа в Shikimori в 2 клика добавьте в **Settings → Secrets and variables → Actions**:
+Для подписи релизов и входа в трекеры в 2 клика добавьте в **Settings → Secrets and variables → Actions**:
 - `ANINYA_KEYSTORE_BASE64` — ваш `.jks` в base64 (`base64 -w0 release.jks`)
 - `ANINYA_KEYSTORE_PASSWORD`
 - `ANINYA_KEY_ALIAS`
 - `ANINYA_KEY_PASSWORD`
-- `SHIKIMORI_CLIENT_ID` *(опционально — для входа пользователей в Shikimori в 2 клика без ручного ввода ключей)*
-- `SHIKIMORI_CLIENT_SECRET` *(опционально)*
+- `SHIKIMORI_CLIENT_ID` / `SHIKIMORI_CLIENT_SECRET` *(опционально — вход в Shikimori в 2 клика)*
+- `ANILIST_CLIENT_ID` *(опционально — вход в AniList в 2 клика, секрет не требуется)*
+- `MAL_CLIENT_ID` *(опционально — вход в MyAnimeList через PKCE в 2 клика, секрет не требуется)*
 
 ---
 
 ## Настройка в приложении
 
 1. **Сеть (вкладка «Ещё»):** включите **DoH** (Cloudflare / Quad9 / AdGuard) или **SOCKS5/HTTP прокси** с галочкой **Split-Routing** (проксирует только домены метаданных, оставляя видеопоток напрямую).
-2. **Shikimori OAuth:** создайте OAuth-приложение в профиле Shikimori с Redirect URI `aninya://auth/shikimori` (или `urn:ietf:wg:oauth:2.0:oob`) и введите Client ID / Secret на экране **«Shikimori, Импорт Anixart и Бекапы»**.
+2. **Трекеры (Shikimori, AniList, MyAnimeList):** откройте **«Ещё → Трекеры, Импорт и Бекапы»** и подключите нужные аккаунты по OAuth 2.0 (Redirect URI: `aninya://auth/shikimori`, `aninya://auth/anilist`, `aninya://auth/mal`). Также доступен экспорт/импорт универсального **MAL XML** (`.xml` / `.xml.gz`).
 3. **Пользовательские расширения (`full`-версия):** приложение **не содержит** встроенных ссылок на сторонние репозитории расширений; пользователь может самостоятельно добавить URL совместимого `index.min.json` и подтвердить SHA-256 подпись каждого APK.
 
 ---

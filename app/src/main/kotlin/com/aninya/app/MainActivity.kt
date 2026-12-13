@@ -16,6 +16,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.aninya.core.designsystem.theme.AniNyaTheme
 import com.aninya.data.download.DownloadRepository
+import com.aninya.feature.library.PendingTrackerAuth
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -34,7 +35,7 @@ class MainActivity : ComponentActivity() {
     lateinit var downloadRepository: DownloadRepository
 
     private var isInPipMode by mutableStateOf(false)
-    private var pendingShikimoriOAuthCode by mutableStateOf<String?>(null)
+    private var pendingTrackerAuth by mutableStateOf<PendingTrackerAuth?>(null)
     private var pendingWatchLink by mutableStateOf<PendingWatchDeepLink?>(null)
     private var userLeaveHintAction: (() -> Unit)? = null
 
@@ -53,8 +54,8 @@ class MainActivity : ComponentActivity() {
                 AniNyaShell(
                     state = state,
                     isInPictureInPicture = isInPipMode,
-                    pendingOAuthCode = pendingShikimoriOAuthCode,
-                    onConsumeOAuthCode = { pendingShikimoriOAuthCode = null },
+                    pendingTrackerAuth = pendingTrackerAuth,
+                    onConsumeTrackerAuth = { pendingTrackerAuth = null },
                     pendingWatchLink = pendingWatchLink,
                     onConsumeWatchLink = { pendingWatchLink = null },
                     onRegisterUserLeaveHint = { callback -> userLeaveHintAction = callback },
@@ -96,8 +97,26 @@ class MainActivity : ComponentActivity() {
         if (uri.scheme != "aninya") return
         when (uri.host) {
             "auth" -> {
-                uri.getQueryParameter("code")?.takeIf { it.isNotBlank() }?.let { code ->
-                    pendingShikimoriOAuthCode = code
+                val path = uri.path.orEmpty().lowercase()
+                when {
+                    path.startsWith("/anilist") -> {
+                        val tokenPayload = uri.fragment?.takeIf { it.isNotBlank() }
+                            ?: uri.getQueryParameter("access_token")
+                            ?: uri.toString()
+                        if (tokenPayload.isNotBlank()) {
+                            pendingTrackerAuth = PendingTrackerAuth(tracker = "anilist", codeOrToken = tokenPayload)
+                        }
+                    }
+                    path.startsWith("/mal") -> {
+                        uri.getQueryParameter("code")?.takeIf { it.isNotBlank() }?.let { code ->
+                            pendingTrackerAuth = PendingTrackerAuth(tracker = "mal", codeOrToken = code)
+                        }
+                    }
+                    else -> {
+                        uri.getQueryParameter("code")?.takeIf { it.isNotBlank() }?.let { code ->
+                            pendingTrackerAuth = PendingTrackerAuth(tracker = "shikimori", codeOrToken = code)
+                        }
+                    }
                 }
             }
             "watch" -> {

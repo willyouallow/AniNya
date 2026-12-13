@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Sync
@@ -52,13 +53,14 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aninya.core.designsystem.theme.AniNyaTokens
 import com.aninya.data.tracker.BackupManager
+import com.aninya.data.tracker.MalXmlExporter
 import com.aninya.data.tracker.WebDavConfig
 
 @Composable
 fun SyncAndBackupScreen(
     onBack: () -> Unit,
-    pendingOAuthCode: String? = null,
-    onConsumeOAuthCode: () -> Unit = {},
+    pendingTrackerAuth: PendingTrackerAuth? = null,
+    onConsumeTrackerAuth: () -> Unit = {},
     viewModel: SyncAndBackupViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
@@ -70,27 +72,54 @@ fun SyncAndBackupScreen(
     var useOob by rememberSaveable { mutableStateOf(false) }
     var showAdvancedOAuth by rememberSaveable(state.hasBuiltInOAuth) { mutableStateOf(!state.hasBuiltInOAuth) }
 
+    var aniListClientId by rememberSaveable(state.aniListClientId) { mutableStateOf(state.aniListClientId) }
+    var aniListTokenInput by rememberSaveable { mutableStateOf("") }
+    var showAniListManual by rememberSaveable { mutableStateOf(false) }
+
+    var malClientId by rememberSaveable(state.malClientId) { mutableStateOf(state.malClientId) }
+    var malCodeInput by rememberSaveable { mutableStateOf("") }
+    var showMalManual by rememberSaveable { mutableStateOf(false) }
+
     var webDavUrl by rememberSaveable(state.webDavConfig.baseUrl) { mutableStateOf(state.webDavConfig.baseUrl) }
     var webDavUser by rememberSaveable(state.webDavConfig.username) { mutableStateOf(state.webDavConfig.username) }
     var webDavPass by rememberSaveable(state.webDavConfig.password) { mutableStateOf(state.webDavConfig.password) }
     var syncImportedToShikimori by remember { mutableStateOf(true) }
 
-    // Автоматически подхватываем OAuth code из диплинка aninya://auth/shikimori?code=...
-    LaunchedEffect(pendingOAuthCode) {
-        if (!pendingOAuthCode.isNullOrBlank()) {
-            authCode = pendingOAuthCode
-            viewModel.exchangeCode(
-                code = pendingOAuthCode,
-                clientId = clientId,
-                clientSecret = clientSecret,
-                useOob = false,
-            )
-            onConsumeOAuthCode()
+    // Автоматически подхватываем OAuth-ответы из диплинков aninya://auth/{shikimori|anilist|mal}
+    LaunchedEffect(pendingTrackerAuth) {
+        pendingTrackerAuth?.let { pending ->
+            when (pending.tracker) {
+                "shikimori" -> {
+                    authCode = pending.codeOrToken
+                    viewModel.exchangeCode(
+                        code = pending.codeOrToken,
+                        clientId = clientId,
+                        clientSecret = clientSecret,
+                        useOob = false,
+                    )
+                }
+                "anilist" -> {
+                    viewModel.completeAniListLogin(pending.codeOrToken)
+                }
+                "mal" -> {
+                    malCodeInput = pending.codeOrToken
+                    viewModel.completeMalLogin(pending.codeOrToken, malClientId)
+                }
+            }
+            onConsumeTrackerAuth()
         }
     }
 
     val anixartPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.analyzeAnixartUri(context, uri)
+    }
+    val malXmlSavePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/xml"),
+    ) { uri ->
+        if (uri != null) viewModel.exportMalXmlToUri(context, uri)
+    }
+    val malXmlLoadPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) viewModel.importMalXmlFromUri(context, uri)
     }
     val backupSavePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/gzip"),
@@ -120,7 +149,7 @@ fun SyncAndBackupScreen(
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Назад")
                 }
                 Text(
-                    text = "Shikimori, Импорт и Бекапы",
+                    text = "Трекеры, Импорт и Бекапы",
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                 )
             }
@@ -148,6 +177,29 @@ fun SyncAndBackupScreen(
                     }
                 }
 
+                if (state.connectedTrackersCount > 0) {
+                    item(key = "sync_all_btn") {
+                        Button(
+                            onClick = viewModel::syncAllTrackersNow,
+                            enabled = !state.isBusy,
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            if (state.isBusy) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                )
+                            } else {
+                                Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                            }
+                            Spacer(Modifier.size(8.dp))
+                            Text("Синхронизировать все трекеры (${state.connectedTrackersCount})")
+                        }
+                    }
+                }
+
                 // 1. Shikimori OAuth 2.0 + 2-Way Sync
                 item(key = "shikimori_card") {
                     Card(
@@ -159,7 +211,7 @@ fun SyncAndBackupScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                text = "Shikimori OAuth 2.0 и 2-Way Sync",
+                                text = "Shikimori (OAuth 2.0 · 2-Way Sync)",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                             )
                             val acc = state.account
@@ -194,9 +246,9 @@ fun SyncAndBackupScreen(
                             } else {
                                 Text(
                                     text = if (state.hasBuiltInOAuth) {
-                                        "Нажми кнопку и подтверди доступ в браузере — AniNya сама войдёт и синхронизирует списки. Токены шифруются через Android Keystore."
+                                        "Вход в 2 клика — подтверди доступ в браузере, и AniNya сама синхронизирует списки."
                                     } else {
-                                        "Укажите Client ID и Client Secret вашего OAuth-приложения Shikimori. Токены шифруются через Android Keystore (AES-256-GCM)."
+                                        "Укажите Client ID и Client Secret вашего OAuth-приложения Shikimori."
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -208,21 +260,11 @@ fun SyncAndBackupScreen(
                                     shape = RoundedCornerShape(999.dp),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    if (state.isBusy) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(18.dp),
-                                            strokeWidth = 2.dp,
-                                            color = MaterialTheme.colorScheme.onPrimary,
-                                        )
-                                        Spacer(Modifier.size(8.dp))
-                                    }
                                     Text("Войти через Shikimori")
                                 }
 
                                 if (state.hasBuiltInOAuth) {
-                                    TextButton(
-                                        onClick = { showAdvancedOAuth = !showAdvancedOAuth },
-                                    ) {
+                                    TextButton(onClick = { showAdvancedOAuth = !showAdvancedOAuth }) {
                                         Text(
                                             if (showAdvancedOAuth) "Скрыть ручные настройки OAuth"
                                             else "Ручной код (OOB) или свои OAuth-ключи",
@@ -276,7 +318,218 @@ fun SyncAndBackupScreen(
                     }
                 }
 
-                // 2. Мастер импорта из Anixart
+                // 2. AniList OAuth 2.0 (Implicit Grant) + 2-Way Sync
+                item(key = "anilist_card") {
+                    Card(
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "AniList (OAuth 2.0 · GraphQL 2-Way Sync)",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            )
+                            val acc = state.aniListAccount
+                            if (acc != null) {
+                                Text(
+                                    text = "Подключён: ${acc.username} (ID ${acc.userId})",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = AniNyaTokens.SuccessGreen,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = viewModel::syncAniListNow,
+                                        enabled = !state.isBusy,
+                                        shape = RoundedCornerShape(999.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.size(6.dp))
+                                        Text("Синхронизировать")
+                                    }
+                                    OutlinedButton(
+                                        onClick = viewModel::logoutAniList,
+                                        shape = RoundedCornerShape(999.dp),
+                                    ) {
+                                        Text("Выйти")
+                                    }
+                                }
+                            } else {
+                                Text(
+                                    text = "AniList не требует Client Secret: укажи Client ID с Redirect URL aninya://auth/anilist (создаётся на anilist.co/settings/developer) или вставь токен.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (!state.hasBuiltInAniListOAuth || showAniListManual) {
+                                    OutlinedTextField(
+                                        value = aniListClientId,
+                                        onValueChange = { aniListClientId = it },
+                                        label = { Text("AniList Client ID") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                                Button(
+                                    onClick = { viewModel.openAniListOAuth(context, aniListClientId) },
+                                    enabled = (state.hasBuiltInAniListOAuth || aniListClientId.isNotBlank()) && !state.isBusy,
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Войти через AniList")
+                                }
+                                TextButton(onClick = { showAniListManual = !showAniListManual }) {
+                                    Text(if (showAniListManual) "Скрыть ручной ввод токена" else "Ввести access_token вручную")
+                                }
+                                if (showAniListManual) {
+                                    OutlinedTextField(
+                                        value = aniListTokenInput,
+                                        onValueChange = { aniListTokenInput = it },
+                                        label = { Text("Access token или URL с #access_token=...") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    OutlinedButton(
+                                        onClick = { viewModel.completeAniListLogin(aniListTokenInput) },
+                                        enabled = aniListTokenInput.isNotBlank() && !state.isBusy,
+                                        shape = RoundedCornerShape(999.dp),
+                                    ) {
+                                        Text("Войти по токену")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 3. MyAnimeList OAuth 2.0 PKCE + 2-Way Sync
+                item(key = "mal_card") {
+                    Card(
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "MyAnimeList (OAuth 2.0 PKCE · API v2)",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            )
+                            val acc = state.malAccount
+                            if (acc != null) {
+                                Text(
+                                    text = "Подключён: ${acc.username} (ID ${acc.userId})",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = AniNyaTokens.SuccessGreen,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = viewModel::syncMalNow,
+                                        enabled = !state.isBusy,
+                                        shape = RoundedCornerShape(999.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.size(6.dp))
+                                        Text("Синхронизировать")
+                                    }
+                                    OutlinedButton(
+                                        onClick = viewModel::logoutMal,
+                                        shape = RoundedCornerShape(999.dp),
+                                    ) {
+                                        Text("Выйти")
+                                    }
+                                }
+                            } else {
+                                Text(
+                                    text = "Используется безопасный OAuth 2.0 PKCE (без Client Secret). Redirect URL в myanimelist.net/apiconfig: aninya://auth/mal.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (!state.hasBuiltInMalOAuth || showMalManual) {
+                                    OutlinedTextField(
+                                        value = malClientId,
+                                        onValueChange = { malClientId = it },
+                                        label = { Text("MyAnimeList Client ID") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                                Button(
+                                    onClick = { viewModel.openMalOAuth(context, malClientId) },
+                                    enabled = (state.hasBuiltInMalOAuth || malClientId.isNotBlank()) && !state.isBusy,
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Войти через MyAnimeList")
+                                }
+                                TextButton(onClick = { showMalManual = !showMalManual }) {
+                                    Text(if (showMalManual) "Скрыть ручной ввод кода" else "Ввести код авторизации вручную")
+                                }
+                                if (showMalManual) {
+                                    OutlinedTextField(
+                                        value = malCodeInput,
+                                        onValueChange = { malCodeInput = it },
+                                        label = { Text("MAL authorization code") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    OutlinedButton(
+                                        onClick = { viewModel.completeMalLogin(malCodeInput, malClientId) },
+                                        enabled = malCodeInput.isNotBlank() && !state.isBusy,
+                                        shape = RoundedCornerShape(999.dp),
+                                    ) {
+                                        Text("Завершить вход MAL")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 4. Экспорт и импорт в универсальном формате MAL XML
+                item(key = "mal_xml_card") {
+                    Card(
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "Экспорт и импорт MAL XML",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            )
+                            Text(
+                                text = "Стандартный файл myanimelist.xml (.xml / .xml.gz) — подходит для переноса списков в MyAnimeList, AniList, Shikimori, Kitsu и Simkl.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { malXmlSavePicker.launch(MalXmlExporter.DEFAULT_FILENAME) },
+                                    enabled = !state.isBusy,
+                                    shape = RoundedCornerShape(999.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Code, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.size(6.dp))
+                                    Text("Экспорт XML")
+                                }
+                                OutlinedButton(
+                                    onClick = { malXmlLoadPicker.launch(arrayOf("text/xml", "application/xml", "application/gzip", "*/*")) },
+                                    enabled = !state.isBusy,
+                                    shape = RoundedCornerShape(999.dp),
+                                ) {
+                                    Text("Импорт XML")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 5. Мастер импорта из Anixart
                 item(key = "anixart_card") {
                     Card(
                         shape = RoundedCornerShape(20.dp),
@@ -355,7 +608,7 @@ fun SyncAndBackupScreen(
                     }
                 }
 
-                // 3. Локальный и облачный (WebDAV) бекап .anibackup.json.gz
+                // 6. Локальный и облачный (WebDAV) бекап .anibackup.json.gz
                 item(key = "backup_card") {
                     Card(
                         shape = RoundedCornerShape(20.dp),
@@ -430,7 +683,7 @@ fun SyncAndBackupScreen(
                                 ) {
                                     Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.size(6.dp))
-                                    Text("В облако")
+                                    Text("Загрузить")
                                 }
                                 OutlinedButton(
                                     onClick = { viewModel.downloadWebDav(WebDavConfig(webDavUrl, webDavUser, webDavPass)) },
@@ -439,7 +692,7 @@ fun SyncAndBackupScreen(
                                 ) {
                                     Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.size(6.dp))
-                                    Text("Из облака")
+                                    Text("Скачать")
                                 }
                             }
                         }

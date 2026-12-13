@@ -17,6 +17,7 @@ dependencies {
     implementation(projects.data.catalog)
     implementation(projects.data.skip)
     implementation(projects.data.download)
+    implementation(projects.data.tracker)
     implementation(projects.core.database)
 
     implementation(libs.androidx.core.ktx)

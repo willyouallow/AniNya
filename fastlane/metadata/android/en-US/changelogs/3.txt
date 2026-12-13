@@ -1,0 +1,5 @@
+AniNya v0.3.0 — Multi-Trackers (AniList + MyAnimeList) & MAL XML:
+• AniList OAuth 2.0 Implicit Grant + GraphQL v2 two-way sync.
+• MyAnimeList OAuth 2.0 PKCE + API v2 two-way sync with automatic token refresh.
+• Unified multi-tracker coordinator syncing bookmarks, 1-10 ratings, and +1 progress across Shikimori, AniList, and MAL simultaneously.
+• Standard MAL XML (.xml & .xml.gz) export and import compatible with MyAnimeList, AniList, Shikimori, and Kitsu.
