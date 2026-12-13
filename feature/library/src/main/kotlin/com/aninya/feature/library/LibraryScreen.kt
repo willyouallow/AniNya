@@ -7,9 +7,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -17,20 +17,27 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -53,11 +60,13 @@ private val STATUS_LABELS = mapOf(
     WatchStatus.DROPPED to "Брошено",
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
     onAnimeClick: (String) -> Unit,
     onOpenSyncAndBackup: () -> Unit,
     onOpenDownloads: () -> Unit = {},
+    onOpenProfileStats: () -> Unit = {},
     viewModel: LibraryViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -77,21 +86,33 @@ fun LibraryScreen(
                 }
             },
             singleLine = true,
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(999.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 4.dp),
         )
 
-        // Быстрые действия: Загрузки + Shikimori Sync + Импорт Anixart / Бекап
+        // Быстрые действия: Статистика + Загрузки + Shikimori Sync + Импорт/Бекап + Сортировка
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item {
                 AssistChip(
+                    onClick = onOpenProfileStats,
+                    label = { Text("Статистика") },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.BarChart, contentDescription = null, modifier = Modifier.size(18.dp))
+                    },
+                )
+            }
+            item {
+                AssistChip(
                     onClick = onOpenDownloads,
                     label = { Text("Загрузки") },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.DownloadDone, contentDescription = null, modifier = Modifier.size(18.dp))
+                    },
                 )
             }
             item {
@@ -121,7 +142,7 @@ fun LibraryScreen(
             item {
                 AssistChip(
                     onClick = onOpenSyncAndBackup,
-                    label = { Text("Импорт Anixart / Бекап") },
+                    label = { Text("Импорт / Бекап") },
                     leadingIcon = {
                         Icon(Icons.Rounded.Backup, contentDescription = null, modifier = Modifier.size(18.dp))
                     },
@@ -168,78 +189,129 @@ fun LibraryScreen(
             }
         }
 
-        if (state.items.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(24.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = if (state.searchQuery.isNotBlank()) {
-                        "По запросу «${state.searchQuery}» ничего не найдено."
-                    } else {
-                        "В списке «${STATUS_LABELS[state.selectedStatus]}» пока пусто.\nДобавляй тайтлы через закладку или перенеси список через «Импорт Anixart / Бекап»."
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        } else {
-            LazyColumn(
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                items(state.items, key = { it.entry.animeId }) { item ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainer)
-                            .clickable { onAnimeClick(item.entry.animeId) }
-                            .padding(10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        AsyncImage(
-                            model = item.anime?.posterUrl,
-                            contentDescription = item.anime?.titleRu,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(width = 58.dp, height = 82.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+        PullToRefreshBox(
+            isRefreshing = state.isSyncing,
+            onRefresh = {
+                if (state.shikimoriAccount != null) viewModel.syncNow()
+            },
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            if (state.items.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (state.searchQuery.isNotBlank()) {
+                            "По запросу «${state.searchQuery}» ничего не найдено."
+                        } else {
+                            "В списке «${STATUS_LABELS[state.selectedStatus]}» пока пусто.\nДобавляй тайтлы через закладку или синхронизируй аккаунт Shikimori."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(state.items, key = { it.entry.animeId }) { item ->
+                        LibraryEntryCard(
+                            item = item,
+                            onClick = { onAnimeClick(item.entry.animeId) },
+                            onIncrementEpisode = { viewModel.incrementWatchedEpisode(item) },
                         )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = item.anime?.titleRu ?: item.entry.animeId,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val meta = buildList {
-                                item.entry.preferredVoiceover?.let { add(it) }
-                                if (item.entry.watchedEpisodesCount > 0) {
-                                    val total = item.anime?.episodesTotal?.let { "/$it" } ?: ""
-                                    add("Серий: ${item.entry.watchedEpisodesCount}$total")
-                                }
-                                if (item.entry.score > 0) add("★ ${item.entry.score}/10")
-                            }.joinToString(" • ")
-                            if (meta.isNotBlank()) {
-                                Text(
-                                    text = meta,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                        }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun LibraryEntryCard(
+    item: LibraryItemUi,
+    onClick: () -> Unit,
+    onIncrementEpisode: () -> Unit,
+) {
+    val total = item.anime?.episodesTotal
+    val watched = item.entry.watchedEpisodesCount
+    val canIncrement = item.anime != null &&
+        item.entry.status != WatchStatus.COMPLETED &&
+        item.entry.status != WatchStatus.DROPPED &&
+        (total == null || total <= 0 || watched < total)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AsyncImage(
+                model = item.anime?.posterUrl,
+                contentDescription = item.anime?.titleRu,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(width = 58.dp, height = 82.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = item.anime?.titleRu ?: item.entry.animeId,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val epLabel = if (total != null && total > 0) "$watched / $total сер." else "$watched сер."
+                val meta = buildList {
+                    add(epLabel)
+                    if (item.entry.score > 0) add("★ ${item.entry.score}/10")
+                    item.entry.preferredVoiceover?.takeIf { it.isNotBlank() }?.let { add(it) }
+                }.joinToString(" • ")
+                Text(
+                    text = meta,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (canIncrement) {
+                FilledTonalButton(
+                    onClick = onIncrementEpisode,
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text("1", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
+                }
+            }
+        }
+        if (total != null && total > 0 && watched > 0) {
+            LinearProgressIndicator(
+                progress = { (watched.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            )
         }
     }
 }

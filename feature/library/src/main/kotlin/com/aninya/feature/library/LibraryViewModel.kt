@@ -204,6 +204,38 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
+    fun incrementWatchedEpisode(item: LibraryItemUi) {
+        val anime = item.anime ?: return
+        val current = item.entry.watchedEpisodesCount
+        val total = anime.episodesTotal
+        val nextCount = if (total != null && total > 0) (current + 1).coerceAtMost(total) else current + 1
+        if (nextCount == current && total != null && item.entry.status == WatchStatus.COMPLETED) return
+
+        val nextStatus = when {
+            total != null && total > 0 && nextCount >= total -> WatchStatus.COMPLETED
+            item.entry.status == WatchStatus.PLANNED -> WatchStatus.WATCHING
+            else -> item.entry.status
+        }
+
+        viewModelScope.launch {
+            catalogRepository.updateLibraryEntryDetails(
+                anime = anime,
+                status = nextStatus,
+                score = item.entry.score,
+                watchedEpisodes = nextCount,
+                preferredProviderId = item.entry.preferredProviderId ?: "aniliberty",
+                preferredVoiceover = item.entry.preferredVoiceover ?: "AniLiberty",
+            )
+            shikimoriSyncRepository.enqueueRateUpsert(
+                animeId = anime.id,
+                shikimoriId = anime.shikimoriId ?: anime.malId,
+                status = nextStatus,
+                episodes = nextCount,
+                score = item.entry.score,
+            )
+        }
+    }
+
     private data class FilterSpec(
         val status: WatchStatus,
         val query: String,

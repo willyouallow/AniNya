@@ -125,6 +125,33 @@ interface EpisodeProgressDao {
         """,
     )
     fun observeContinueWatching(limit: Int = 20): Flow<List<ContinueWatchingRow>>
+
+    @Query(
+        """
+        SELECT
+            a.id AS anime_id, a.shikimoriId AS anime_shikimoriId, a.malId AS anime_malId,
+            a.anilistId AS anime_anilistId, a.anilibertyId AS anime_anilibertyId,
+            a.titleRu AS anime_titleRu, a.titleEn AS anime_titleEn, a.titleRomaji AS anime_titleRomaji,
+            a.synonymsJson AS anime_synonymsJson, a.description AS anime_description,
+            a.posterUrl AS anime_posterUrl, a.bannerUrl AS anime_bannerUrl,
+            a.episodesTotal AS anime_episodesTotal, a.episodesAired AS anime_episodesAired,
+            a.status AS anime_status, a.kind AS anime_kind, a.year AS anime_year,
+            a.score AS anime_score, a.genresJson AS anime_genresJson,
+            a.seedColorArgb AS anime_seedColorArgb, a.updatedAt AS anime_updatedAt,
+            ep.animeId AS ep_animeId, ep.episodeNumber AS ep_episodeNumber,
+            ep.positionMs AS ep_positionMs, ep.durationMs AS ep_durationMs,
+            ep.isWatched AS ep_isWatched, ep.lastProviderId AS ep_lastProviderId,
+            ep.lastVoiceover AS ep_lastVoiceover, ep.watchedAt AS ep_watchedAt
+        FROM episode_progress ep
+        INNER JOIN anime_cache a ON a.id = ep.animeId
+        ORDER BY ep.watchedAt DESC
+        LIMIT :limit
+        """,
+    )
+    fun observeWatchHistory(limit: Int = 50): Flow<List<ContinueWatchingRow>>
+
+    @Query("DELETE FROM episode_progress")
+    suspend fun clearHistory()
 }
 
 @Dao

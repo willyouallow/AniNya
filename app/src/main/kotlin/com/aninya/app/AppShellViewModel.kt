@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.aninya.app.updater.AppUpdateInfo
 import com.aninya.app.updater.AppUpdater
 import com.aninya.core.common.AppResult
+import com.aninya.core.database.dao.LibraryDao
 import com.aninya.core.datastore.SettingsRepository
 import com.aninya.core.model.Anime4kPreset
 import com.aninya.core.model.DohProvider
@@ -13,6 +14,8 @@ import com.aninya.core.model.NetworkSettings
 import com.aninya.core.model.ProxyConfig
 import com.aninya.core.model.UserPreferences
 import com.aninya.core.network.MirrorConfigManager
+import com.aninya.data.tracker.ShikimoriAccount
+import com.aninya.data.tracker.ShikimoriSyncRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -31,12 +34,19 @@ data class UpdateUiState(
     val statusMessage: String? = null,
 )
 
+data class ProfileSummaryUi(
+    val account: ShikimoriAccount? = null,
+    val totalTitles: Int = 0,
+    val totalEpisodes: Int = 0,
+)
+
 data class AppShellUiState(
     val networkSettings: NetworkSettings = NetworkSettings(),
     val userPreferences: UserPreferences = UserPreferences(),
     val isProbingMirrors: Boolean = false,
     val mirrorProbeResults: List<MirrorProbeResult> = emptyList(),
     val updateState: UpdateUiState = UpdateUiState(),
+    val profileSummary: ProfileSummaryUi = ProfileSummaryUi(),
 )
 
 @HiltViewModel
@@ -44,25 +54,46 @@ class AppShellViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val mirrorConfigManager: MirrorConfigManager,
     private val appUpdater: AppUpdater,
+    private val shikimoriSyncRepository: ShikimoriSyncRepository,
+    private val libraryDao: LibraryDao,
 ) : ViewModel() {
 
     private val probingState = MutableStateFlow(false)
     private val probeResults = MutableStateFlow<List<MirrorProbeResult>>(emptyList())
     private val updateState = MutableStateFlow(UpdateUiState(isSupported = appUpdater.isSupported))
 
-    val uiState: StateFlow<AppShellUiState> = combine(
+    private val profileSummaryFlow = combine(
+        shikimoriSyncRepository.account,
+        libraryDao.observeAll(),
+    ) { account, entries ->
+        ProfileSummaryUi(
+            account = account,
+            totalTitles = entries.size,
+            totalEpisodes = entries.sumOf { it.watchedEpisodesCount.coerceAtLeast(0) },
+        )
+    }
+
+    private val settingsAndProbing = combine(
         settingsRepository.networkSettings,
         settingsRepository.userPreferences,
         probingState,
         probeResults,
+    ) { network, prefs, probing, results ->
+        SettingsBundle(network, prefs, probing, results)
+    }
+
+    val uiState: StateFlow<AppShellUiState> = combine(
+        settingsAndProbing,
         updateState,
-    ) { network, prefs, probing, results, updater ->
+        profileSummaryFlow,
+    ) { base, updater, profile ->
         AppShellUiState(
-            networkSettings = network,
-            userPreferences = prefs,
-            isProbingMirrors = probing,
-            mirrorProbeResults = results,
+            networkSettings = base.network,
+            userPreferences = base.prefs,
+            isProbingMirrors = base.probing,
+            mirrorProbeResults = base.results,
             updateState = updater,
+            profileSummary = profile,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -109,12 +140,6 @@ class AppShellViewModel @Inject constructor(
     fun toggleAutoSkipEnding(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepository.setAutoSkipEnding(enabled)
-        }
-    }
-
-    fun saveGithubUpdateRepo(repo: String) {
-        viewModelScope.launch {
-            settingsRepository.setGithubUpdateRepo(repo)
         }
     }
 
@@ -199,4 +224,11 @@ class AppShellViewModel @Inject constructor(
             }
         }
     }
+
+    private data class SettingsBundle(
+        val network: NetworkSettings,
+        val prefs: UserPreferences,
+        val probing: Boolean,
+        val results: List<MirrorProbeResult>,
+    )
 }

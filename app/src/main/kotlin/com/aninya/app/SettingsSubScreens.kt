@@ -1,0 +1,540 @@
+package com.aninya.app
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.aninya.core.designsystem.theme.AniNyaTokens
+import com.aninya.core.model.Anime4kPreset
+import com.aninya.core.model.DohProvider
+import com.aninya.core.model.ProxyConfig
+import com.aninya.core.model.ProxyType
+
+@Composable
+private fun SettingsSubScreenScaffold(
+    title: String,
+    onBack: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Назад")
+                }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                )
+            }
+            content()
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun AppearancePlayerSettingsScreen(
+    state: AppShellUiState,
+    onBack: () -> Unit,
+    onToggleOled: (Boolean) -> Unit,
+    onToggleDynamicPoster: (Boolean) -> Unit,
+    onSelectAnime4k: (Anime4kPreset) -> Unit,
+    onToggleAutoSkipOpening: (Boolean) -> Unit,
+    onToggleAutoSkipEnding: (Boolean) -> Unit,
+) {
+    val prefs = state.userPreferences
+    SettingsSubScreenScaffold(title = "Оформление и плеер", onBack = onBack) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text("Внешний вид", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Чистая OLED-тема (#09090D)", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "Глубокий чёрный фон для AMOLED-экранов",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(checked = prefs.oledDarkMode, onCheckedChange = onToggleOled)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Динамические цвета от постера", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "Акценты карточки тайтла подстраиваются под обложку",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(checked = prefs.dynamicPosterTheme, onCheckedChange = onToggleDynamicPoster)
+                        }
+                    }
+                }
+            }
+
+            item {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text("Плеер libmpv и Anime4K v4", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
+                        Text(
+                            text = "Пресет GLSL-шейдеров по умолчанию (можно менять на лету во время просмотра)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Anime4kPreset.entries.forEach { preset ->
+                                FilterChip(
+                                    selected = prefs.anime4kPreset == preset,
+                                    onClick = { onSelectAnime4k(preset) },
+                                    label = { Text(preset.displayName) },
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Автопропуск опенингов (OP)", style = MaterialTheme.typography.bodyMedium)
+                            Switch(checked = prefs.autoSkipOpening, onCheckedChange = onToggleAutoSkipOpening)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Автопропуск эндингов (ED)", style = MaterialTheme.typography.bodyMedium)
+                            Switch(checked = prefs.autoSkipEnding, onCheckedChange = onToggleAutoSkipEnding)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun NetworkSettingsScreen(
+    state: AppShellUiState,
+    onBack: () -> Unit,
+    onSelectDoh: (DohProvider, String) -> Unit,
+    onSaveProxy: (ProxyConfig) -> Unit,
+    onProbeMirrors: () -> Unit,
+) {
+    val net = state.networkSettings
+    var proxyType by rememberSaveable(net.proxy.type) { mutableStateOf(net.proxy.type) }
+    var proxyHost by rememberSaveable(net.proxy.host) { mutableStateOf(net.proxy.host) }
+    var proxyPort by rememberSaveable(net.proxy.port) { mutableStateOf(net.proxy.port.toString()) }
+    var splitRouting by rememberSaveable(net.proxy.splitRoutingEnabled) { mutableStateOf(net.proxy.splitRoutingEnabled) }
+
+    SettingsSubScreenScaffold(title = "Сеть и обход блокировок", onBack = onBack) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Диагностика зеркал", style = MaterialTheme.typography.titleMedium)
+                            Button(
+                                onClick = onProbeMirrors,
+                                enabled = !state.isProbingMirrors,
+                                shape = RoundedCornerShape(999.dp),
+                            ) {
+                                if (state.isProbingMirrors) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                    )
+                                } else {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                }
+                                Spacer(modifier = Modifier.size(6.dp))
+                                Text("Проверить")
+                            }
+                        }
+
+                        if (state.mirrorProbeResults.isEmpty()) {
+                            Text(
+                                text = "Проверьте доступность AniLiberty, Shikimori (.io / .rip / .one) и AniList через текущие DoH и прокси.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            state.mirrorProbeResults.forEach { res ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (res.reachable) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = if (res.reachable) AniNyaTokens.SuccessGreen else AniNyaTokens.ErrorRed,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Column {
+                                        Text(res.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                        Text(
+                                            text = if (res.reachable) "HTTP ${res.statusCode} · ${res.latencyMs} мс" else (res.error ?: "Недоступно"),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text("DNS-over-HTTPS (DoH)", style = MaterialTheme.typography.titleMedium)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            listOf(
+                                DohProvider.SYSTEM,
+                                DohProvider.CLOUDFLARE,
+                                DohProvider.QUAD9,
+                                DohProvider.ADGUARD,
+                            ).forEach { provider ->
+                                FilterChip(
+                                    selected = net.dohProvider == provider,
+                                    onClick = { onSelectDoh(provider, "") },
+                                    label = { Text(provider.displayName) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text("Прокси (SOCKS5 / HTTP) + Split-Routing", style = MaterialTheme.typography.titleMedium)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ProxyType.entries.forEach { type ->
+                                FilterChip(
+                                    selected = proxyType == type,
+                                    onClick = { proxyType = type },
+                                    label = { Text(type.name) },
+                                )
+                            }
+                        }
+                        if (proxyType != ProxyType.DIRECT) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = proxyHost,
+                                    onValueChange = { proxyHost = it },
+                                    label = { Text("Хост") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(2f),
+                                )
+                                OutlinedTextField(
+                                    value = proxyPort,
+                                    onValueChange = { proxyPort = it.filter(Char::isDigit) },
+                                    label = { Text("Порт") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Split-Routing", style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        "Проксировать только Shikimori/MAL, видео напрямую",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(checked = splitRouting, onCheckedChange = { splitRouting = it })
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                onSaveProxy(
+                                    net.proxy.copy(
+                                        type = proxyType,
+                                        host = proxyHost.trim(),
+                                        port = proxyPort.toIntOrNull()?.coerceIn(1, 65535) ?: 1080,
+                                        splitRoutingEnabled = splitRouting,
+                                    ),
+                                )
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                        ) {
+                            Text("Применить прокси")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AboutUpdatesScreen(
+    state: AppShellUiState,
+    onBack: () -> Unit,
+    onCheckForUpdates: (String?) -> Unit,
+    onInstallUpdate: () -> Unit,
+) {
+    val prefs = state.userPreferences
+    val updater = state.updateState
+    var updateRepoInput by rememberSaveable(prefs.githubUpdateRepo) {
+        mutableStateOf(prefs.githubUpdateRepo.ifBlank { BuildConfig.GITHUB_UPDATE_REPO })
+    }
+
+    SettingsSubScreenScaffold(title = "Обновления и о приложении", onBack = onBack) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("AniNya v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                                Text(
+                                    text = "Сборка: ${if (BuildConfig.HAS_EXTENSIONS) "full (GitHub)" else "store (F-Droid / RuStore)"} · Build ${BuildConfig.VERSION_CODE}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.SystemUpdate,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+
+                        if (updater.isSupported) {
+                            OutlinedTextField(
+                                value = updateRepoInput,
+                                onValueChange = { updateRepoInput = it },
+                                label = { Text("GitHub-репозиторий (owner/repo)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { onCheckForUpdates(updateRepoInput) },
+                                    enabled = !updater.isChecking && !updater.isDownloading,
+                                    shape = RoundedCornerShape(999.dp),
+                                ) {
+                                    if (updater.isChecking) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                        )
+                                        Spacer(Modifier.size(6.dp))
+                                    }
+                                    Text("Проверить обновления")
+                                }
+
+                                if (updater.availableUpdate != null) {
+                                    Button(
+                                        onClick = onInstallUpdate,
+                                        enabled = !updater.isDownloading,
+                                        shape = RoundedCornerShape(999.dp),
+                                    ) {
+                                        Text("Установить ${updater.availableUpdate.versionTag}")
+                                    }
+                                }
+                            }
+
+                            if (updater.isDownloading) {
+                                LinearProgressIndicator(
+                                    progress = { updater.downloadProgress },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+
+                            updater.availableUpdate?.let { info ->
+                                val shaBadge = if (!info.expectedSha256.isNullOrBlank()) {
+                                    "SHA-256: ${info.expectedSha256.take(12)}..."
+                                } else {
+                                    "Без SHA256SUMS в релизе"
+                                }
+                                Text(
+                                    text = "${info.releaseName} · $shaBadge",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                if (info.changelog.isNotBlank()) {
+                                    Text(
+                                        text = info.changelog.take(400),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+
+                            updater.statusMessage?.let { msg ->
+                                Text(
+                                    text = msg,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = "Сборка для магазинов приложений (RuStore / F-Droid). Обновления доставляются через магазин.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("Лицензии и стек", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
+                        Text(
+                            text = "• AniNya — GNU GPL-3.0 (open-source)\n• Плеер — libmpv + ffmpeg-kit\n• Апскейл — Anime4K v4 (MIT)\n• Каталог — Shikimori GraphQL, AniLiberty API, AniList",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

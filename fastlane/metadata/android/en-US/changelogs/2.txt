@@ -1,0 +1,6 @@
+AniNya v0.2.0 — Smart Catalog, Profile Stats & Rich Details:
+• Smart Catalog powered by Shikimori GraphQL (25k+ titles) + AniLiberty mode, infinite scroll, ModalBottomSheet filters (sort, genres, status, type, season, year, rating), search history, Random Anime, and smart Schedule.
+• Full Shikimori library sync (batch GraphQL fetch) & 2-click OAuth login.
+• Revamped Home: swipeable Hero carousel, Airing Today, personal recommendations, Top Rated, Movies, Shimmer skeletons, and Pull-to-Refresh.
+• Rich Details: 1-10 rating & episode editor, next episode countdown, studios/trailers, franchise/related & similar anime, compact episode grid & reverse sort, Share.
+• Profile & Watch Statistics screen (watch time, status bar, top genres, Watch History), quick +1 in Library, and clean categorized More settings hub.
