@@ -37,6 +37,7 @@ class MainActivity : ComponentActivity() {
     private var isInPipMode by mutableStateOf(false)
     private var pendingTrackerAuth by mutableStateOf<PendingTrackerAuth?>(null)
     private var pendingWatchLink by mutableStateOf<PendingWatchDeepLink?>(null)
+    private var pendingShareImageUri by mutableStateOf<String?>(null)
     private var userLeaveHintAction: (() -> Unit)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -58,6 +59,8 @@ class MainActivity : ComponentActivity() {
                     onConsumeTrackerAuth = { pendingTrackerAuth = null },
                     pendingWatchLink = pendingWatchLink,
                     onConsumeWatchLink = { pendingWatchLink = null },
+                    pendingShareImageUri = pendingShareImageUri,
+                    onConsumeShareImageUri = { pendingShareImageUri = null },
                     onRegisterUserLeaveHint = { callback -> userLeaveHintAction = callback },
                     onSelectDoh = viewModel::selectDoh,
                     onSaveProxy = viewModel::saveProxy,
@@ -93,7 +96,16 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingDeepLink(intent: Intent?) {
-        val uri = intent?.data ?: return
+        if (intent == null) return
+        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("image/") == true) {
+            @Suppress("DEPRECATION")
+            val streamUri = intent.getParcelableExtra<android.net.Uri>(Intent.EXTRA_STREAM)
+            if (streamUri != null) {
+                pendingShareImageUri = streamUri.toString()
+                return
+            }
+        }
+        val uri = intent.data ?: return
         if (uri.scheme != "aninya") return
         when (uri.host) {
             "auth" -> {

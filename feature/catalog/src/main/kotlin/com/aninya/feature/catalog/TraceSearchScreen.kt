@@ -1,0 +1,495 @@
+package com.aninya.feature.catalog
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ImageSearch
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import coil3.compose.AsyncImage
+import com.aninya.core.common.AppResult
+import com.aninya.core.common.IoDispatcher
+import com.aninya.data.catalog.TraceMoeClient
+import com.aninya.data.catalog.TraceMoeMatch
+import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import javax.inject.Inject
+import kotlin.math.max
+
+data class TraceSearchUiState(
+    val selectedImageUri: String? = null,
+    val isSearching: Boolean = false,
+    val matches: List<TraceMoeMatch> = emptyList(),
+    val error: String? = null,
+)
+
+@HiltViewModel
+class TraceSearchViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val traceMoeClient: TraceMoeClient,
+    @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(TraceSearchUiState())
+    val uiState: StateFlow<TraceSearchUiState> = _uiState.asStateFlow()
+
+    private var lastProcessedUri: String? = null
+
+    fun searchFromUri(uriString: String) {
+        if (uriString.isBlank()) return
+        if (uriString == lastProcessedUri && (_uiState.value.isSearching || _uiState.value.matches.isNotEmpty())) {
+            return
+        }
+        lastProcessedUri = uriString
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    selectedImageUri = uriString,
+                    isSearching = true,
+                    error = null,
+                    matches = emptyList(),
+                )
+            }
+            val jpegBytes = withContext(ioDispatcher) {
+                runCatching { decodeAndCompressJpeg(Uri.parse(uriString)) }.getOrNull()
+            }
+            if (jpegBytes == null || jpegBytes.isEmpty()) {
+                _uiState.update {
+                    it.copy(
+                        isSearching = false,
+                        error = "Не удалось прочитать изображение. Попробуйте выбрать другой скриншот.",
+                    )
+                }
+                return@launch
+            }
+            when (val res = traceMoeClient.searchByImage(jpegBytes, "image/jpeg")) {
+                is AppResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            isSearching = false,
+                            matches = res.data,
+                            error = if (res.data.isEmpty()) "Совпадений не найдено. Попробуйте более чёткий кадр без рамок." else null,
+                        )
+                    }
+                }
+                is AppResult.Error -> {
+                    _uiState.update {
+                        it.copy(isSearching = false, error = res.error.message)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun decodeAndCompressJpeg(uri: Uri): ByteArray {
+        val resolver = context.contentResolver
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, boundsOpts) }
+
+        val maxSide = 1024
+        val longest = max(boundsOpts.outWidth, boundsOpts.outHeight).coerceAtLeast(1)
+        var sample = 1
+        while (longest / sample > maxSide * 2) {
+            sample *= 2
+        }
+
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val raw = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
+            ?: error("Cannot decode image")
+
+        val scaled = if (max(raw.width, raw.height) > maxSide) {
+            val ratio = maxSide.toFloat() / max(raw.width, raw.height).toFloat()
+            val nw = (raw.width * ratio).toInt().coerceAtLeast(1)
+            val nh = (raw.height * ratio).toInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(raw, nw, nh, true).also {
+                if (it != raw) raw.recycle()
+            }
+        } else {
+            raw
+        }
+
+        val out = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, 86, out)
+        scaled.recycle()
+        return out.toByteArray()
+    }
+}
+
+@Composable
+fun TraceSearchScreen(
+    initialImageUri: String? = null,
+    onBack: () -> Unit,
+    onOpenAnime: (String) -> Unit,
+    onWatchEpisode: (animeId: String, episodeNumber: Int) -> Unit,
+    viewModel: TraceSearchViewModel = hiltViewModel(),
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(initialImageUri) {
+        if (!initialImageUri.isNullOrBlank()) {
+            viewModel.searchFromUri(initialImageUri)
+        }
+    }
+
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.searchFromUri(uri.toString())
+        }
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item(key = "header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Назад")
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Поиск по скриншоту",
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                        )
+                        Text(
+                            text = "trace.moe • находит аниме, серию и секунду",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            item(key = "upload_card") {
+                Card(
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (!state.selectedImageUri.isNullOrBlank()) {
+                            AsyncImage(
+                                model = state.selectedImageUri,
+                                contentDescription = "Выбранный кадр",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(190.dp)
+                                    .clip(RoundedCornerShape(16.dp)),
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(160.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(16.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ImageSearch,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(42.dp),
+                                    )
+                                    Text(
+                                        text = "Выбери скриншот из эдита, TikTok или галереи",
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    )
+                                    Text(
+                                        text = "Подсказка: можно также нажать «Поделиться → AniNya» на любом фото в системе!",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+
+                        Button(
+                            onClick = {
+                                photoPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                )
+                            },
+                            enabled = !state.isSearching,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Rounded.ImageSearch, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (state.selectedImageUri == null) "Выбрать скриншот" else "Выбрать другой кадр")
+                        }
+                    }
+                }
+            }
+
+            if (state.isSearching) {
+                item(key = "loading") {
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(18.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(26.dp), strokeWidth = 3.dp)
+                            Column {
+                                Text(
+                                    text = "Ищем точный кадр в базе...",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                )
+                                Text(
+                                    text = "Сравниваем с миллионами сцен и подтягиваем русские названия",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            state.error?.let { err ->
+                item(key = "error") {
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                    ) {
+                        Text(
+                            text = err,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(14.dp),
+                        )
+                    }
+                }
+            }
+
+            if (state.matches.isNotEmpty()) {
+                item(key = "results_title") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "Найденные совпадения (${state.matches.size})",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        )
+                    }
+                }
+
+                items(state.matches, key = { "${it.anilistId}_${it.episode}_${it.fromSec}" }) { match ->
+                    TraceMatchCard(
+                        match = match,
+                        onOpenAnime = { match.animeId?.let(onOpenAnime) },
+                        onWatchEpisode = {
+                            val id = match.animeId ?: return@TraceMatchCard
+                            val ep = match.episode ?: 1
+                            onWatchEpisode(id, ep)
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TraceMatchCard(
+    match: TraceMoeMatch,
+    onOpenAnime: () -> Unit,
+    onWatchEpisode: () -> Unit,
+) {
+    val badgeColor = when {
+        match.similarityPercent >= 90 -> Color(0xFF1B8A5A)
+        match.similarityPercent >= 80 -> Color(0xFFB57C00)
+        else -> MaterialTheme.colorScheme.secondary
+    }
+
+    Card(
+        onClick = { if (match.animeId != null) onOpenAnime() },
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(126.dp)
+                        .aspectRatio(16f / 10f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                ) {
+                    AsyncImage(
+                        model = match.previewImageUrl ?: match.posterUrl,
+                        contentDescription = match.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    Surface(
+                        color = badgeColor,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(6.dp),
+                    ) {
+                        Text(
+                            text = "${match.similarityPercent}%",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = match.title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val epLabel = match.episode?.let { "Серия $it" } ?: "Полнометражка / OVA"
+                    Text(
+                        text = "$epLabel • таймкод ${match.timecodeFormatted}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    val nativeTitle = match.titleNative
+                    if (!nativeTitle.isNullOrBlank()) {
+                        Text(
+                            text = nativeTitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            if (match.animeId != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = onOpenAnime,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Карточка")
+                    }
+                    Button(
+                        onClick = onWatchEpisode,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(match.episode?.let { "Серия $it" } ?: "Смотреть")
+                    }
+                }
+            }
+        }
+    }
+}

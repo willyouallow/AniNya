@@ -59,6 +59,8 @@ import com.aninya.core.model.Anime4kPreset
 import com.aninya.core.model.DohProvider
 import com.aninya.core.model.ProxyConfig
 import com.aninya.feature.catalog.CatalogScreen
+import com.aninya.feature.catalog.MoodSwiperScreen
+import com.aninya.feature.catalog.TraceSearchScreen
 import com.aninya.feature.details.DetailsScreen
 import com.aninya.feature.downloads.DownloadsScreen
 import com.aninya.feature.extensions.ExtensionsScreen
@@ -105,6 +107,12 @@ private data object NetworkSettingsRoute
 @Serializable
 private data object AboutUpdatesRoute
 
+@Serializable
+private data class TraceSearchRoute(val initialImageUri: String? = null)
+
+@Serializable
+private data object MoodSwiperRoute
+
 private enum class TopDestination(
     val label: String,
     val icon: ImageVector,
@@ -123,6 +131,8 @@ fun AniNyaShell(
     onConsumeTrackerAuth: () -> Unit = {},
     pendingWatchLink: PendingWatchDeepLink? = null,
     onConsumeWatchLink: () -> Unit = {},
+    pendingShareImageUri: String? = null,
+    onConsumeShareImageUri: () -> Unit = {},
     onRegisterUserLeaveHint: ((() -> Unit)?) -> Unit,
     onSelectDoh: (DohProvider, String) -> Unit,
     onSaveProxy: (ProxyConfig) -> Unit,
@@ -161,6 +171,15 @@ fun AniNyaShell(
         }
     }
 
+    LaunchedEffect(pendingShareImageUri) {
+        pendingShareImageUri?.let { uriStr ->
+            navController.navigate(TraceSearchRoute(initialImageUri = uriStr)) {
+                launchSingleTop = true
+            }
+            onConsumeShareImageUri()
+        }
+    }
+
     NavHost(
         navController = navController,
         startDestination = MainTabsRoute,
@@ -170,6 +189,8 @@ fun AniNyaShell(
                 state = state,
                 onOpenDetails = { animeId -> navController.navigate(DetailsRoute(animeId)) },
                 onOpenPlayer = { animeId, ep -> navController.navigate(PlayerRoute(animeId, ep)) },
+                onOpenMoodSwiper = { navController.navigate(MoodSwiperRoute) },
+                onOpenTraceSearch = { navController.navigate(TraceSearchRoute()) },
                 onOpenExtensions = { navController.navigate(ExtensionsRoute) },
                 onOpenSyncBackup = { navController.navigate(SyncBackupRoute) },
                 onOpenDownloads = { navController.navigate(DownloadsRoute) },
@@ -202,6 +223,21 @@ fun AniNyaShell(
                 onBack = { navController.popBackStack() },
                 isInPictureInPicture = isInPictureInPicture,
                 onRegisterUserLeaveHint = onRegisterUserLeaveHint,
+            )
+        }
+        composable<TraceSearchRoute> { backStackEntry ->
+            val route = backStackEntry.toRoute<TraceSearchRoute>()
+            TraceSearchScreen(
+                initialImageUri = route.initialImageUri,
+                onBack = { navController.popBackStack() },
+                onOpenAnime = { animeId -> navController.navigate(DetailsRoute(animeId)) },
+                onWatchEpisode = { id, ep -> navController.navigate(PlayerRoute(id, ep)) },
+            )
+        }
+        composable<MoodSwiperRoute> {
+            MoodSwiperScreen(
+                onBack = { navController.popBackStack() },
+                onOpenAnime = { animeId -> navController.navigate(DetailsRoute(animeId)) },
             )
         }
         composable<ExtensionsRoute> {
@@ -268,6 +304,8 @@ private fun MainTabsScaffold(
     state: AppShellUiState,
     onOpenDetails: (String) -> Unit,
     onOpenPlayer: (String, Int) -> Unit,
+    onOpenMoodSwiper: () -> Unit,
+    onOpenTraceSearch: () -> Unit,
     onOpenExtensions: () -> Unit,
     onOpenSyncBackup: () -> Unit,
     onOpenDownloads: () -> Unit,
@@ -326,9 +364,12 @@ private fun MainTabsScaffold(
                     onAnimeClick = onOpenDetails,
                     onContinueClick = onOpenPlayer,
                     onOpenCatalog = { currentTab = TopDestination.CATALOG },
+                    onOpenMoodSwiper = onOpenMoodSwiper,
+                    onOpenTraceSearch = onOpenTraceSearch,
                 )
                 TopDestination.CATALOG -> CatalogScreen(
                     onAnimeClick = onOpenDetails,
+                    onOpenTraceSearch = onOpenTraceSearch,
                 )
                 TopDestination.LIBRARY -> LibraryScreen(
                     onAnimeClick = onOpenDetails,
@@ -393,17 +434,18 @@ private fun MoreHubTab(
                             .background(MaterialTheme.colorScheme.primaryContainer),
                         contentAlignment = Alignment.Center,
                     ) {
-                        val avatarUrl = profile.account?.avatarUrl
+                        val acc = profile.account
+                        val avatarUrl = acc?.avatarUrl
                         if (!avatarUrl.isNullOrBlank()) {
                             AsyncImage(
                                 model = avatarUrl,
-                                contentDescription = profile.account?.nickname,
+                                contentDescription = acc.nickname,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         } else {
                             Text(
-                                text = (profile.account?.nickname?.firstOrNull() ?: 'A').uppercaseChar().toString(),
+                                text = (acc?.nickname?.firstOrNull() ?: 'A').uppercaseChar().toString(),
                                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                             )

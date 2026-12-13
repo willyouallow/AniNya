@@ -42,6 +42,7 @@ data class ProfileStatsUiState(
     val account: ShikimoriAccount? = null,
     val pendingSyncCount: Int = 0,
     val isSyncing: Boolean = false,
+    val isGeneratingPassport: Boolean = false,
     val statusMessage: String? = null,
     val totalTitles: Int = 0,
     val totalEpisodesWatched: Int = 0,
@@ -50,6 +51,8 @@ data class ProfileStatsUiState(
     val scoredCount: Int = 0,
     val countsByStatus: Map<WatchStatus, Int> = emptyMap(),
     val topGenres: List<GenreStatUi> = emptyList(),
+    val topPosters: List<PassportPosterItem> = emptyList(),
+    val archetype: ViewerArchetype = ViewerArchetype("🌸", "Путешественник AniNya", "История просмотров только начинается"),
     val watchHistory: List<WatchHistoryItemUi> = emptyList(),
 )
 
@@ -59,19 +62,22 @@ class ProfileStatsViewModel @Inject constructor(
     private val animeDao: AnimeDao,
     private val episodeProgressDao: EpisodeProgressDao,
     private val shikimoriSyncRepository: ShikimoriSyncRepository,
+    private val animePassportGenerator: AnimePassportGenerator,
     private val json: Json,
 ) : ViewModel() {
 
     private val isSyncing = MutableStateFlow(false)
+    private val isGeneratingPassport = MutableStateFlow(false)
     private val statusMessage = MutableStateFlow<String?>(null)
 
     private val accountFlow = combine(
         shikimoriSyncRepository.account,
         shikimoriSyncRepository.pendingSyncCount,
         isSyncing,
+        isGeneratingPassport,
         statusMessage,
-    ) { account, pending, syncing, msg ->
-        AccountMeta(account, pending, syncing, msg)
+    ) { account, pending, syncing, generating, msg ->
+        AccountMeta(account, pending, syncing, generating, msg)
     }
 
     val uiState: StateFlow<ProfileStatsUiState> = combine(
@@ -89,6 +95,7 @@ class ProfileStatsViewModel @Inject constructor(
         } else null
 
         val genreFreq = LinkedHashMap<String, Int>()
+        val posterCandidates = mutableListOf<Triple<Int, Long, PassportPosterItem>>()
         for (entry in entries) {
             val cached = animeDao.getById(entry.animeId) ?: continue
             val genres = runCatching { json.decodeFromString<List<String>>(cached.genresJson) }.getOrDefault(emptyList())
@@ -96,6 +103,17 @@ class ProfileStatsViewModel @Inject constructor(
                 if (g.isNotBlank()) {
                     genreFreq[g] = (genreFreq[g] ?: 0) + 1
                 }
+            }
+            if (!cached.posterUrl.isNullOrBlank()) {
+                posterCandidates += Triple(
+                    entry.score,
+                    entry.updatedAt,
+                    PassportPosterItem(
+                        title = cached.titleRu,
+                        posterUrl = cached.posterUrl,
+                        score = entry.score,
+                    ),
+                )
             }
         }
         val sortedGenres = genreFreq.entries
@@ -105,6 +123,17 @@ class ProfileStatsViewModel @Inject constructor(
         val topGenres = sortedGenres.map { (name, cnt) ->
             GenreStatUi(genre = name, count = cnt, share = cnt.toFloat() / maxGenreCount.toFloat())
         }
+        val topPosters = posterCandidates
+            .sortedWith(compareByDescending<Triple<Int, Long, PassportPosterItem>> { it.first }.thenByDescending { it.second })
+            .take(3)
+            .map { it.third }
+
+        val archetype = AnimePassportGenerator.computeArchetype(
+            totalEpisodes = totalEpisodes,
+            averageScore = avgScore,
+            topGenre = topGenres.firstOrNull()?.genre,
+            countsByStatus = countsByStatus,
+        )
 
         val history = historyRows.map { row ->
             WatchHistoryItemUi(
@@ -125,6 +154,7 @@ class ProfileStatsViewModel @Inject constructor(
             account = accMeta.account,
             pendingSyncCount = accMeta.pending,
             isSyncing = accMeta.syncing,
+            isGeneratingPassport = accMeta.generating,
             statusMessage = accMeta.message,
             totalTitles = entries.size,
             totalEpisodesWatched = totalEpisodes,
@@ -133,6 +163,8 @@ class ProfileStatsViewModel @Inject constructor(
             scoredCount = scored.size,
             countsByStatus = countsByStatus,
             topGenres = topGenres,
+            topPosters = topPosters,
+            archetype = archetype,
             watchHistory = history,
         )
     }.stateIn(
@@ -160,6 +192,33 @@ class ProfileStatsViewModel @Inject constructor(
         }
     }
 
+    fun generatePassportCard(onReady: (android.net.Uri) -> Unit) {
+        if (isGeneratingPassport.value) return
+        val snapshot = uiState.value
+        viewModelScope.launch {
+            isGeneratingPassport.value = true
+            statusMessage.value = null
+            try {
+                val uri = animePassportGenerator.generateShareablePng(
+                    nickname = snapshot.account?.nickname ?: "AniNya Отаку",
+                    avatarUrl = snapshot.account?.avatarUrl,
+                    totalTitles = snapshot.totalTitles,
+                    totalEpisodes = snapshot.totalEpisodesWatched,
+                    estimatedMinutes = snapshot.estimatedMinutesWatched,
+                    averageScore = snapshot.averageScore,
+                    topGenres = snapshot.topGenres,
+                    topPosters = snapshot.topPosters,
+                    archetype = snapshot.archetype,
+                )
+                onReady(uri)
+            } catch (e: Exception) {
+                statusMessage.value = "Не удалось создать карточку: ${e.message}"
+            } finally {
+                isGeneratingPassport.value = false
+            }
+        }
+    }
+
     fun clearWatchHistory() {
         viewModelScope.launch {
             episodeProgressDao.clearHistory()
@@ -171,6 +230,7 @@ class ProfileStatsViewModel @Inject constructor(
         val account: ShikimoriAccount?,
         val pending: Int,
         val syncing: Boolean,
+        val generating: Boolean,
         val message: String?,
     )
 }

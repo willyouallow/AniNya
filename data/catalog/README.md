@@ -8,3 +8,4 @@
   - `loadCatalog(filter, page)` — пагинация и фильтрация по выбранной базе (`SHIKIMORI` / `ANILIBERTY`).
   - `loadAnimeDetails(animeId)` — работает с любыми ID (`libria:<id>` и `shiki:<id>`), автоматически матчит релиз AniLiberty или позволяет переключиться на Aniyomi-расширение.
   - `ensureShikimoriAnimesCached(ids)` — пакетно догружает все тайтлы из аккаунта Shikimori в `anime_cache`.
+- `TraceMoeClient` — клиент распознавания аниме по кадру/скриншоту (`https://api.trace.moe/search?anilistInfo&cutBorders`) с пакетным обогащением русских названий и постеров через `ShikimoriCatalogClient`.

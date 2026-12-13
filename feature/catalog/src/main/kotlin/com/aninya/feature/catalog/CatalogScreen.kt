@@ -34,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.ImageSearch
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Badge
@@ -117,6 +118,7 @@ private val FILTER_YEARS = (2026 downTo 2015).toList()
 @Composable
 fun CatalogScreen(
     onAnimeClick: (String) -> Unit,
+    onOpenTraceSearch: () -> Unit = {},
     viewModel: CatalogViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -158,6 +160,7 @@ fun CatalogScreen(
                 onClearHistory = viewModel::clearSearchHistory,
                 onSelectSourceMode = viewModel::selectSourceMode,
                 onOpenFilterSheet = { filterSheetOpen = true },
+                onOpenTraceSearch = onOpenTraceSearch,
                 onToggleOngoing = viewModel::toggleQuickOngoing,
                 onToggleTopRated = viewModel::toggleQuickTopRated,
                 onToggleMovies = viewModel::toggleQuickMovies,
@@ -192,6 +195,7 @@ private fun CatalogBrowseContent(
     onClearHistory: () -> Unit,
     onSelectSourceMode: (CatalogSourceMode) -> Unit,
     onOpenFilterSheet: () -> Unit,
+    onOpenTraceSearch: () -> Unit,
     onToggleOngoing: () -> Unit,
     onToggleTopRated: () -> Unit,
     onToggleMovies: () -> Unit,
@@ -249,6 +253,14 @@ private fun CatalogBrowseContent(
                     if (filter.query.isNotEmpty()) {
                         IconButton(onClick = { onQueryChange("") }) {
                             Icon(Icons.Rounded.Close, contentDescription = "Очистить")
+                        }
+                    } else {
+                        IconButton(onClick = onOpenTraceSearch) {
+                            Icon(
+                                Icons.Rounded.ImageSearch,
+                                contentDescription = "Поиск по скриншоту",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
                         }
                     }
                 },

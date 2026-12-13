@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.ImageSearch
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -67,6 +68,8 @@ fun HomeScreen(
     onAnimeClick: (String) -> Unit,
     onContinueClick: (animeId: String, episodeNumber: Int) -> Unit,
     onOpenCatalog: () -> Unit,
+    onOpenMoodSwiper: () -> Unit = {},
+    onOpenTraceSearch: () -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -117,32 +120,44 @@ fun HomeScreen(
                         }
                     }
 
-                    // Быстрые действия: Случайное аниме + Весь каталог
+                    // Быстрые действия: Свайпер настроения + Поиск по кадру + Случайное
                     item(key = "quick_actions") {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            FilledTonalButton(
+                                onClick = onOpenMoodSwiper,
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.Explore, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("Свайпер", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            FilledTonalButton(
+                                onClick = onOpenTraceSearch,
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.ImageSearch, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("По кадру", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                             FilledTonalButton(
                                 onClick = { viewModel.pickRandomAnime(onAnimeClick) },
                                 enabled = !state.isPickingRandom,
                                 shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Icon(Icons.Rounded.Casino, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(if (state.isPickingRandom) "Выбираем..." else "Случайное")
-                            }
-                            FilledTonalButton(
-                                onClick = onOpenCatalog,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(Icons.Rounded.Explore, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Весь каталог")
+                                Icon(Icons.Rounded.Casino, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(if (state.isPickingRandom) "..." else "Рандом", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
