@@ -54,7 +54,7 @@ class ShikimoriClient @Inject constructor(
     ): String {
         val base = getMirrors().first().trimEnd('/')
         val encodedRedirect = URLEncoder.encode(redirectUri, "UTF-8")
-        val encodedScope = URLEncoder.encode("user_rates+comments", "UTF-8")
+        val encodedScope = URLEncoder.encode("user_rates comments", "UTF-8")
         return "$base/oauth/authorize?client_id=${clientId.trim()}&redirect_uri=$encodedRedirect&response_type=code&scope=$encodedScope"
     }
 
