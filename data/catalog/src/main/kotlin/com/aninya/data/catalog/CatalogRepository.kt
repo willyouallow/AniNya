@@ -399,69 +399,119 @@ class CatalogRepository @Inject constructor(
         val provider = getDynamicProvider(providerId)
             ?: return AppResult.Error(AppError.ProviderUnavailable(providerId, "Расширение недоступно или не подтверждено"))
 
-        val existingMapping = sourceMappingDao.getMapping(anime.id, providerId)
-        val mapping = if (existingMapping != null) {
-            existingMapping
-        } else {
-            val queries = listOfNotNull(anime.titleRu, anime.titleEn, anime.titleRomaji)
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .distinct()
+        val priority = settingsRepository.userPreferences.first().voiceoverPriority
 
-            var bestHit: ProviderSearchHit? = null
-            var lastSearchError: AppError? = null
-            var hadAnySuccess = false
-            for (query in queries) {
-                when (val searchRes = provider.search(query)) {
-                    is AppResult.Success -> {
-                        hadAnySuccess = true
-                        bestHit = SourceTitleMatcher.findBestMatch(anime, searchRes.data)
-                        if (bestHit != null) break
-                    }
-                    is AppResult.Error -> {
-                        lastSearchError = searchRes.error
-                    }
-                }
-            }
-            if (bestHit == null) {
-                if (!hadAnySuccess && lastSearchError != null) {
-                    return AppResult.Error(lastSearchError)
-                }
-                return AppResult.Error(
-                    AppError.ProviderUnavailable(
+        suspend fun fetchForRemote(
+            remoteUrl: String,
+            remoteTitle: String,
+            isManual: Boolean,
+        ): AppResult<ProviderSourceBundle> {
+            val rawVoiceovers = (provider.getVoiceovers(remoteUrl) as? AppResult.Success)?.data.orEmpty()
+            val sortedVoiceovers = VoiceoverExtractor.sortByUserPriority(rawVoiceovers, priority)
+            val activeVoice = preferredVoiceover?.takeIf { pref ->
+                sortedVoiceovers.any { it.studioName.equals(pref, ignoreCase = true) }
+            } ?: sortedVoiceovers.firstOrNull()?.studioName
+
+            return when (val episodesRes = provider.getEpisodes(anime.id, remoteUrl, activeVoice)) {
+                is AppResult.Error -> episodesRes
+                is AppResult.Success -> AppResult.Success(
+                    ProviderSourceBundle(
                         providerId = providerId,
-                        message = "Не найдено автосовпадение в ${provider.displayName}. Используй «Привязать вручную».",
+                        providerName = provider.displayName,
+                        remoteUrl = remoteUrl,
+                        matchedRemoteTitle = remoteTitle,
+                        isManualMapping = isManual,
+                        episodes = episodesRes.data,
+                        voiceovers = sortedVoiceovers,
                     ),
                 )
             }
-            SourceTitleMappingEntity(
-                animeId = anime.id,
-                providerId = providerId,
-                remoteUrl = bestHit.remoteIdOrUrl,
-                remoteTitle = bestHit.title,
-                isManualOverride = false,
-                matchedAt = System.currentTimeMillis(),
-            ).also { sourceMappingDao.upsert(it) }
         }
 
-        val priority = settingsRepository.userPreferences.first().voiceoverPriority
-        val rawVoiceovers = (provider.getVoiceovers(mapping.remoteUrl) as? AppResult.Success)?.data.orEmpty()
-        val sortedVoiceovers = VoiceoverExtractor.sortByUserPriority(rawVoiceovers, priority)
-        val activeVoice = preferredVoiceover?.takeIf { pref ->
-            sortedVoiceovers.any { it.studioName.equals(pref, ignoreCase = true) }
-        } ?: sortedVoiceovers.firstOrNull()?.studioName
+        val existingMapping = sourceMappingDao.getMapping(anime.id, providerId)
+        if (existingMapping != null) {
+            val existingRes = fetchForRemote(
+                remoteUrl = existingMapping.remoteUrl,
+                remoteTitle = existingMapping.remoteTitle,
+                isManual = existingMapping.isManualOverride,
+            )
+            // Если привязка ручная или реально отдала серии — сразу возвращаем; иначе пробуем переискать (например, если страница удалена на сайте).
+            if (existingMapping.isManualOverride || (existingRes is AppResult.Success && existingRes.data.episodes.isNotEmpty())) {
+                return existingRes
+            }
+        }
 
-        return when (val episodesRes = provider.getEpisodes(anime.id, mapping.remoteUrl, activeVoice)) {
-            is AppResult.Error -> episodesRes
-            is AppResult.Success -> AppResult.Success(
-                ProviderSourceBundle(
+        val queries = listOfNotNull(anime.titleRu, anime.titleEn, anime.titleRomaji)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+
+        val rankedCandidates = linkedMapOf<String, ProviderSearchHit>()
+        var lastSearchError: AppError? = null
+        var hadAnySuccess = false
+        for (query in queries) {
+            when (val searchRes = provider.search(query)) {
+                is AppResult.Success -> {
+                    hadAnySuccess = true
+                    SourceTitleMatcher.findRankedMatches(anime, searchRes.data, minScore = 0.65, maxCount = 4)
+                        .forEach { hit -> rankedCandidates.putIfAbsent(hit.remoteIdOrUrl, hit) }
+                    if (rankedCandidates.size >= 3) break
+                }
+                is AppResult.Error -> {
+                    lastSearchError = searchRes.error
+                }
+            }
+        }
+
+        if (rankedCandidates.isEmpty()) {
+            if (!hadAnySuccess && lastSearchError != null) {
+                return AppResult.Error(lastSearchError)
+            }
+            return AppResult.Error(
+                AppError.ProviderUnavailable(
                     providerId = providerId,
-                    providerName = provider.displayName,
-                    remoteUrl = mapping.remoteUrl,
-                    matchedRemoteTitle = mapping.remoteTitle,
-                    isManualMapping = mapping.isManualOverride,
-                    episodes = episodesRes.data,
-                    voiceovers = sortedVoiceovers,
+                    message = "Не найдено автосовпадение в ${provider.displayName}. Используй «Привязать».",
+                ),
+            )
+        }
+
+        var lastCandidateError: AppError? = null
+        var firstEmptyBundle: ProviderSourceBundle? = null
+        for (candidate in rankedCandidates.values.take(3)) {
+            when (val res = fetchForRemote(candidate.remoteIdOrUrl, candidate.title, isManual = false)) {
+                is AppResult.Success -> {
+                    if (res.data.episodes.isNotEmpty()) {
+                        sourceMappingDao.upsert(
+                            SourceTitleMappingEntity(
+                                animeId = anime.id,
+                                providerId = providerId,
+                                remoteUrl = candidate.remoteIdOrUrl,
+                                remoteTitle = candidate.title,
+                                isManualOverride = false,
+                                matchedAt = System.currentTimeMillis(),
+                            ),
+                        )
+                        return res
+                    } else if (firstEmptyBundle == null) {
+                        firstEmptyBundle = res.data
+                    }
+                }
+                is AppResult.Error -> {
+                    lastCandidateError = res.error
+                }
+            }
+        }
+
+        if (lastCandidateError != null) {
+            return AppResult.Error(lastCandidateError)
+        }
+        return if (firstEmptyBundle != null) {
+            AppResult.Success(firstEmptyBundle)
+        } else {
+            AppResult.Error(
+                AppError.ProviderUnavailable(
+                    providerId = providerId,
+                    message = "Страница релиза пуста или удалена в ${provider.displayName}. Попробуй «Привязать» вручную.",
                 ),
             )
         }

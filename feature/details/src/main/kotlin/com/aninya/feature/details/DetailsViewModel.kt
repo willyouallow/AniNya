@@ -632,14 +632,42 @@ class DetailsViewModel @Inject constructor(
             when (val res = catalogRepository.loadProviderSource(anime, providerId)) {
                 is AppResult.Success -> {
                     val src = res.data
-                    _uiState.update {
-                        it.copy(
+                    _uiState.update { st ->
+                        val newChoices = if (src.episodes.isNotEmpty()) {
+                            val studios = src.voiceovers.ifEmpty {
+                                listOf(
+                                    VoiceoverOption(
+                                        studioName = src.providerName,
+                                        providerId = providerId,
+                                        rawLabel = src.providerName,
+                                    ),
+                                )
+                            }
+                            studios.map { vo ->
+                                UnifiedVoiceoverChoice(
+                                    providerId = providerId,
+                                    providerName = src.providerName,
+                                    studioName = vo.studioName,
+                                    episodesCount = src.episodes.size,
+                                    isBuiltIn = providerId == "aniliberty",
+                                )
+                            }
+                        } else {
+                            emptyList()
+                        }
+                        val merged = sortUnifiedVoiceovers(
+                            (st.unifiedVoiceovers.filterNot { it.providerId == providerId } + newChoices)
+                                .distinctBy { "${it.providerId}|${it.studioName.lowercase()}" },
+                            voiceoverPriorityOrder,
+                        )
+                        st.copy(
                             isSwitchingSource = false,
                             sourceError = null,
                             matchedRemoteTitle = src.matchedRemoteTitle,
                             isManualMapping = src.isManualMapping,
                             episodes = src.episodes,
                             voiceovers = src.voiceovers,
+                            unifiedVoiceovers = merged,
                             selectedVoiceover = src.voiceovers.firstOrNull()?.studioName ?: src.providerName,
                         )
                     }

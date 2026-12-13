@@ -683,11 +683,31 @@ private fun DetailsContent(
             DetailsTab.EPISODES -> {
                 if (state.episodes.isEmpty()) {
                     item {
-                        Text(
-                            text = "Серии ещё не добавлены в этом источнике.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        Column(
                             modifier = Modifier.padding(16.dp),
-                        )
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = if (state.isExternalProviderSelected) {
+                                    "В найденной странице источника нет серий (возможно, релиз удалён на сайте или выбрался другой сезон)."
+                                } else {
+                                    "Серии ещё не добавлены в этом источнике."
+                                },
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            if (state.isExternalProviderSelected) {
+                                Button(
+                                    onClick = {
+                                        manualBindDialogOpen = true
+                                        onSearchManualBind(anime.titleRu)
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                ) {
+                                    Text("Выбрать другой релиз в источнике")
+                                }
+                            }
+                        }
                     }
                 } else {
                     val displayedEpisodes = if (episodesDescending) state.episodes.reversed() else state.episodes

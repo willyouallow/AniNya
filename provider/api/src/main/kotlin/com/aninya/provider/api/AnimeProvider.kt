@@ -49,8 +49,15 @@ object SourceTitleMatcher {
         anime: Anime,
         candidates: List<ProviderSearchHit>,
         minScore: Double = 0.72,
-    ): ProviderSearchHit? {
-        if (candidates.isEmpty()) return null
+    ): ProviderSearchHit? = findRankedMatches(anime, candidates, minScore, maxCount = 1).firstOrNull()
+
+    fun findRankedMatches(
+        anime: Anime,
+        candidates: List<ProviderSearchHit>,
+        minScore: Double = 0.68,
+        maxCount: Int = 4,
+    ): List<ProviderSearchHit> {
+        if (candidates.isEmpty()) return emptyList()
         val referenceTitles = buildList {
             add(anime.titleRu)
             anime.titleEn?.let { add(it) }
@@ -60,9 +67,10 @@ object SourceTitleMatcher {
 
         return candidates
             .map { hit -> hit to scoreCandidate(referenceTitles, anime.year, hit) }
-            .maxByOrNull { it.second }
-            ?.takeIf { it.second >= minScore }
-            ?.first
+            .filter { it.second >= minScore }
+            .sortedByDescending { it.second }
+            .take(maxCount)
+            .map { it.first }
     }
 
     fun scoreCandidate(
