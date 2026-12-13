@@ -85,18 +85,32 @@ class DownloadRepository @Inject constructor(
         }
 
     /**
-     * Возвращает готовый локальный видеофайл, если серия уже скачана (для мгновенного воспроизведения в авиарежиме).
+     * Возвращает готовый локальный видеофайл или офлайн-плейлист `.m3u8`, если серия уже скачана
+     * (для мгновенного воспроизведения в авиарежиме, включая локальные субтитры и аудиодорожку).
      */
     suspend fun findOfflineEpisodeStream(animeId: String, episodeNumber: Int): VideoStream? {
         val entry = downloadDao.getCompletedForEpisode(animeId, episodeNumber) ?: return null
         val path = entry.localFilePath ?: return null
         val file = File(path)
         if (!file.exists() || file.length() <= 0L) return null
+
+        val parentDir = file.parentFile
+        val sidecarPrefix = if (file.name == "playlist.m3u8") "" else "${file.nameWithoutExtension}."
+        val subTrack = listOf("ass", "srt", "vtt")
+            .mapNotNull { ext -> parentDir?.let { File(it, "${sidecarPrefix}sub.$ext") } }
+            .firstOrNull { it.exists() && it.length() > 0L }
+            ?.let { com.aninya.core.model.MediaTrack(url = it.absolutePath, label = "Субтитры (Офлайн)") }
+        val audioTrack = parentDir?.let { File(it, "${sidecarPrefix}audio.m4a") }
+            ?.takeIf { it.exists() && it.length() > 0L }
+            ?.let { com.aninya.core.model.MediaTrack(url = it.absolutePath, label = "Аудио (Офлайн)") }
+
         return VideoStream(
             url = file.absolutePath,
             quality = "${entry.quality} • Офлайн",
             providerId = entry.providerId,
             voiceover = entry.voiceover,
+            subtitleTrackUrls = listOfNotNull(subTrack),
+            audioTrackUrls = listOfNotNull(audioTrack),
         )
     }
 
@@ -206,11 +220,26 @@ class DownloadRepository @Inject constructor(
         workManager.cancelUniqueWork(uniqueWorkName(animeId, episodeNumber, voiceover))
         val existing = downloadDao.getEntry(animeId, episodeNumber, voiceover)
         existing?.localFilePath?.let { path ->
-            runCatching { File(path).delete() }
+            runCatching {
+                val f = File(path)
+                if (f.name == "playlist.m3u8" && f.parentFile?.parentFile?.name == "downloads") {
+                    f.parentFile?.deleteRecursively()
+                } else {
+                    val parent = f.parentFile
+                    val prefix = "${f.nameWithoutExtension}."
+                    listOf("sub.ass", "sub.srt", "sub.vtt", "audio.m4a").forEach { suffix ->
+                        parent?.let { File(it, "$prefix$suffix").delete() }
+                    }
+                    f.delete()
+                }
+            }
         }
         val safeBase = "${animeId.replace(Regex("[^a-zA-Z0-9_-]"), "_")}_ep${episodeNumber}_${voiceover.replace(Regex("[^a-zA-Z0-9а-яА-Я_-]"), "_")}"
-        val tempDir = File(File(context.filesDir, "downloads"), ".tmp_$safeBase")
+        val downloadsRoot = File(context.filesDir, "downloads")
+        val tempDir = File(downloadsRoot, ".tmp_$safeBase")
         if (tempDir.exists()) runCatching { tempDir.deleteRecursively() }
+        val bundleDir = File(downloadsRoot, safeBase)
+        if (bundleDir.exists() && bundleDir.isDirectory) runCatching { bundleDir.deleteRecursively() }
         downloadDao.delete(animeId, episodeNumber, voiceover)
     }
 

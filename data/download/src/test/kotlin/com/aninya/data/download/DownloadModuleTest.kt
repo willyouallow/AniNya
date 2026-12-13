@@ -78,4 +78,38 @@ class DownloadModuleTest {
             ),
         )
     }
+
+    @Test
+    fun `hls offline rewriter maps init segment, aes128 key and segments to local files`() {
+        val media = """
+            #EXTM3U
+            #EXT-X-VERSION:7
+            #EXT-X-TARGETDURATION:6
+            #EXT-X-MAP:URI="init.mp4"
+            #EXT-X-KEY:METHOD=AES-128,URI="keys/ep1.key",IV=0x00000000000000000000000000000001
+            #EXTINF:4.0,
+            seg_001.m4s
+            #EXTINF:4.0,
+            https://other.cdn/seg_002.m4s
+        """.trimIndent()
+        val baseUrl = "https://cdn.example/ep1/1080p/index.m3u8"
+        val parsed = HlsPlaylistParser.parseMediaPlaylist(media, baseUrl)
+
+        assertTrue(parsed.hasEncryptionKey)
+        assertEquals(listOf("https://cdn.example/ep1/1080p/keys/ep1.key"), parsed.keyUrls)
+
+        val rewritten = HlsPlaylistParser.rewriteForOffline(
+            content = media,
+            baseUrl = baseUrl,
+            initLocalName = "init.mp4",
+            keyUrlToLocalName = mapOf("https://cdn.example/ep1/1080p/keys/ep1.key" to "key_0.bin"),
+            segmentLocalNames = listOf("seg_00000.m4s", "seg_00001.m4s"),
+        )
+        assertTrue(rewritten.contains("#EXT-X-MAP:URI=\"init.mp4\""))
+        assertTrue(rewritten.contains("URI=\"key_0.bin\""))
+        assertTrue(rewritten.contains("IV=0x00000000000000000000000000000001"))
+        assertTrue(rewritten.contains("seg_00000.m4s"))
+        assertTrue(rewritten.contains("seg_00001.m4s"))
+        assertTrue(rewritten.endsWith("#EXT-X-ENDLIST"))
+    }
 }

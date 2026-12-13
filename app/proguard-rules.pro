@@ -4,12 +4,10 @@
 -keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod, Exceptions, RuntimeVisibleAnnotations
 
 # ------------------------------------------------------------------------------
-# 1. Native JNI Players & Remuxer (libmpv + ffmpeg-kit)
+# 1. Native JNI Player (libmpv)
 # ------------------------------------------------------------------------------
 -keep class is.xyz.mpv.** { *; }
 -keep class dev.jdtech.mpv.** { *; }
--keep class com.arthenica.ffmpegkit.** { *; }
--keep class com.arthenica.smartexception.** { *; }
 -keepclasseswithmembernames class * {
     native <methods>;
 }

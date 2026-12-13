@@ -129,6 +129,12 @@ android {
         }
         jniLibs {
             pickFirsts += "lib/**/libc++_shared.so"
+            // Exclude legacy 4KB-aligned FFmpegKit JNI wrappers for full Android 15/16 (16KB page size) support.
+            // libmpv only dynamically links against the 16KB-aligned FFmpeg libraries (libavcodec, libavformat, etc.).
+            excludes += setOf(
+                "lib/**/libffmpegkit.so",
+                "lib/**/libffmpegkit_abidetect.so",
+            )
         }
     }
 }

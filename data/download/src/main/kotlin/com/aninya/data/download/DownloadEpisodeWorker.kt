@@ -11,8 +11,6 @@ import androidx.work.WorkerParameters
 import com.aninya.core.database.dao.DownloadDao
 import com.aninya.core.database.entity.DownloadEntryEntity
 import com.aninya.core.model.DownloadStatus
-import com.arthenica.ffmpegkit.FFmpegKit
-import com.arthenica.ffmpegkit.ReturnCode
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.CancellationException
@@ -22,13 +20,15 @@ import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 
 /**
- * Фоновый воркер офлайн-загрузки серий (`WorkManager` + `ForegroundService`):
- * - Для прямых MP4/MKV: докачка через HTTP `Range` поверх единого OkHttpClient.
- * - Для HLS (`.m3u8`) и раздельных аудио/субтитров: скачивание сегментов с возобновлением
- *   и быстрый ремукс без перекодирования (`-c copy`) через `ffmpeg-kit` в `.mkv`.
+ * Фоновый воркер офлайн-загрузки серий (`WorkManager` + `ForegroundService`, 100% 16 KB page-size safe):
+ * - Для прямых MP4/MKV: докачка через HTTP `Range` поверх единого `OkHttpClient` + sidecar субтитры/аудио.
+ * - Для HLS (`.m3u8`):
+ *   - Нешифрованный MPEG-TS → скачивание сегментов с возобновлением и быстрая бинарная сборка в `.ts`.
+ *   - fMP4 или AES-128 HLS → скачивание init/ключей/сегментов и автономный локальный `playlist.m3u8` для `libmpv`.
  */
 @HiltWorker
 class DownloadEpisodeWorker @AssistedInject constructor(
@@ -94,7 +94,7 @@ class DownloadEpisodeWorker @AssistedInject constructor(
                 lastProgressUpdate = now
                 val pct = (progress * 100f).toInt().coerceIn(0, 100)
                 val sub = when (status) {
-                    DownloadStatus.MUXING -> "Ремукс в MKV (-c copy)…"
+                    DownloadStatus.MUXING -> "Сборка офлайн-файла…"
                     else -> "Загрузка: $pct% ($voiceover • $quality)"
                 }
                 runCatching {
@@ -108,24 +108,27 @@ class DownloadEpisodeWorker @AssistedInject constructor(
 
             val isHls = streamUrl.contains(".m3u8", ignoreCase = true)
             val outputFile: File
+            val finalSizeBytes: Long
 
             if (isHls) {
-                outputFile = File(downloadsRoot, "$safeBase.mkv")
-                downloadHlsAndMux(
+                val hlsResult = downloadHlsOffline(
                     streamUrl = streamUrl,
                     headers = headers,
+                    downloadsRoot = downloadsRoot,
+                    safeBase = safeBase,
                     workDir = workDir,
-                    outputFile = outputFile,
                     subtitleUrl = subtitleUrl,
                     audioUrl = audioUrl,
                     onProgress = { frac, bytes ->
                         totalBytes = bytes
                         updateDb(DownloadStatus.DOWNLOADING, frac * 0.90f, bytes = bytes)
                     },
-                    onMuxStart = {
+                    onAssemblyStart = {
                         updateDb(DownloadStatus.MUXING, 0.92f, bytes = totalBytes)
                     },
                 )
+                outputFile = hlsResult.first
+                finalSizeBytes = hlsResult.second
             } else {
                 val ext = if (streamUrl.contains(".mkv", ignoreCase = true)) "mkv" else "mp4"
                 val rawVideoFile = File(workDir, "video.$ext")
@@ -138,33 +141,22 @@ class DownloadEpisodeWorker @AssistedInject constructor(
                         updateDb(DownloadStatus.DOWNLOADING, frac * 0.92f, bytes = bytes)
                     },
                 )
-                if (!subtitleUrl.isNullOrBlank() || !audioUrl.isNullOrBlank()) {
-                    outputFile = File(downloadsRoot, "$safeBase.mkv")
-                    updateDb(DownloadStatus.MUXING, 0.94f, bytes = rawVideoFile.length())
-                    val subFile = subtitleUrl?.let { url ->
-                        File(workDir, "sub.ass").also { downloadDirectWithResume(url, headers, it) { _, _ -> } }
-                    }
-                    val audFile = audioUrl?.let { url ->
-                        File(workDir, "audio.m4a").also { downloadDirectWithResume(url, headers, it) { _, _ -> } }
-                    }
-                    remuxWithFfmpeg(
-                        inputArgs = buildList {
-                            add("-i"); add(rawVideoFile.absolutePath)
-                            if (audFile != null) { add("-i"); add(audFile.absolutePath) }
-                            if (subFile != null) { add("-i"); add(subFile.absolutePath) }
-                        },
-                        outputFile = outputFile,
-                    )
-                } else {
-                    outputFile = File(downloadsRoot, "$safeBase.$ext")
-                    if (outputFile.exists()) outputFile.delete()
-                    if (!rawVideoFile.renameTo(outputFile)) {
-                        rawVideoFile.copyTo(outputFile, overwrite = true)
-                    }
+                outputFile = File(downloadsRoot, "$safeBase.$ext")
+                if (outputFile.exists()) outputFile.delete()
+                if (!rawVideoFile.renameTo(outputFile)) {
+                    rawVideoFile.copyTo(outputFile, overwrite = true)
                 }
+                val sidecarBytes = downloadCompanionSidecars(
+                    targetDir = downloadsRoot,
+                    sidecarPrefix = "$safeBase.",
+                    headers = headers,
+                    subtitleUrl = subtitleUrl,
+                    audioUrl = audioUrl,
+                )
+                finalSizeBytes = outputFile.length() + sidecarBytes
             }
 
-            totalBytes = outputFile.length()
+            totalBytes = finalSizeBytes
             workDir.deleteRecursively()
             updateDb(
                 status = DownloadStatus.COMPLETED,
@@ -183,16 +175,17 @@ class DownloadEpisodeWorker @AssistedInject constructor(
         }
     }
 
-    private suspend fun downloadHlsAndMux(
+    private suspend fun downloadHlsOffline(
         streamUrl: String,
         headers: Map<String, String>,
+        downloadsRoot: File,
+        safeBase: String,
         workDir: File,
-        outputFile: File,
         subtitleUrl: String?,
         audioUrl: String?,
         onProgress: suspend (fraction: Float, totalBytes: Long) -> Unit,
-        onMuxStart: suspend () -> Unit,
-    ) {
+        onAssemblyStart: suspend () -> Unit,
+    ): Pair<File, Long> {
         var playlistUrl = streamUrl
         var playlistText = fetchText(playlistUrl, headers)
 
@@ -208,34 +201,74 @@ class DownloadEpisodeWorker @AssistedInject constructor(
             throw IllegalStateException("HLS-плейлист не содержит сегментов")
         }
 
-        // Если поток шифрован AES-128, отдаём напрямую FFmpeg с заголовками; иначе скачиваем сегменты через наш OkHttpClient (с DoH/прокси + resume!).
-        if (mediaPlaylist.hasEncryptionKey) {
-            onMuxStart()
-            val headerBlock = buildString {
-                headers.forEach { (k, v) -> append("$k: $v\r\n") }
-            }
-            val args = buildList {
-                if (headerBlock.isNotBlank()) {
-                    add("-headers"); add(headerBlock)
+        val needsPlaylistBundle = mediaPlaylist.hasEncryptionKey || mediaPlaylist.initSegmentUrl != null
+
+        if (needsPlaylistBundle) {
+            // Автономный локальный HLS-пакет (fMP4 или AES-128): libmpv нативно читает локальный playlist.m3u8 + ключи + сегменты.
+            val bundleDir = File(downloadsRoot, safeBase).apply { mkdirs() }
+            var downloadedBytes = 0L
+
+            val initLocalName = mediaPlaylist.initSegmentUrl?.let { initUrl ->
+                val initFile = File(bundleDir, "init.mp4")
+                if (!initFile.exists() || initFile.length() == 0L) {
+                    downloadDirectWithResume(initUrl, headers, initFile) { _, _ -> }
                 }
-                add("-i"); add(playlistUrl)
+                downloadedBytes += initFile.length()
+                initFile.name
             }
-            remuxWithFfmpeg(args, outputFile)
-            return
+
+            val keyUrlToLocalName = linkedMapOf<String, String>()
+            mediaPlaylist.keyUrls.forEachIndexed { idx, keyUrl ->
+                val keyName = "key_$idx.bin"
+                val keyFile = File(bundleDir, keyName)
+                if (!keyFile.exists() || keyFile.length() == 0L) {
+                    downloadDirectWithResume(keyUrl, headers, keyFile) { _, _ -> }
+                }
+                downloadedBytes += keyFile.length()
+                keyUrlToLocalName[keyUrl] = keyName
+            }
+
+            val totalCount = mediaPlaylist.segmentUrls.size
+            val segmentExt = if (mediaPlaylist.initSegmentUrl != null) "m4s" else "ts"
+            val segmentLocalNames = mutableListOf<String>()
+            mediaPlaylist.segmentUrls.forEachIndexed { index, segUrl ->
+                val segName = String.format("seg_%05d.%s", index, segmentExt)
+                val segFile = File(bundleDir, segName)
+                if (!segFile.exists() || segFile.length() == 0L) {
+                    downloadDirectWithResume(segUrl, headers, segFile) { _, _ -> }
+                }
+                downloadedBytes += segFile.length()
+                segmentLocalNames += segName
+                onProgress((index + 1).toFloat() / totalCount.toFloat(), downloadedBytes)
+            }
+
+            val sidecarBytes = downloadCompanionSidecars(
+                targetDir = bundleDir,
+                sidecarPrefix = "",
+                headers = headers,
+                subtitleUrl = subtitleUrl,
+                audioUrl = audioUrl,
+            )
+            downloadedBytes += sidecarBytes
+
+            onAssemblyStart()
+            val offlineM3u8 = HlsPlaylistParser.rewriteForOffline(
+                content = playlistText,
+                baseUrl = playlistUrl,
+                initLocalName = initLocalName,
+                keyUrlToLocalName = keyUrlToLocalName,
+                segmentLocalNames = segmentLocalNames,
+            )
+            val playlistFile = File(bundleDir, "playlist.m3u8")
+            playlistFile.writeText(offlineM3u8)
+            downloadedBytes += playlistFile.length()
+            return playlistFile to downloadedBytes
         }
 
+        // Стандартный нешифрованный MPEG-TS HLS: скачиваем сегменты и склеиваем в единый .ts без перекодирования.
         val segmentsDir = File(workDir, "seg").apply { mkdirs() }
         val localFiles = mutableListOf<File>()
         var downloadedBytes = 0L
-
-        mediaPlaylist.initSegmentUrl?.let { initUrl ->
-            val initFile = File(segmentsDir, "init.mp4")
-            if (!initFile.exists() || initFile.length() == 0L) {
-                downloadDirectWithResume(initUrl, headers, initFile) { _, _ -> }
-            }
-            downloadedBytes += initFile.length()
-            localFiles += initFile
-        }
 
         val totalCount = mediaPlaylist.segmentUrls.size
         mediaPlaylist.segmentUrls.forEachIndexed { index, segUrl ->
@@ -248,47 +281,67 @@ class DownloadEpisodeWorker @AssistedInject constructor(
             onProgress((index + 1).toFloat() / totalCount.toFloat(), downloadedBytes)
         }
 
-        val subFile = subtitleUrl?.takeIf { it.isNotBlank() }?.let { url ->
-            File(workDir, "sub.ass").also { downloadDirectWithResume(url, headers, it) { _, _ -> } }
-        }
-        val audFile = audioUrl?.takeIf { it.isNotBlank() }?.let { url ->
-            File(workDir, "audio.m4a").also { downloadDirectWithResume(url, headers, it) { _, _ -> } }
-        }
+        onAssemblyStart()
+        val outputFile = File(downloadsRoot, "$safeBase.ts")
+        concatBinaryFiles(localFiles, outputFile)
 
-        onMuxStart()
-        val concatListFile = File(workDir, "concat.txt")
-        concatListFile.writeText(
-            localFiles.joinToString("\n") { f ->
-                val escaped = f.absolutePath.replace("'", "'\\''")
-                "file '$escaped'"
-            },
+        val sidecarBytes = downloadCompanionSidecars(
+            targetDir = downloadsRoot,
+            sidecarPrefix = "$safeBase.",
+            headers = headers,
+            subtitleUrl = subtitleUrl,
+            audioUrl = audioUrl,
         )
-
-        val inputArgs = buildList {
-            add("-f"); add("concat")
-            add("-safe"); add("0")
-            add("-i"); add(concatListFile.absolutePath)
-            if (audFile != null) { add("-i"); add(audFile.absolutePath) }
-            if (subFile != null) { add("-i"); add(subFile.absolutePath) }
-        }
-        remuxWithFfmpeg(inputArgs, outputFile)
+        return outputFile to (outputFile.length() + sidecarBytes)
     }
 
-    private fun remuxWithFfmpeg(
-        inputArgs: List<String>,
-        outputFile: File,
-    ) {
-        if (outputFile.exists()) outputFile.delete()
-        val args = buildList {
-            add("-y")
-            addAll(inputArgs)
-            add("-c"); add("copy")
-            add(outputFile.absolutePath)
-        }.toTypedArray()
+    private suspend fun downloadCompanionSidecars(
+        targetDir: File,
+        sidecarPrefix: String,
+        headers: Map<String, String>,
+        subtitleUrl: String?,
+        audioUrl: String?,
+    ): Long {
+        var bytes = 0L
+        subtitleUrl?.takeIf { it.isNotBlank() }?.let { url ->
+            val subExt = when {
+                url.contains(".vtt", ignoreCase = true) -> "vtt"
+                url.contains(".srt", ignoreCase = true) -> "srt"
+                else -> "ass"
+            }
+            val subFile = File(targetDir, "${sidecarPrefix}sub.$subExt")
+            runCatching {
+                downloadDirectWithResume(url, headers, subFile) { _, _ -> }
+                bytes += subFile.length()
+            }
+        }
+        audioUrl?.takeIf { it.isNotBlank() }?.let { url ->
+            val audFile = File(targetDir, "${sidecarPrefix}audio.m4a")
+            runCatching {
+                downloadDirectWithResume(url, headers, audFile) { _, _ -> }
+                bytes += audFile.length()
+            }
+        }
+        return bytes
+    }
 
-        val session = FFmpegKit.executeWithArguments(args)
-        if (!ReturnCode.isSuccess(session.returnCode) || !outputFile.exists() || outputFile.length() == 0L) {
-            throw IllegalStateException("FFmpeg remux error (${session.returnCode}): ${session.failStackTrace ?: session.output?.takeLast(300)}")
+    private fun concatBinaryFiles(inputs: List<File>, outputFile: File) {
+        if (outputFile.exists()) outputFile.delete()
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE * 8)
+        FileOutputStream(outputFile).use { out ->
+            for (part in inputs) {
+                FileInputStream(part).use { input ->
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        out.write(buffer, 0, read)
+                    }
+                }
+            }
+            out.flush()
+        }
+        if (!outputFile.exists() || outputFile.length() == 0L) {
+            throw IllegalStateException("Не удалось собрать итоговый видеофайл ${outputFile.name}")
         }
     }
 
