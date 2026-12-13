@@ -28,6 +28,7 @@ class MainActivity : ComponentActivity() {
             AniNyaTheme(oledDarkMode = state.userPreferences.oledDarkMode) {
                 AniNyaShell(
                     state = state,
+                    libraryItemsFlow = viewModel::observeLibrary,
                     onSelectDoh = viewModel::selectDoh,
                     onSaveProxy = viewModel::saveProxy,
                     onToggleOled = viewModel::toggleOled,

@@ -23,7 +23,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Run Unit Tests
-        run: ./gradlew :core:common:testDebugUnitTest :core:network:testDebugUnitTest :app:testFullDebugUnitTest
+        run: ./gradlew :core:common:testDebugUnitTest :core:network:testDebugUnitTest :provider:api:testDebugUnitTest :app:testFullDebugUnitTest
 
       - name: Assemble Full Debug APK
         run: ./gradlew assembleFullDebug

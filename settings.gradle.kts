@@ -27,9 +27,21 @@ enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
 rootProject.name = "AniNya"
 
 include(":app")
+
 include(":core:common")
 include(":core:model")
 include(":core:datastore")
 include(":core:database")
 include(":core:network")
 include(":core:designsystem")
+include(":core:player")
+
+include(":provider:api")
+include(":provider:aniliberty")
+
+include(":data:catalog")
+
+include(":feature:home")
+include(":feature:catalog")
+include(":feature:details")
+include(":feature:player")

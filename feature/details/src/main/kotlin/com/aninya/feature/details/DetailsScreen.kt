@@ -1,0 +1,546 @@
+package com.aninya.feature.details
+
+import android.graphics.Bitmap
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.palette.graphics.Palette
+import coil3.compose.AsyncImage
+import coil3.toBitmap
+import com.aninya.core.designsystem.component.AniNyaWatchPillButton
+import com.aninya.core.designsystem.component.RatingPill
+import com.aninya.core.designsystem.theme.AniNyaTokens
+import com.aninya.core.designsystem.theme.DynamicPosterTheme
+import com.aninya.core.model.Anime
+import com.aninya.core.model.AnimeStatus
+import com.aninya.core.model.Episode
+import com.aninya.core.model.EpisodeProgress
+import com.aninya.core.model.WatchStatus
+import java.util.Locale
+
+private val WATCH_STATUS_LABELS = mapOf(
+    WatchStatus.WATCHING to "Смотрю",
+    WatchStatus.PLANNED to "В планах",
+    WatchStatus.COMPLETED to "Просмотрено",
+    WatchStatus.ON_HOLD to "Отложено",
+    WatchStatus.DROPPED to "Брошено",
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun DetailsScreen(
+    animeId: String,
+    onBack: () -> Unit,
+    onWatchEpisode: (animeId: String, episodeNumber: Int) -> Unit,
+    viewModel: DetailsViewModel = hiltViewModel(),
+) {
+    LaunchedEffect(animeId) {
+        viewModel.load(animeId)
+    }
+
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+
+    DynamicPosterTheme(
+        seedColorArgb = state.seedColorArgb,
+        enabled = state.dynamicPosterThemeEnabled,
+        oledDarkMode = state.oledDarkMode,
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+        ) {
+            when {
+                state.isLoading && state.anime == null -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+                state.error != null && state.anime == null -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(state.error ?: "Ошибка загрузки", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Button(onClick = { viewModel.load(animeId) }, shape = RoundedCornerShape(999.dp)) {
+                                Text("Повторить")
+                            }
+                        }
+                    }
+                }
+                state.anime != null -> {
+                    val anime = state.anime!!
+                    DetailsContent(
+                        anime = anime,
+                        state = state,
+                        onBack = onBack,
+                        onWatchEpisode = { epNum -> onWatchEpisode(anime.id, epNum) },
+                        onSelectTab = viewModel::selectTab,
+                        onSelectVoiceover = viewModel::selectVoiceover,
+                        onSetWatchStatus = viewModel::setWatchStatus,
+                        onPosterColorExtracted = viewModel::onPosterColorExtracted,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DetailsContent(
+    anime: Anime,
+    state: DetailsUiState,
+    onBack: () -> Unit,
+    onWatchEpisode: (Int) -> Unit,
+    onSelectTab: (DetailsTab) -> Unit,
+    onSelectVoiceover: (String) -> Unit,
+    onSetWatchStatus: (WatchStatus?) -> Unit,
+    onPosterColorExtracted: (Int) -> Unit,
+) {
+    var statusMenuExpanded by remember { mutableStateOf(false) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 32.dp),
+    ) {
+        item(key = "header") {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(290.dp),
+            ) {
+                AsyncImage(
+                    model = anime.bannerUrl ?: anime.posterUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .blur(18.dp),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to Color(0x6609090D),
+                                0.65f to MaterialTheme.colorScheme.background.copy(alpha = 0.82f),
+                                1.0f to MaterialTheme.colorScheme.background,
+                            ),
+                        ),
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Назад",
+                            tint = Color.White,
+                        )
+                    }
+                    Box {
+                        IconButton(onClick = { statusMenuExpanded = true }) {
+                            Icon(
+                                imageVector = if (state.libraryEntry != null) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                contentDescription = "В списки",
+                                tint = if (state.libraryEntry != null) MaterialTheme.colorScheme.primary else Color.White,
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = statusMenuExpanded,
+                            onDismissRequest = { statusMenuExpanded = false },
+                        ) {
+                            WatchStatus.entries.forEach { st ->
+                                DropdownMenuItem(
+                                    text = { Text(WATCH_STATUS_LABELS[st] ?: st.name) },
+                                    onClick = {
+                                        onSetWatchStatus(st)
+                                        statusMenuExpanded = false
+                                    },
+                                )
+                            }
+                            if (state.libraryEntry != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Убрать из списков", color = AniNyaTokens.ErrorRed) },
+                                    onClick = {
+                                        onSetWatchStatus(null)
+                                        statusMenuExpanded = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    AsyncImage(
+                        model = anime.posterUrl,
+                        contentDescription = anime.titleRu,
+                        contentScale = ContentScale.Crop,
+                        onSuccess = { success ->
+                            runCatching {
+                                val bmp = success.result.image.toBitmap()
+                                val swBmp = if (bmp.config == Bitmap.Config.HARDWARE) {
+                                    bmp.copy(Bitmap.Config.ARGB_8888, false)
+                                } else {
+                                    bmp
+                                }
+                                Palette.from(swBmp).generate { palette ->
+                                    val color = palette?.vibrantSwatch?.rgb
+                                        ?: palette?.dominantSwatch?.rgb
+                                        ?: palette?.mutedSwatch?.rgb
+                                    if (color != null) onPosterColorExtracted(color)
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .width(116.dp)
+                            .aspectRatio(0.7f)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = anime.titleRu,
+                            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        anime.score?.let { score ->
+                            RatingPill(score = String.format(Locale.US, "%.1f", score))
+                        }
+                        val statusText = when (anime.status) {
+                            AnimeStatus.ONGOING -> "Онгоинг"
+                            AnimeStatus.RELEASED -> "Вышел"
+                            AnimeStatus.ANONS -> "Анонс"
+                            AnimeStatus.UNKNOWN -> ""
+                        }
+                        val epSummary = buildString {
+                            val aired = state.episodes.size.takeIf { it > 0 } ?: anime.episodesAired
+                            if (aired != null) {
+                                append(aired)
+                                if (anime.episodesTotal != null) append("/${anime.episodesTotal}")
+                            }
+                        }
+                        val line = listOfNotNull(
+                            statusText.takeIf { it.isNotBlank() },
+                            epSummary.takeIf { it.isNotBlank() },
+                            anime.year?.toString(),
+                        ).joinToString(" • ")
+                        if (line.isNotBlank()) {
+                            Text(
+                                text = line,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        state.libraryEntry?.let { entry ->
+                            Text(
+                                text = "Список: ${WATCH_STATUS_LABELS[entry.status] ?: entry.status.name}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "cta_and_voiceovers") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (state.episodes.isNotEmpty()) {
+                    val nextEp = state.nextEpisodeToWatch
+                    AniNyaWatchPillButton(
+                        text = "Смотреть $nextEp серию",
+                        onClick = { onWatchEpisode(nextEp) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                if (state.voiceovers.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        state.voiceovers.forEach { vo ->
+                            FilterChip(
+                                selected = state.selectedVoiceover == vo.studioName,
+                                onClick = { onSelectVoiceover(vo.studioName) },
+                                label = { Text(vo.studioName) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "tabs") {
+            PrimaryTabRow(
+                selectedTabIndex = state.selectedTab.ordinal,
+                containerColor = MaterialTheme.colorScheme.background,
+            ) {
+                DetailsTab.entries.forEach { tab ->
+                    Tab(
+                        selected = state.selectedTab == tab,
+                        onClick = { onSelectTab(tab) },
+                        text = { Text(tab.title) },
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+
+        when (state.selectedTab) {
+            DetailsTab.EPISODES -> {
+                if (state.episodes.isEmpty()) {
+                    item {
+                        Text(
+                            text = "Серии ещё не добавлены в этом источнике.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(16.dp),
+                        )
+                    }
+                } else {
+                    items(state.episodes, key = { it.number }) { ep ->
+                        EpisodeRowCard(
+                            episode = ep,
+                            progress = state.progressByEpisode[ep.number],
+                            onClick = { onWatchEpisode(ep.number) },
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+            }
+            DetailsTab.OVERVIEW -> {
+                item(key = "overview") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (anime.genres.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                anime.genres.forEach { genre ->
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    ) {
+                                        Text(
+                                            text = genre,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Text(
+                            text = anime.description?.ifBlank { "Описание отсутствует." } ?: "Описание отсутствует.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            DetailsTab.REVIEWS -> {
+                item(key = "reviews_placeholder") {
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text("Отзывы и комментарии Shikimori", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = "Shikimori ID: ${anime.shikimoriId ?: "не привязан"}. Подключение топиков Shikimori с поддержкой BBCode-спойлеров запланировано в Спринте 4.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EpisodeRowCard(
+    episode: Episode,
+    progress: EpisodeProgress?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 112.dp, height = 64.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                ) {
+                    AsyncImage(
+                        model = episode.previewUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    if (progress?.isWatched == true) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = "Просмотрено",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(4.dp)
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .background(AniNyaTokens.OledBackground),
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = "${episode.number} серия",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    episode.title?.let { title ->
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    episode.durationSeconds?.takeIf { it > 0 }?.let { sec ->
+                        Text(
+                            text = "${sec / 60} мин",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = "Смотреть",
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            }
+            if (progress != null && progress.progressFraction > 0.01f) {
+                LinearProgressIndicator(
+                    progress = { progress.progressFraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                )
+            }
+        }
+    }
+}

@@ -30,7 +30,11 @@ data class AppShellUiState(
 class AppShellViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val mirrorConfigManager: MirrorConfigManager,
+    private val catalogRepository: com.aninya.data.catalog.CatalogRepository,
 ) : ViewModel() {
+
+    fun observeLibrary(status: com.aninya.core.model.WatchStatus) =
+        catalogRepository.observeLibraryByStatus(status)
 
     private val probingState = MutableStateFlow(false)
     private val probeResults = MutableStateFlow<List<MirrorProbeResult>>(emptyList())

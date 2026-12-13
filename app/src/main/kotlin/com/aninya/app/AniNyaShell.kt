@@ -1,6 +1,7 @@
 package com.aninya.app
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,11 +12,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bookmark
@@ -44,20 +46,41 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.toRoute
+import coil3.compose.AsyncImage
 import com.aninya.core.designsystem.component.AniNyaBrandLogo
-import com.aninya.core.designsystem.component.AniNyaWatchPillButton
 import com.aninya.core.designsystem.component.NetworkShieldBadge
-import com.aninya.core.designsystem.component.RatingPill
 import com.aninya.core.designsystem.theme.AniNyaTokens
+import com.aninya.core.model.Anime
 import com.aninya.core.model.Anime4kPreset
 import com.aninya.core.model.DohProvider
+import com.aninya.core.model.LibraryEntry
 import com.aninya.core.model.ProxyConfig
 import com.aninya.core.model.ProxyType
+import com.aninya.core.model.WatchStatus
+import com.aninya.feature.catalog.CatalogScreen
+import com.aninya.feature.details.DetailsScreen
+import com.aninya.feature.home.HomeScreen
+import com.aninya.feature.player.PlayerScreen
+import kotlinx.serialization.Serializable
+
+@Serializable
+private data object MainTabsRoute
+
+@Serializable
+private data class DetailsRoute(val animeId: String)
+
+@Serializable
+private data class PlayerRoute(val animeId: String, val episodeNumber: Int)
 
 private enum class TopDestination(
     val label: String,
@@ -69,15 +92,76 @@ private enum class TopDestination(
     MORE("Ещё", Icons.Rounded.Menu),
 }
 
+private val STATUS_TITLES = mapOf(
+    WatchStatus.WATCHING to "Смотрю",
+    WatchStatus.PLANNED to "В планах",
+    WatchStatus.COMPLETED to "Просмотрено",
+    WatchStatus.ON_HOLD to "Отложено",
+    WatchStatus.DROPPED to "Брошено",
+)
+
 @Composable
 fun AniNyaShell(
     state: AppShellUiState,
+    libraryItemsFlow: (WatchStatus) -> kotlinx.coroutines.flow.Flow<List<Pair<LibraryEntry, Anime?>>>,
     onSelectDoh: (DohProvider, String) -> Unit,
     onSaveProxy: (ProxyConfig) -> Unit,
     onToggleOled: (Boolean) -> Unit,
     onToggleDynamicPoster: (Boolean) -> Unit,
     onSelectAnime4k: (Anime4kPreset) -> Unit,
     onProbeMirrors: () -> Unit,
+) {
+    val navController = rememberNavController()
+
+    NavHost(
+        navController = navController,
+        startDestination = MainTabsRoute,
+    ) {
+        composable<MainTabsRoute> {
+            MainTabsScaffold(
+                state = state,
+                libraryItemsFlow = libraryItemsFlow,
+                onSelectDoh = onSelectDoh,
+                onSaveProxy = onSaveProxy,
+                onToggleOled = onToggleOled,
+                onToggleDynamicPoster = onToggleDynamicPoster,
+                onSelectAnime4k = onSelectAnime4k,
+                onProbeMirrors = onProbeMirrors,
+                onOpenDetails = { animeId -> navController.navigate(DetailsRoute(animeId)) },
+                onOpenPlayer = { animeId, ep -> navController.navigate(PlayerRoute(animeId, ep)) },
+            )
+        }
+        composable<DetailsRoute> { backStackEntry ->
+            val route = backStackEntry.toRoute<DetailsRoute>()
+            DetailsScreen(
+                animeId = route.animeId,
+                onBack = { navController.popBackStack() },
+                onWatchEpisode = { id, ep -> navController.navigate(PlayerRoute(id, ep)) },
+            )
+        }
+        composable<PlayerRoute> { backStackEntry ->
+            val route = backStackEntry.toRoute<PlayerRoute>()
+            PlayerScreen(
+                animeId = route.animeId,
+                episodeNumber = route.episodeNumber,
+                onBack = { navController.popBackStack() },
+            )
+        }
+    }
+}
+
+@Composable
+private fun MainTabsScaffold(
+    state: AppShellUiState,
+    libraryItemsFlow: (WatchStatus) -> kotlinx.coroutines.flow.Flow<List<Pair<LibraryEntry, Anime?>>>,
+    onSelectDoh: (DohProvider, String) -> Unit,
+    onSaveProxy: (ProxyConfig) -> Unit,
+    onToggleOled: (Boolean) -> Unit,
+    onToggleDynamicPoster: (Boolean) -> Unit,
+    onSelectAnime4k: (Anime4kPreset) -> Unit,
+    onProbeMirrors: () -> Unit,
+    onOpenDetails: (String) -> Unit,
+    onOpenPlayer: (String, Int) -> Unit,
 ) {
     var currentTab by rememberSaveable { mutableStateOf(TopDestination.HOME) }
 
@@ -112,7 +196,7 @@ fun AniNyaShell(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -125,21 +209,17 @@ fun AniNyaShell(
             }
 
             when (currentTab) {
-                TopDestination.HOME -> HomeFoundationTab(
-                    onOpenNetworkTools = {
-                        currentTab = TopDestination.MORE
-                        onProbeMirrors()
-                    },
+                TopDestination.HOME -> HomeScreen(
+                    onAnimeClick = onOpenDetails,
+                    onContinueClick = onOpenPlayer,
+                    onOpenCatalog = { currentTab = TopDestination.CATALOG },
                 )
-                TopDestination.CATALOG -> SprintPlaceholderTab(
-                    title = "Каталог и календарь онгоингов",
-                    sprintTag = "Спринт 1",
-                    description = "Гибридный поиск по AniLiberty API v3 + Shikimori GraphQL + AniList с кэшированием в Room и фильтрами по жанрам, сезонам и статусу.",
+                TopDestination.CATALOG -> CatalogScreen(
+                    onAnimeClick = onOpenDetails,
                 )
-                TopDestination.LIBRARY -> SprintPlaceholderTab(
-                    title = "Списки, прогресс и импорт Anixart",
-                    sprintTag = "Спринт 4",
-                    description = "Offline-first библиотека («Смотрю», «В планах», «Просмотрено»), FTS-поиск, 2-way синк Shikimori и мастер миграции из Anixart.",
+                TopDestination.LIBRARY -> LocalLibraryTab(
+                    libraryItemsFlow = libraryItemsFlow,
+                    onAnimeClick = onOpenDetails,
                 )
                 TopDestination.MORE -> MoreNetworkSettingsTab(
                     state = state,
@@ -156,122 +236,84 @@ fun AniNyaShell(
 }
 
 @Composable
-private fun HomeFoundationTab(
-    onOpenNetworkTools: () -> Unit,
+private fun LocalLibraryTab(
+    libraryItemsFlow: (WatchStatus) -> kotlinx.coroutines.flow.Flow<List<Pair<LibraryEntry, Anime?>>>,
+    onAnimeClick: (String) -> Unit,
 ) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        item {
+    var selectedStatus by rememberSaveable { mutableStateOf(WatchStatus.WATCHING) }
+    val items by libraryItemsFlow(selectedStatus).collectAsStateWithLifecycle(initialValue = emptyList())
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(WatchStatus.entries) { status ->
+                FilterChip(
+                    selected = selectedStatus == status,
+                    onClick = { selectedStatus = status },
+                    label = { Text(STATUS_TITLES[status] ?: status.name) },
+                )
+            }
+        }
+
+        if (items.isEmpty()) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(220.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color(0xFF2B1F4F),
-                                Color(0xFF151226),
-                                AniNyaTokens.OledBackground,
-                            ),
-                        ),
-                    )
-                    .padding(20.dp),
-            ) {
-                RatingPill(
-                    score = "v0.1 · Sprint 0",
-                    modifier = Modifier.align(Alignment.TopEnd),
-                )
-                Column(
-                    modifier = Modifier.align(Alignment.BottomStart),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = "AniNya готов к запуску",
-                        style = MaterialTheme.typography.headlineLarge,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                    Text(
-                        text = "Flavor: ${if (BuildConfig.HAS_EXTENSIONS) "FULL (Aniyomi Bridge)" else "STORE (чистое ядро)"} · OLED Material 3",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    AniNyaWatchPillButton(
-                        text = "Проверить зеркала РФ",
-                        onClick = onOpenNetworkTools,
-                    )
-                }
-            }
-        }
-
-        item {
-            Card(
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                ),
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = "Фундамент Спринта 0 собран",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(
-                        text = "• Multi-module Gradle + Convention Plugins\n" +
-                            "• Room DB (6 таблиц + FTS4-индекс)\n" +
-                            "• DataStore + Keystore AES-256-GCM\n" +
-                            "• OkHttp 5 + DoH + SOCKS5/HTTP Split-Routing + Coil 3\n" +
-                            "• Material 3 Expressive + DynamicPosterTheme",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SprintPlaceholderTab(
-    title: String,
-    sprintTag: String,
-    description: String,
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Card(
-            shape = RoundedCornerShape(24.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .fillMaxSize()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = sprintTag.uppercase(),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.headlineSmall,
-                )
-                Text(
-                    text = description,
+                    text = "В списке «${STATUS_TITLES[selectedStatus]}» пока пусто.\nОткрой любое аниме и нажми на иконку закладки сверху.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                items(items, key = { it.first.animeId }) { (entry, anime) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainer)
+                            .clickable { onAnimeClick(entry.animeId) }
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        AsyncImage(
+                            model = anime?.posterUrl,
+                            contentDescription = anime?.titleRu,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(width = 56.dp, height = 78.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = anime?.titleRu ?: entry.animeId,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = entry.preferredVoiceover ?: "AniLiberty",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -346,27 +388,21 @@ private fun MoreNetworkSettingsTab(
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Icon(
-                                        imageVector = if (res.reachable) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
-                                        contentDescription = null,
-                                        tint = if (res.reachable) AniNyaTokens.SuccessGreen else AniNyaTokens.ErrorRed,
-                                        modifier = Modifier.size(18.dp),
+                                Icon(
+                                    imageVector = if (res.reachable) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = if (res.reachable) AniNyaTokens.SuccessGreen else AniNyaTokens.ErrorRed,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Column {
+                                    Text(res.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        text = if (res.reachable) "HTTP ${res.statusCode} · ${res.latencyMs} мс" else (res.error ?: "Недоступно"),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
-                                    Column {
-                                        Text(res.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                        Text(
-                                            text = if (res.reachable) "HTTP ${res.statusCode} · ${res.latencyMs} мс" else (res.error ?: "Недоступно"),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
                                 }
                             }
                         }

@@ -1,0 +1,18 @@
+plugins {
+    alias(libs.plugins.aninya.android.library)
+    alias(libs.plugins.aninya.android.hilt)
+    alias(libs.plugins.kotlin.serialization)
+}
+
+android {
+    namespace = "com.aninya.data.catalog"
+}
+
+dependencies {
+    api(projects.core.common)
+    api(projects.core.model)
+    implementation(projects.core.database)
+    implementation(projects.core.network)
+    api(projects.provider.api)
+    implementation(projects.provider.aniliberty)
+}

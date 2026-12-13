@@ -73,7 +73,18 @@ dependencies {
     implementation(projects.core.database)
     implementation(projects.core.network)
     implementation(projects.core.designsystem)
+    implementation(projects.core.player)
 
+    implementation(projects.provider.api)
+    implementation(projects.provider.aniliberty)
+    implementation(projects.data.catalog)
+
+    implementation(projects.feature.home)
+    implementation(projects.feature.catalog)
+    implementation(projects.feature.details)
+    implementation(projects.feature.player)
+
+    implementation(libs.coil.compose)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
