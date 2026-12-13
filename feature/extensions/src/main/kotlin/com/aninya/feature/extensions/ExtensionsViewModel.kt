@@ -1,0 +1,171 @@
+package com.aninya.feature.extensions
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.aninya.core.common.AppResult
+import com.aninya.core.datastore.SettingsRepository
+import com.aninya.provider.api.AvailableExtension
+import com.aninya.provider.api.ExtensionManager
+import com.aninya.provider.api.ExtensionRepo
+import com.aninya.provider.api.InstalledExtension
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+data class ExtensionsUiState(
+    val isSupported: Boolean = false,
+    val repos: List<ExtensionRepo> = emptyList(),
+    val installed: List<InstalledExtension> = emptyList(),
+    val available: List<AvailableExtension> = emptyList(),
+    val voiceoverPriority: List<String> = emptyList(),
+    val isRefreshing: Boolean = false,
+    val downloadingPkg: String? = null,
+    val statusMessage: String? = null,
+)
+
+@HiltViewModel
+class ExtensionsViewModel @Inject constructor(
+    private val extensionManager: ExtensionManager,
+    private val settingsRepository: SettingsRepository,
+) : ViewModel() {
+
+    private val isRefreshing = MutableStateFlow(false)
+    private val downloadingPkg = MutableStateFlow<String?>(null)
+    private val statusMessage = MutableStateFlow<String?>(null)
+
+    private val dynamicState = combine(
+        isRefreshing,
+        downloadingPkg,
+        statusMessage,
+        settingsRepository.userPreferences,
+    ) { refreshing, downloading, message, prefs ->
+        Quad(refreshing, downloading, message, prefs.voiceoverPriority)
+    }
+
+    val uiState: StateFlow<ExtensionsUiState> = combine(
+        extensionManager.repos,
+        extensionManager.installedExtensions,
+        extensionManager.availableExtensions,
+        dynamicState,
+    ) { repos, installed, available, dyn ->
+        ExtensionsUiState(
+            isSupported = extensionManager.isSupported,
+            repos = repos,
+            installed = installed,
+            available = available,
+            voiceoverPriority = dyn.fourth,
+            isRefreshing = dyn.first,
+            downloadingPkg = dyn.second,
+            statusMessage = dyn.third,
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = ExtensionsUiState(isSupported = extensionManager.isSupported),
+    )
+
+    fun refreshAll() {
+        viewModelScope.launch {
+            isRefreshing.value = true
+            statusMessage.value = null
+            try {
+                extensionManager.refreshInstalled()
+                val res = extensionManager.refreshRepos()
+                if (res is AppResult.Error) {
+                    statusMessage.value = res.error.message
+                }
+            } finally {
+                isRefreshing.value = false
+            }
+        }
+    }
+
+    fun addRepo(url: String) {
+        if (url.isBlank()) return
+        viewModelScope.launch {
+            isRefreshing.value = true
+            statusMessage.value = null
+            try {
+                when (val res = extensionManager.addRepo(url)) {
+                    is AppResult.Success -> statusMessage.value = "Репозиторий ${res.data.label} добавлен"
+                    is AppResult.Error -> statusMessage.value = res.error.message
+                }
+            } finally {
+                isRefreshing.value = false
+            }
+        }
+    }
+
+    fun removeRepo(indexUrl: String) {
+        viewModelScope.launch {
+            extensionManager.removeRepo(indexUrl)
+        }
+    }
+
+    fun trustExtension(ext: InstalledExtension) {
+        viewModelScope.launch {
+            extensionManager.trustExtension(ext.pkg, ext.signatureSha256)
+            statusMessage.value = "${ext.name} добавлено в доверенные"
+        }
+    }
+
+    fun untrustExtension(ext: InstalledExtension) {
+        viewModelScope.launch {
+            extensionManager.untrustExtension(ext.pkg)
+        }
+    }
+
+    fun installExtension(ext: AvailableExtension) {
+        if (downloadingPkg.value != null) return
+        viewModelScope.launch {
+            downloadingPkg.value = ext.pkg
+            statusMessage.value = null
+            try {
+                when (val res = extensionManager.downloadExtensionApk(ext)) {
+                    is AppResult.Success -> {
+                        val launched = extensionManager.triggerInstallApk(res.data)
+                        statusMessage.value = if (launched) {
+                            "Открыт установщик для ${ext.name}. После установки нажми «Обновить» и подтверди доверие."
+                        } else {
+                            "Не удалось открыть системный установщик APK"
+                        }
+                    }
+                    is AppResult.Error -> statusMessage.value = res.error.message
+                }
+            } finally {
+                downloadingPkg.value = null
+            }
+        }
+    }
+
+    fun uninstallExtension(pkg: String) {
+        extensionManager.triggerUninstallPackage(pkg)
+    }
+
+    fun moveVoiceoverUp(index: Int) {
+        val list = uiState.value.voiceoverPriority.toMutableList()
+        if (index <= 0 || index >= list.size) return
+        val item = list.removeAt(index)
+        list.add(index - 1, item)
+        viewModelScope.launch { settingsRepository.setVoiceoverPriority(list) }
+    }
+
+    fun moveVoiceoverDown(index: Int) {
+        val list = uiState.value.voiceoverPriority.toMutableList()
+        if (index < 0 || index >= list.lastIndex) return
+        val item = list.removeAt(index)
+        list.add(index + 1, item)
+        viewModelScope.launch { settingsRepository.setVoiceoverPriority(list) }
+    }
+
+    fun clearStatusMessage() {
+        statusMessage.value = null
+    }
+
+    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+}

@@ -11,6 +11,7 @@ android {
 dependencies {
     api(projects.core.common)
     api(projects.core.model)
+    implementation(projects.core.datastore)
     implementation(projects.core.database)
     implementation(projects.core.network)
     api(projects.provider.api)

@@ -38,6 +38,7 @@ include(":core:player")
 
 include(":provider:api")
 include(":provider:aniliberty")
+include(":provider:aniyomi-bridge")
 
 include(":data:catalog")
 include(":data:skip")
@@ -46,3 +47,4 @@ include(":feature:home")
 include(":feature:catalog")
 include(":feature:details")
 include(":feature:player")
+include(":feature:extensions")

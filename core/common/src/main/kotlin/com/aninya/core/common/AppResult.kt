@@ -39,6 +39,12 @@ sealed interface AppError {
         override val cause: Throwable? = null,
     ) : AppError
 
+    data class ProviderUnavailable(
+        val providerId: String,
+        override val message: String,
+        override val cause: Throwable? = null,
+    ) : AppError
+
     data class Unknown(
         override val message: String,
         override val cause: Throwable? = null,

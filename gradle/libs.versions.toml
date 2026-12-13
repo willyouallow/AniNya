@@ -28,6 +28,8 @@ coil = "3.7.0"
 mpvLib = "0.1.14"
 ffmpegKit = "1.18"
 smartException = "0.2.1"
+jsoup = "1.20.1"
+preference = "1.2.1"
 coroutines = "1.11.0"
 serializationJson = "1.13.0"
 
@@ -49,6 +51,7 @@ androidx-activity-compose = { module = "androidx.activity:activity-compose", ver
 androidx-lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecycle" }
 androidx-lifecycle-viewmodel-compose = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "lifecycle" }
 androidx-palette-ktx = { module = "androidx.palette:palette-ktx", version.ref = "palette" }
+androidx-preference-ktx = { module = "androidx.preference:preference-ktx", version.ref = "preference" }
 
 # Jetpack Compose (BOM-managed)
 androidx-compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
@@ -84,11 +87,14 @@ coil-network-okhttp = { module = "io.coil-kt.coil3:coil-network-okhttp", version
 mpv-android-lib = { module = "io.github.secozzi:mpv-android-lib", version.ref = "mpvLib" }
 ffmpeg-kit = { module = "com.github.jmir1:ffmpeg-kit", version.ref = "ffmpegKit" }
 smart-exception-java = { module = "com.arthenica:smart-exception-java", version.ref = "smartException" }
+jsoup = { module = "org.jsoup:jsoup", version.ref = "jsoup" }
 
 # Kotlinx
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
 kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serializationJson" }
+kotlinx-serialization-json-okio = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json-okio", version.ref = "serializationJson" }
+kotlinx-serialization-protobuf = { module = "org.jetbrains.kotlinx:kotlinx-serialization-protobuf", version.ref = "serializationJson" }
 
 # Testing
 junit4 = { module = "junit:junit", version.ref = "junit4" }

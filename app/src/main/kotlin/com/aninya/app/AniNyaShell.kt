@@ -69,6 +69,7 @@ import com.aninya.core.model.ProxyType
 import com.aninya.core.model.WatchStatus
 import com.aninya.feature.catalog.CatalogScreen
 import com.aninya.feature.details.DetailsScreen
+import com.aninya.feature.extensions.ExtensionsScreen
 import com.aninya.feature.home.HomeScreen
 import com.aninya.feature.player.PlayerScreen
 import kotlinx.serialization.Serializable
@@ -80,7 +81,15 @@ private data object MainTabsRoute
 private data class DetailsRoute(val animeId: String)
 
 @Serializable
-private data class PlayerRoute(val animeId: String, val episodeNumber: Int)
+private data class PlayerRoute(
+    val animeId: String,
+    val episodeNumber: Int,
+    val providerId: String = "aniliberty",
+    val voiceover: String? = null,
+)
+
+@Serializable
+private data object ExtensionsRoute
 
 private enum class TopDestination(
     val label: String,
@@ -135,6 +144,7 @@ fun AniNyaShell(
                 onProbeMirrors = onProbeMirrors,
                 onOpenDetails = { animeId -> navController.navigate(DetailsRoute(animeId)) },
                 onOpenPlayer = { animeId, ep -> navController.navigate(PlayerRoute(animeId, ep)) },
+                onOpenExtensions = { navController.navigate(ExtensionsRoute) },
             )
         }
         composable<DetailsRoute> { backStackEntry ->
@@ -142,7 +152,9 @@ fun AniNyaShell(
             DetailsScreen(
                 animeId = route.animeId,
                 onBack = { navController.popBackStack() },
-                onWatchEpisode = { id, ep -> navController.navigate(PlayerRoute(id, ep)) },
+                onWatchEpisode = { id, ep, providerId, voiceover ->
+                    navController.navigate(PlayerRoute(id, ep, providerId, voiceover))
+                },
             )
         }
         composable<PlayerRoute> { backStackEntry ->
@@ -150,10 +162,15 @@ fun AniNyaShell(
             PlayerScreen(
                 animeId = route.animeId,
                 episodeNumber = route.episodeNumber,
+                providerId = route.providerId,
+                voiceover = route.voiceover,
                 onBack = { navController.popBackStack() },
                 isInPictureInPicture = isInPictureInPicture,
                 onRegisterUserLeaveHint = onRegisterUserLeaveHint,
             )
+        }
+        composable<ExtensionsRoute> {
+            ExtensionsScreen(onBack = { navController.popBackStack() })
         }
     }
 }
@@ -172,6 +189,7 @@ private fun MainTabsScaffold(
     onProbeMirrors: () -> Unit,
     onOpenDetails: (String) -> Unit,
     onOpenPlayer: (String, Int) -> Unit,
+    onOpenExtensions: () -> Unit,
 ) {
     var currentTab by rememberSaveable { mutableStateOf(TopDestination.HOME) }
 
@@ -241,6 +259,7 @@ private fun MainTabsScaffold(
                     onToggleAutoSkipOpening = onToggleAutoSkipOpening,
                     onToggleAutoSkipEnding = onToggleAutoSkipEnding,
                     onProbeMirrors = onProbeMirrors,
+                    onOpenExtensions = onOpenExtensions,
                 )
             }
         }
@@ -343,6 +362,7 @@ private fun MoreNetworkSettingsTab(
     onToggleAutoSkipOpening: (Boolean) -> Unit,
     onToggleAutoSkipEnding: (Boolean) -> Unit,
     onProbeMirrors: () -> Unit,
+    onOpenExtensions: () -> Unit,
 ) {
     val net = state.networkSettings
     val prefs = state.userPreferences
@@ -357,6 +377,44 @@ private fun MoreNetworkSettingsTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        item {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenExtensions() }
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = if (BuildConfig.HAS_EXTENSIONS) "Расширения Aniyomi и озвучки" else "Приоритет студий озвучки",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        )
+                        Text(
+                            text = if (BuildConfig.HAS_EXTENSIONS) {
+                                "Репозитории (yuzono и др.), установка APK-источников, проверка подписей и порядок студий"
+                            } else {
+                                "Настройка приоритета любимых студий озвучки"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Button(onClick = onOpenExtensions, shape = RoundedCornerShape(999.dp)) {
+                        Text("Открыть")
+                    }
+                }
+            }
+        }
+
         item {
             Card(
                 shape = RoundedCornerShape(20.dp),

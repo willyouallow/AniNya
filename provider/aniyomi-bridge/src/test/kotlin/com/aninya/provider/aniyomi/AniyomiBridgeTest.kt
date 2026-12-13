@@ -1,0 +1,117 @@
+package com.aninya.provider.aniyomi
+
+import com.aninya.core.common.AppResult
+import eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
+import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.SAnime
+import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.Track
+import eu.kanade.tachiyomi.animesource.model.Video
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import okhttp3.Headers
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.addSingleton
+import uy.kohesive.injekt.api.get
+
+class AniyomiBridgeTest {
+
+    @Test
+    fun `parses yuzono index json cleanly`() {
+        val raw = """
+            [
+              {
+                "name": "Aniyomi: AnimeGO.studio",
+                "pkg": "eu.kanade.tachiyomi.animeextension.ru.animego",
+                "apk": "aniyomi-ru.animego-v16.3.apk",
+                "lang": "ru",
+                "code": 3,
+                "version": "16.3",
+                "nsfw": 0,
+                "sources": [{"name": "AnimeGO.studio", "lang": "ru", "id": "123", "baseUrl": "https://animego.me"}]
+              }
+            ]
+        """.trimIndent()
+        val json = Json { ignoreUnknownKeys = true }
+        val base = "https://raw.githubusercontent.com/yuzono/anime-repo/repo"
+        val list = AniyomiExtensionManager.parseRepoIndexJson(json, raw, base)
+
+        assertEquals(1, list.size)
+        assertEquals("AnimeGO.studio", list.first().name)
+        assertEquals("$base/apk/aniyomi-ru.animego-v16.3.apk", list.first().apkUrl)
+        assertEquals("ru", list.first().lang)
+    }
+
+    @Test
+    fun `adapter extracts voiceovers, episodes, headers and tracks`() = runTest {
+        val fakeSource = object : AnimeCatalogueSource {
+            override val id: Long = 42L
+            override val name: String = "FakeRU"
+            override val lang: String = "ru"
+            override val supportsLatest: Boolean = true
+            override fun getFilterList(): AnimeFilterList = AnimeFilterList()
+            override suspend fun getPopularAnime(page: Int): AnimesPage = AnimesPage(emptyList(), false)
+            override suspend fun getLatestUpdates(page: Int): AnimesPage = AnimesPage(emptyList(), false)
+
+            override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+                val anime = SAnime.create().apply {
+                    url = "/anime/solo-leveling"
+                    title = "Поднятие уровня в одиночку (2024)"
+                }
+                return AnimesPage(listOf(anime), false)
+            }
+
+            override suspend fun getAnimeDetails(anime: SAnime): SAnime = anime
+
+            override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> = listOf(
+                SEpisode.create().apply {
+                    url = "/ep/1"
+                    name = "Серия 1"
+                    episode_number = 1f
+                    scanlator = "Студийная Банда"
+                },
+            )
+
+            override suspend fun getHosterList(episode: SEpisode): List<Hoster> = listOf(
+                Hoster(
+                    hosterName = "Kodik",
+                    videoList = listOf(
+                        Video(
+                            videoUrl = "https://cdn.example/video.m3u8",
+                            videoTitle = "Kodik - 1080p",
+                            headers = Headers.headersOf("Referer", "https://kodik.example"),
+                            subtitleTracks = listOf(Track("https://cdn.example/ru.ass", "Русские")),
+                        ),
+                    ),
+                ),
+            )
+
+            override suspend fun getVideoList(hoster: Hoster): List<Video> = hoster.videoList.orEmpty()
+        }
+
+        val adapter = AniyomiExtensionAdapter(pkg = "ru.fake", source = fakeSource)
+        val hits = (adapter.search("Поднятие") as AppResult.Success).data
+        assertEquals(1, hits.size)
+        assertEquals(2024, hits.first().year)
+
+        val voiceovers = (adapter.getVoiceovers("/anime/solo-leveling") as AppResult.Success).data
+        assertEquals("Studio Band", voiceovers.first().studioName)
+
+        val streams = (adapter.getStreams("/anime/solo-leveling", 1, "Studio Band") as AppResult.Success).data
+        assertEquals(1, streams.size)
+        assertEquals("1080p", streams.first().quality)
+        assertEquals("https://kodik.example", streams.first().headers["Referer"])
+        assertEquals(1, streams.first().subtitleTrackUrls.size)
+    }
+
+    @Test
+    fun `injekt singleton registry resolves registered instance`() {
+        Injekt.addSingleton<String>("aninya-test-singleton")
+        assertTrue(Injekt.get<String>() == "aninya-test-singleton")
+    }
+}

@@ -11,6 +11,8 @@ import com.aninya.core.model.LibraryEntry
 import com.aninya.core.model.VoiceoverOption
 import com.aninya.core.model.WatchStatus
 import com.aninya.data.catalog.CatalogRepository
+import com.aninya.data.catalog.ProviderSummary
+import com.aninya.provider.api.ProviderSearchHit
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,8 +31,14 @@ enum class DetailsTab(val title: String) {
 
 data class DetailsUiState(
     val isLoading: Boolean = true,
+    val isSwitchingSource: Boolean = false,
     val error: String? = null,
+    val sourceError: String? = null,
     val anime: Anime? = null,
+    val availableProviders: List<ProviderSummary> = emptyList(),
+    val selectedProviderId: String = "aniliberty",
+    val matchedRemoteTitle: String? = null,
+    val isManualMapping: Boolean = false,
     val episodes: List<Episode> = emptyList(),
     val voiceovers: List<VoiceoverOption> = emptyList(),
     val selectedVoiceover: String = "AniLiberty",
@@ -40,6 +48,10 @@ data class DetailsUiState(
     val dynamicPosterThemeEnabled: Boolean = true,
     val oledDarkMode: Boolean = true,
     val seedColorArgb: Int? = null,
+    // Состояние диалога «Привязать вручную»
+    val manualBindSearching: Boolean = false,
+    val manualBindHits: List<ProviderSearchHit> = emptyList(),
+    val manualBindError: String? = null,
 ) {
     val nextEpisodeToWatch: Int
         get() {
@@ -57,6 +69,9 @@ data class DetailsUiState(
                 episodes.first().number
             }
         }
+
+    val isExternalProviderSelected: Boolean
+        get() = selectedProviderId != "aniliberty"
 }
 
 @HiltViewModel
@@ -70,6 +85,7 @@ class DetailsViewModel @Inject constructor(
 
     private var loadedAnimeId: String? = null
     private var observeJob: Job? = null
+    private var sourceJob: Job? = null
 
     fun load(animeId: String) {
         if (loadedAnimeId == animeId && _uiState.value.anime != null) return
@@ -81,22 +97,24 @@ class DetailsViewModel @Inject constructor(
                 catalogRepository.observeEpisodeProgress(animeId),
                 catalogRepository.observeLibraryEntry(animeId),
                 settingsRepository.userPreferences,
-            ) { progress, libEntry, prefs ->
-                Triple(progress, libEntry, prefs)
-            }.collect { (progress, libEntry, prefs) ->
+                catalogRepository.observeAvailableProviders(),
+            ) { progress, libEntry, prefs, providers ->
+                Quad(progress, libEntry, prefs, providers)
+            }.collect { (progress, libEntry, prefs, providers) ->
                 _uiState.update {
                     it.copy(
                         progressByEpisode = progress,
                         libraryEntry = libEntry,
                         dynamicPosterThemeEnabled = prefs.dynamicPosterTheme,
                         oledDarkMode = prefs.oledDarkMode,
+                        availableProviders = providers,
                     )
                 }
             }
         }
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, error = null) }
+            _uiState.update { it.copy(isLoading = true, error = null, sourceError = null) }
             when (val res = catalogRepository.loadAnimeDetails(animeId)) {
                 is AppResult.Success -> {
                     val bundle = res.data
@@ -104,6 +122,9 @@ class DetailsViewModel @Inject constructor(
                         it.copy(
                             isLoading = false,
                             anime = bundle.anime,
+                            selectedProviderId = "aniliberty",
+                            matchedRemoteTitle = bundle.anime.titleRu,
+                            isManualMapping = false,
                             episodes = bundle.episodes,
                             voiceovers = bundle.voiceovers,
                             selectedVoiceover = bundle.voiceovers.firstOrNull()?.studioName ?: "AniLiberty",
@@ -122,8 +143,100 @@ class DetailsViewModel @Inject constructor(
         _uiState.update { it.copy(selectedTab = tab) }
     }
 
+    fun selectProvider(providerId: String) {
+        val anime = _uiState.value.anime ?: return
+        if (providerId == _uiState.value.selectedProviderId && _uiState.value.sourceError == null) return
+
+        sourceJob?.cancel()
+        sourceJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    selectedProviderId = providerId,
+                    isSwitchingSource = true,
+                    sourceError = null,
+                )
+            }
+            when (val res = catalogRepository.loadProviderSource(anime, providerId)) {
+                is AppResult.Success -> {
+                    val src = res.data
+                    _uiState.update {
+                        it.copy(
+                            isSwitchingSource = false,
+                            sourceError = null,
+                            matchedRemoteTitle = src.matchedRemoteTitle,
+                            isManualMapping = src.isManualMapping,
+                            episodes = src.episodes,
+                            voiceovers = src.voiceovers,
+                            selectedVoiceover = src.voiceovers.firstOrNull()?.studioName ?: src.providerName,
+                        )
+                    }
+                }
+                is AppResult.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            isSwitchingSource = false,
+                            sourceError = res.error.message,
+                            episodes = emptyList(),
+                            voiceovers = emptyList(),
+                            matchedRemoteTitle = null,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     fun selectVoiceover(studio: String) {
+        val st = _uiState.value
+        val anime = st.anime ?: return
         _uiState.update { it.copy(selectedVoiceover = studio) }
+        if (st.selectedProviderId != "aniliberty") {
+            sourceJob?.cancel()
+            sourceJob = viewModelScope.launch {
+                val res = catalogRepository.loadProviderSource(anime, st.selectedProviderId, preferredVoiceover = studio)
+                if (res is AppResult.Success) {
+                    _uiState.update { it.copy(episodes = res.data.episodes) }
+                }
+            }
+        }
+    }
+
+    fun searchManualBind(query: String) {
+        val providerId = _uiState.value.selectedProviderId
+        if (query.isBlank() || providerId == "aniliberty") return
+        viewModelScope.launch {
+            _uiState.update { it.copy(manualBindSearching = true, manualBindError = null) }
+            when (val res = catalogRepository.searchProviderCandidates(providerId, query)) {
+                is AppResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            manualBindSearching = false,
+                            manualBindHits = res.data,
+                            manualBindError = if (res.data.isEmpty()) "Ничего не найдено" else null,
+                        )
+                    }
+                }
+                is AppResult.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            manualBindSearching = false,
+                            manualBindHits = emptyList(),
+                            manualBindError = res.error.message,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun bindManualMatch(hit: ProviderSearchHit) {
+        val anime = _uiState.value.anime ?: return
+        val providerId = _uiState.value.selectedProviderId
+        viewModelScope.launch {
+            catalogRepository.saveManualSourceMapping(anime.id, providerId, hit)
+            _uiState.update { it.copy(manualBindHits = emptyList(), manualBindError = null, sourceError = null) }
+            selectProvider(providerId)
+        }
     }
 
     fun onPosterColorExtracted(colorArgb: Int) {
@@ -136,9 +249,17 @@ class DetailsViewModel @Inject constructor(
     }
 
     fun setWatchStatus(status: WatchStatus?) {
-        val anime = _uiState.value.anime ?: return
+        val st = _uiState.value
+        val anime = st.anime ?: return
         viewModelScope.launch {
-            catalogRepository.setWatchStatus(anime, status)
+            catalogRepository.setWatchStatus(
+                anime = anime,
+                status = status,
+                preferredProviderId = st.selectedProviderId,
+                preferredVoiceover = st.selectedVoiceover,
+            )
         }
     }
+
+    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 }

@@ -98,4 +98,22 @@ class SettingsRepository @Inject constructor(
     suspend fun setAutoSkipOpening(enabled: Boolean) = updateUserPreferences { it.copy(autoSkipOpening = enabled) }
     suspend fun setAutoSkipEnding(enabled: Boolean) = updateUserPreferences { it.copy(autoSkipEnding = enabled) }
     suspend fun setVoiceoverPriority(studios: List<String>) = updateUserPreferences { it.copy(voiceoverPriority = studios) }
+
+    suspend fun addExtensionRepoUrl(url: String) = updateUserPreferences { prefs ->
+        val normalized = url.trim()
+        if (normalized.isEmpty() || normalized in prefs.extensionRepoUrls) prefs
+        else prefs.copy(extensionRepoUrls = prefs.extensionRepoUrls + normalized)
+    }
+
+    suspend fun removeExtensionRepoUrl(url: String) = updateUserPreferences { prefs ->
+        prefs.copy(extensionRepoUrls = prefs.extensionRepoUrls.filterNot { it == url })
+    }
+
+    suspend fun trustExtensionSignature(pkg: String, sha256: String) = updateUserPreferences { prefs ->
+        prefs.copy(trustedExtensionSignatures = prefs.trustedExtensionSignatures + (pkg to sha256))
+    }
+
+    suspend fun untrustExtensionSignature(pkg: String) = updateUserPreferences { prefs ->
+        prefs.copy(trustedExtensionSignatures = prefs.trustedExtensionSignatures - pkg)
+    }
 }

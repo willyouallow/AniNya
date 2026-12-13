@@ -22,6 +22,8 @@ data class UserPreferences(
     val autoDownloadNextCount: Int = 0,
     val autoDownloadWifiOnly: Boolean = true,
     val autoDeleteWatchedDownloads: Boolean = true,
+    val extensionRepoUrls: List<String> = emptyList(),
+    val trustedExtensionSignatures: Map<String, String> = emptyMap(),
 ) {
     companion object {
         val DEFAULT_VOICEOVER_PRIORITY = listOf(
@@ -30,6 +32,8 @@ data class UserPreferences(
             "Dream Cast",
             "AniDUB",
             "Jam Club",
+            "SovetRomantica",
+            "SHIZA Project",
             "Субтитры",
         )
     }

@@ -1,0 +1,197 @@
+package eu.kanade.tachiyomi.animesource.model
+
+import okhttp3.Headers
+
+enum class AnimeUpdateStrategy {
+    ALWAYS_UPDATE,
+    ONLY_FETCH_ONCE,
+}
+
+enum class FetchType {
+    Seasons,
+    Episodes,
+}
+
+interface SAnime {
+    var url: String
+    var title: String
+    var artist: String?
+    var author: String?
+    var description: String?
+    var genre: String?
+    var status: Int
+    var thumbnail_url: String?
+    var background_url: String?
+    var update_strategy: AnimeUpdateStrategy
+    var fetch_type: FetchType
+    var season_number: Double
+    var initialized: Boolean
+
+    companion object {
+        const val UNKNOWN = 0
+        const val ONGOING = 1
+        const val COMPLETED = 2
+        const val LICENSED = 3
+        const val PUBLISHING_FINISHED = 4
+        const val CANCELLED = 5
+        const val ON_HIATUS = 6
+
+        fun create(): SAnime = SAnimeImpl()
+    }
+}
+
+class SAnimeImpl : SAnime {
+    override var url: String = ""
+    override var title: String = ""
+    override var artist: String? = null
+    override var author: String? = null
+    override var description: String? = null
+    override var genre: String? = null
+    override var status: Int = SAnime.UNKNOWN
+    override var thumbnail_url: String? = null
+    override var background_url: String? = null
+    override var update_strategy: AnimeUpdateStrategy = AnimeUpdateStrategy.ALWAYS_UPDATE
+    override var fetch_type: FetchType = FetchType.Episodes
+    override var season_number: Double = -1.0
+    override var initialized: Boolean = false
+}
+
+interface SEpisode {
+    var url: String
+    var name: String
+    var date_upload: Long
+    var episode_number: Float
+    var fillermark: Boolean
+    var scanlator: String?
+    var summary: String?
+    var preview_url: String?
+
+    companion object {
+        fun create(): SEpisode = SEpisodeImpl()
+    }
+}
+
+class SEpisodeImpl : SEpisode {
+    override var url: String = ""
+    override var name: String = ""
+    override var date_upload: Long = 0L
+    override var episode_number: Float = -1f
+    override var fillermark: Boolean = false
+    override var scanlator: String? = null
+    override var summary: String? = null
+    override var preview_url: String? = null
+}
+
+data class AnimesPage(
+    val animes: List<SAnime>,
+    val hasNextPage: Boolean,
+)
+
+data class Track(
+    val url: String,
+    val lang: String,
+)
+
+enum class ChapterType {
+    Opening,
+    Ending,
+    Recap,
+    MixedOp,
+    Other,
+}
+
+data class TimeStamp(
+    val start: Double,
+    val end: Double,
+    val name: String,
+    val type: ChapterType = ChapterType.Other,
+)
+
+data class Video(
+    val videoUrl: String = "",
+    val videoTitle: String = "",
+    val resolution: Int? = null,
+    val bitrate: Int? = null,
+    val headers: Headers? = null,
+    val preferred: Boolean = false,
+    val subtitleTracks: List<Track> = emptyList(),
+    val audioTracks: List<Track> = emptyList(),
+    val timestamps: List<TimeStamp> = emptyList(),
+    val mpvArgs: List<Pair<String, String>> = emptyList(),
+    val ffmpegStreamArgs: List<Pair<String, String>> = emptyList(),
+    val ffmpegVideoArgs: List<Pair<String, String>> = emptyList(),
+    val internalData: String = "",
+    val initialized: Boolean = false,
+) {
+    @Suppress("unused")
+    val url: String
+        get() = videoUrl
+
+    @Suppress("unused")
+    val quality: String
+        get() = videoTitle
+
+    constructor(
+        url: String,
+        quality: String,
+        videoUrl: String?,
+        headers: Headers? = null,
+        subtitleTracks: List<Track> = emptyList(),
+        audioTracks: List<Track> = emptyList(),
+    ) : this(
+        videoTitle = quality,
+        videoUrl = videoUrl ?: url,
+        headers = headers,
+        subtitleTracks = subtitleTracks,
+        audioTracks = audioTracks,
+    )
+}
+
+class Hoster(
+    val hosterUrl: String = "",
+    val hosterName: String = "",
+    val videoList: List<Video>? = null,
+    val internalData: String = "",
+    val lazy: Boolean = false,
+) {
+    companion object {
+        const val NO_HOSTER_LIST = "no_hoster_list"
+
+        fun List<Video>.toHosterList(): List<Hoster> = listOf(
+            Hoster(
+                hosterUrl = "",
+                hosterName = NO_HOSTER_LIST,
+                videoList = this,
+            ),
+        )
+    }
+}
+
+sealed class AnimeFilter<T>(val name: String, var state: T) {
+    open class Header(name: String) : AnimeFilter<Any>(name, 0)
+    open class Separator(name: String = "") : AnimeFilter<Any>(name, 0)
+    abstract class Select<V>(name: String, val values: Array<V>, state: Int = 0) : AnimeFilter<Int>(name, state)
+    abstract class Text(name: String, state: String = "") : AnimeFilter<String>(name, state)
+    abstract class CheckBox(name: String, state: Boolean = false) : AnimeFilter<Boolean>(name, state)
+    abstract class TriState(name: String, state: Int = STATE_IGNORE) : AnimeFilter<Int>(name, state) {
+        fun isIgnored() = state == STATE_IGNORE
+        fun isIncluded() = state == STATE_INCLUDE
+        fun isExcluded() = state == STATE_EXCLUDE
+
+        companion object {
+            const val STATE_IGNORE = 0
+            const val STATE_INCLUDE = 1
+            const val STATE_EXCLUDE = 2
+        }
+    }
+
+    abstract class Group<V>(name: String, state: List<V>) : AnimeFilter<List<V>>(name, state)
+    abstract class Sort(name: String, val values: Array<String>, state: Selection? = null) :
+        AnimeFilter<Sort.Selection?>(name, state) {
+        data class Selection(val index: Int, val ascending: Boolean)
+    }
+}
+
+data class AnimeFilterList(val list: List<AnimeFilter<*>>) : List<AnimeFilter<*>> by list {
+    constructor(vararg fs: AnimeFilter<*>) : this(if (fs.isNotEmpty()) fs.asList() else emptyList())
+}

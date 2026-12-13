@@ -114,6 +114,8 @@ private data class AutoSkipUndoState(val label: String, val restorePositionMs: L
 fun PlayerScreen(
     animeId: String,
     episodeNumber: Int,
+    providerId: String = "aniliberty",
+    voiceover: String? = null,
     onBack: () -> Unit,
     isInPictureInPicture: Boolean = false,
     onRegisterUserLeaveHint: ((() -> Unit)?) -> Unit = {},
@@ -160,8 +162,8 @@ fun PlayerScreen(
     val latestVideoWidth by rememberUpdatedState(playerState.videoWidth)
     val latestVideoHeight by rememberUpdatedState(playerState.videoHeight)
 
-    LaunchedEffect(animeId, episodeNumber) {
-        viewModel.load(animeId, episodeNumber)
+    LaunchedEffect(animeId, episodeNumber, providerId, voiceover) {
+        viewModel.load(animeId, episodeNumber, providerId, voiceover)
     }
 
     // Синхронизируем сохранённый пресет Anime4K с движком libmpv.

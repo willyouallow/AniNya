@@ -27,6 +27,8 @@ data class PlayerScreenUiState(
     val isLoading: Boolean = true,
     val error: String? = null,
     val anime: Anime? = null,
+    val providerId: String = "aniliberty",
+    val voiceover: String? = null,
     val episodes: List<Episode> = emptyList(),
     val currentEpisode: Episode? = null,
     val availableStreams: List<VideoStream> = emptyList(),
@@ -61,7 +63,7 @@ class PlayerViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(PlayerScreenUiState())
     val uiState: StateFlow<PlayerScreenUiState> = _uiState.asStateFlow()
 
-    private var streamsByEpisode: Map<Int, List<VideoStream>> = emptyMap()
+    private var builtInStreamsByEpisode: Map<Int, List<VideoStream>> = emptyMap()
     private var loadedKey: String? = null
     private var skipLoadJob: Job? = null
 
@@ -80,8 +82,14 @@ class PlayerViewModel @Inject constructor(
             .launchIn(viewModelScope)
     }
 
-    fun load(animeId: String, episodeNumber: Int) {
-        val key = "$animeId:$episodeNumber"
+    fun load(
+        animeId: String,
+        episodeNumber: Int,
+        providerId: String = "aniliberty",
+        voiceover: String? = null,
+    ) {
+        val normalizedProvider = providerId.ifBlank { "aniliberty" }
+        val key = "$animeId:$episodeNumber:$normalizedProvider:${voiceover.orEmpty()}"
         if (loadedKey == key && _uiState.value.activeStream != null) return
         loadedKey = key
 
@@ -90,47 +98,79 @@ class PlayerViewModel @Inject constructor(
             val prefs = settingsRepository.userPreferences.first()
             val savedProgress = catalogRepository.observeEpisodeProgress(animeId).first()
 
-            when (val res = catalogRepository.loadAnimeDetails(animeId)) {
-                is AppResult.Error -> {
-                    _uiState.update { it.copy(isLoading = false, error = res.error.message) }
-                }
-                is AppResult.Success -> {
-                    val bundle = res.data
-                    streamsByEpisode = bundle.streamsByEpisode
-                    val targetEpisode = bundle.episodes.firstOrNull { it.number == episodeNumber }
-                        ?: bundle.episodes.firstOrNull()
-                    if (targetEpisode == null) {
-                        _uiState.update { it.copy(isLoading = false, error = "Серия #$episodeNumber не найдена") }
-                        return@launch
-                    }
-                    val streams = streamsByEpisode[targetEpisode.number].orEmpty()
-                    val selected = streams.firstOrNull()
-                    if (selected == null) {
-                        _uiState.update { it.copy(isLoading = false, error = "Нет доступных HLS-потоков для серии #${targetEpisode.number}") }
-                        return@launch
-                    }
-                    val epProgress = savedProgress[targetEpisode.number]
-                    val startMs = if (epProgress != null && !epProgress.isWatched) epProgress.positionMs else 0L
+            val detailsRes = catalogRepository.loadAnimeDetails(animeId)
+            if (detailsRes is AppResult.Error) {
+                _uiState.update { it.copy(isLoading = false, error = detailsRes.error.message) }
+                return@launch
+            }
+            val bundle = (detailsRes as AppResult.Success).data
+            builtInStreamsByEpisode = bundle.streamsByEpisode
 
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            anime = bundle.anime,
-                            episodes = bundle.episodes,
-                            currentEpisode = targetEpisode,
-                            availableStreams = streams,
-                            activeStream = selected,
-                            resumePositionMs = startMs,
-                            watchedThresholdPercent = prefs.markWatchedThresholdPercent,
-                            preferredAnime4kPreset = prefs.anime4kPreset,
-                            autoSkipOpening = prefs.autoSkipOpening,
-                            autoSkipEnding = prefs.autoSkipEnding,
-                            skipTimes = EpisodeSkipTimes(),
-                        )
+            val sourceEpisodes: List<Episode>
+            if (normalizedProvider == "aniliberty") {
+                sourceEpisodes = bundle.episodes
+            } else {
+                when (val srcRes = catalogRepository.loadProviderSource(bundle.anime, normalizedProvider, voiceover)) {
+                    is AppResult.Error -> {
+                        _uiState.update { it.copy(isLoading = false, error = srcRes.error.message) }
+                        return@launch
                     }
-                    loadSkipTimes(targetEpisode, bundle.anime.malId)
+                    is AppResult.Success -> {
+                        sourceEpisodes = srcRes.data.episodes
+                    }
                 }
             }
+
+            val targetEpisode = sourceEpisodes.firstOrNull { it.number == episodeNumber }
+                ?: sourceEpisodes.firstOrNull()
+            if (targetEpisode == null) {
+                _uiState.update { it.copy(isLoading = false, error = "Серия #$episodeNumber не найдена") }
+                return@launch
+            }
+
+            val streamsRes = catalogRepository.loadStreamsForEpisode(
+                anime = bundle.anime,
+                providerId = normalizedProvider,
+                episodeNumber = targetEpisode.number,
+                voiceover = voiceover,
+                builtInStreamsCache = builtInStreamsByEpisode,
+            )
+            if (streamsRes is AppResult.Error) {
+                _uiState.update { it.copy(isLoading = false, error = streamsRes.error.message) }
+                return@launch
+            }
+            val streams = (streamsRes as AppResult.Success).data
+            val selected = streams.firstOrNull()
+            if (selected == null) {
+                _uiState.update { it.copy(isLoading = false, error = "Нет доступных потоков для серии #${targetEpisode.number}") }
+                return@launch
+            }
+
+            val epProgress = savedProgress[targetEpisode.number]
+            val startMs = if (epProgress != null && !epProgress.isWatched) epProgress.positionMs else 0L
+
+            // Подхватываем таймкоды OP/ED из AniLiberty даже если смотрим через стороннее расширение!
+            val skipEpisode = bundle.episodes.firstOrNull { it.number == targetEpisode.number } ?: targetEpisode
+
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    anime = bundle.anime,
+                    providerId = normalizedProvider,
+                    voiceover = voiceover ?: selected.voiceover,
+                    episodes = sourceEpisodes,
+                    currentEpisode = targetEpisode,
+                    availableStreams = streams,
+                    activeStream = selected,
+                    resumePositionMs = startMs,
+                    watchedThresholdPercent = prefs.markWatchedThresholdPercent,
+                    preferredAnime4kPreset = prefs.anime4kPreset,
+                    autoSkipOpening = prefs.autoSkipOpening,
+                    autoSkipEnding = prefs.autoSkipEnding,
+                    skipTimes = EpisodeSkipTimes(),
+                )
+            }
+            loadSkipTimes(skipEpisode, bundle.anime.malId)
         }
     }
 
@@ -205,21 +245,45 @@ class PlayerViewModel @Inject constructor(
 
     private fun switchToEpisode(target: Episode) {
         val st = _uiState.value
-        val streams = streamsByEpisode[target.number].orEmpty()
+        val anime = st.anime ?: return
         val preferredQuality = st.activeStream?.quality
-        val nextStream = streams.firstOrNull { it.quality == preferredQuality } ?: streams.firstOrNull() ?: return
 
-        loadedKey = "${st.anime?.id}:${target.number}"
-        _uiState.update {
-            it.copy(
-                currentEpisode = target,
-                availableStreams = streams,
-                activeStream = nextStream,
-                resumePositionMs = 0L,
-                skipTimes = EpisodeSkipTimes(),
-            )
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, error = null) }
+            when (
+                val streamsRes = catalogRepository.loadStreamsForEpisode(
+                    anime = anime,
+                    providerId = st.providerId,
+                    episodeNumber = target.number,
+                    voiceover = st.voiceover,
+                    builtInStreamsCache = builtInStreamsByEpisode,
+                )
+            ) {
+                is AppResult.Error -> {
+                    _uiState.update { it.copy(isLoading = false, error = streamsRes.error.message) }
+                }
+                is AppResult.Success -> {
+                    val streams = streamsRes.data
+                    val nextStream = streams.firstOrNull { it.quality == preferredQuality } ?: streams.firstOrNull()
+                    if (nextStream == null) {
+                        _uiState.update { it.copy(isLoading = false, error = "Нет потоков для серии #${target.number}") }
+                        return@launch
+                    }
+                    loadedKey = "${anime.id}:${target.number}:${st.providerId}:${st.voiceover.orEmpty()}"
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            currentEpisode = target,
+                            availableStreams = streams,
+                            activeStream = nextStream,
+                            resumePositionMs = 0L,
+                            skipTimes = EpisodeSkipTimes(),
+                        )
+                    }
+                    loadSkipTimes(target, anime.malId)
+                }
+            }
         }
-        loadSkipTimes(target, st.anime?.malId)
     }
 
     private fun loadSkipTimes(

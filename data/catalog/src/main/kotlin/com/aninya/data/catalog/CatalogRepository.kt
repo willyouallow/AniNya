@@ -6,9 +6,12 @@ import com.aninya.core.database.dao.AnimeDao
 import com.aninya.core.database.dao.ContinueWatchingRow
 import com.aninya.core.database.dao.EpisodeProgressDao
 import com.aninya.core.database.dao.LibraryDao
+import com.aninya.core.database.dao.SourceMappingDao
 import com.aninya.core.database.entity.AnimeEntity
 import com.aninya.core.database.entity.EpisodeProgressEntity
 import com.aninya.core.database.entity.LibraryEntryEntity
+import com.aninya.core.database.entity.SourceTitleMappingEntity
+import com.aninya.core.datastore.SettingsRepository
 import com.aninya.core.model.Anime
 import com.aninya.core.model.Episode
 import com.aninya.core.model.EpisodeProgress
@@ -17,7 +20,13 @@ import com.aninya.core.model.VideoStream
 import com.aninya.core.model.VoiceoverOption
 import com.aninya.core.model.WatchStatus
 import com.aninya.provider.aniliberty.AniLibertyApi
+import com.aninya.provider.api.AnimeProvider
+import com.aninya.provider.api.ExtensionManager
+import com.aninya.provider.api.ProviderSearchHit
+import com.aninya.provider.api.SourceTitleMatcher
+import com.aninya.provider.api.VoiceoverExtractor
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -27,6 +36,23 @@ import javax.inject.Singleton
 data class ContinueWatchingItem(
     val anime: Anime,
     val progress: EpisodeProgress,
+)
+
+data class ProviderSummary(
+    val id: String,
+    val displayName: String,
+    val isBuiltIn: Boolean,
+)
+
+data class ProviderSourceBundle(
+    val providerId: String,
+    val providerName: String,
+    val remoteUrl: String,
+    val matchedRemoteTitle: String?,
+    val isManualMapping: Boolean,
+    val episodes: List<Episode>,
+    val voiceovers: List<VoiceoverOption>,
+    val streamsByEpisode: Map<Int, List<VideoStream>> = emptyMap(),
 )
 
 data class AnimeDetailsBundle(
@@ -40,11 +66,33 @@ data class AnimeDetailsBundle(
 class CatalogRepository @Inject constructor(
     private val aniLibertyApi: AniLibertyApi,
     private val aniListClient: AniListClient,
+    private val extensionManager: ExtensionManager,
+    private val settingsRepository: SettingsRepository,
     private val animeDao: AnimeDao,
     private val libraryDao: LibraryDao,
     private val episodeProgressDao: EpisodeProgressDao,
+    private val sourceMappingDao: SourceMappingDao,
     private val json: Json,
 ) {
+    fun observeAvailableProviders(): Flow<List<ProviderSummary>> =
+        extensionManager.activeProviders.map { dynamic ->
+            buildList {
+                add(
+                    ProviderSummary(
+                        id = AniLibertyApi.PROVIDER_ID,
+                        displayName = AniLibertyApi.STUDIO_NAME,
+                        isBuiltIn = true,
+                    ),
+                )
+                dynamic.forEach { p ->
+                    add(ProviderSummary(id = p.id, displayName = p.displayName, isBuiltIn = p.isBuiltIn))
+                }
+            }
+        }
+
+    fun getDynamicProvider(providerId: String): AnimeProvider? =
+        extensionManager.activeProviders.value.firstOrNull { it.id == providerId }
+
     suspend fun loadLatestReleases(limit: Int = 20): AppResult<List<Anime>> {
         val result = aniLibertyApi.getLatestReleases(limit)
         if (result is AppResult.Success) {
@@ -130,6 +178,143 @@ class CatalogRepository @Inject constructor(
         }
     }
 
+    /**
+     * Загружает серии и список студий озвучки для выбранного источника (встроенный AniLiberty или Aniyomi-расширение).
+     * Для сторонних расширений использует кэш `source_title_mapping` или авто-матчинг `SourceTitleMatcher`.
+     */
+    suspend fun loadProviderSource(
+        anime: Anime,
+        providerId: String,
+        preferredVoiceover: String? = null,
+    ): AppResult<ProviderSourceBundle> {
+        if (providerId == AniLibertyApi.PROVIDER_ID) {
+            return when (val details = loadAnimeDetails(anime.id)) {
+                is AppResult.Error -> details
+                is AppResult.Success -> AppResult.Success(
+                    ProviderSourceBundle(
+                        providerId = AniLibertyApi.PROVIDER_ID,
+                        providerName = AniLibertyApi.STUDIO_NAME,
+                        remoteUrl = anime.anilibertyId?.toString() ?: anime.id,
+                        matchedRemoteTitle = anime.titleRu,
+                        isManualMapping = false,
+                        episodes = details.data.episodes,
+                        voiceovers = details.data.voiceovers,
+                        streamsByEpisode = details.data.streamsByEpisode,
+                    ),
+                )
+            }
+        }
+
+        val provider = getDynamicProvider(providerId)
+            ?: return AppResult.Error(AppError.ProviderUnavailable(providerId, "Расширение недоступно или не подтверждено"))
+
+        val existingMapping = sourceMappingDao.getMapping(anime.id, providerId)
+        val mapping = if (existingMapping != null) {
+            existingMapping
+        } else {
+            val queries = listOfNotNull(anime.titleRu, anime.titleEn, anime.titleRomaji)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+
+            var bestHit: ProviderSearchHit? = null
+            for (query in queries) {
+                val hits = (provider.search(query) as? AppResult.Success)?.data.orEmpty()
+                bestHit = SourceTitleMatcher.findBestMatch(anime, hits)
+                if (bestHit != null) break
+            }
+            if (bestHit == null) {
+                return AppResult.Error(
+                    AppError.ProviderUnavailable(
+                        providerId = providerId,
+                        message = "Не найдено автосовпадение в ${provider.displayName}. Используй «Привязать вручную».",
+                    ),
+                )
+            }
+            SourceTitleMappingEntity(
+                animeId = anime.id,
+                providerId = providerId,
+                remoteUrl = bestHit.remoteIdOrUrl,
+                remoteTitle = bestHit.title,
+                isManualOverride = false,
+                matchedAt = System.currentTimeMillis(),
+            ).also { sourceMappingDao.upsert(it) }
+        }
+
+        val priority = settingsRepository.userPreferences.first().voiceoverPriority
+        val rawVoiceovers = (provider.getVoiceovers(mapping.remoteUrl) as? AppResult.Success)?.data.orEmpty()
+        val sortedVoiceovers = VoiceoverExtractor.sortByUserPriority(rawVoiceovers, priority)
+        val activeVoice = preferredVoiceover?.takeIf { pref ->
+            sortedVoiceovers.any { it.studioName.equals(pref, ignoreCase = true) }
+        } ?: sortedVoiceovers.firstOrNull()?.studioName
+
+        return when (val episodesRes = provider.getEpisodes(anime.id, mapping.remoteUrl, activeVoice)) {
+            is AppResult.Error -> episodesRes
+            is AppResult.Success -> AppResult.Success(
+                ProviderSourceBundle(
+                    providerId = providerId,
+                    providerName = provider.displayName,
+                    remoteUrl = mapping.remoteUrl,
+                    matchedRemoteTitle = mapping.remoteTitle,
+                    isManualMapping = mapping.isManualOverride,
+                    episodes = episodesRes.data,
+                    voiceovers = sortedVoiceovers,
+                ),
+            )
+        }
+    }
+
+    suspend fun searchProviderCandidates(
+        providerId: String,
+        query: String,
+    ): AppResult<List<ProviderSearchHit>> {
+        val provider = getDynamicProvider(providerId)
+            ?: return AppResult.Error(AppError.ProviderUnavailable(providerId, "Источник не найден"))
+        return provider.search(query)
+    }
+
+    suspend fun saveManualSourceMapping(
+        animeId: String,
+        providerId: String,
+        hit: ProviderSearchHit,
+    ) {
+        sourceMappingDao.upsert(
+            SourceTitleMappingEntity(
+                animeId = animeId,
+                providerId = providerId,
+                remoteUrl = hit.remoteIdOrUrl,
+                remoteTitle = hit.title,
+                isManualOverride = true,
+                matchedAt = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    suspend fun loadStreamsForEpisode(
+        anime: Anime,
+        providerId: String,
+        episodeNumber: Int,
+        voiceover: String?,
+        builtInStreamsCache: Map<Int, List<VideoStream>> = emptyMap(),
+    ): AppResult<List<VideoStream>> {
+        if (providerId == AniLibertyApi.PROVIDER_ID) {
+            val cached = builtInStreamsCache[episodeNumber].orEmpty()
+            if (cached.isNotEmpty()) return AppResult.Success(cached)
+            return when (val details = loadAnimeDetails(anime.id)) {
+                is AppResult.Error -> details
+                is AppResult.Success -> AppResult.Success(details.data.streamsByEpisode[episodeNumber].orEmpty())
+            }
+        }
+        val provider = getDynamicProvider(providerId)
+            ?: return AppResult.Error(AppError.ProviderUnavailable(providerId, "Расширение недоступно"))
+        val mapping = sourceMappingDao.getMapping(anime.id, providerId)
+            ?: return when (val bound = loadProviderSource(anime, providerId, voiceover)) {
+                is AppResult.Error -> bound
+                is AppResult.Success -> provider.getStreams(bound.data.remoteUrl, episodeNumber, voiceover)
+            }
+        return provider.getStreams(mapping.remoteUrl, episodeNumber, voiceover)
+    }
+
     suspend fun updateSeedColor(animeId: String, seedColorArgb: Int) {
         val existing = animeDao.getById(animeId) ?: return
         if (existing.seedColorArgb != seedColorArgb) {
@@ -157,7 +342,12 @@ class CatalogRepository @Inject constructor(
             }
         }
 
-    suspend fun setWatchStatus(anime: Anime, status: WatchStatus?) {
+    suspend fun setWatchStatus(
+        anime: Anime,
+        status: WatchStatus?,
+        preferredProviderId: String = AniLibertyApi.PROVIDER_ID,
+        preferredVoiceover: String = AniLibertyApi.STUDIO_NAME,
+    ) {
         animeDao.upsert(anime.toEntity())
         if (status == null) {
             libraryDao.delete(anime.id)
@@ -167,8 +357,8 @@ class CatalogRepository @Inject constructor(
                 LibraryEntryEntity(
                     animeId = anime.id,
                     status = status,
-                    preferredProviderId = AniLibertyApi.PROVIDER_ID,
-                    preferredVoiceover = AniLibertyApi.STUDIO_NAME,
+                    preferredProviderId = preferredProviderId,
+                    preferredVoiceover = preferredVoiceover,
                     updatedAt = now,
                 ),
             )

@@ -76,6 +76,13 @@ import com.aninya.core.model.EpisodeProgress
 import com.aninya.core.model.WatchStatus
 import java.util.Locale
 
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.window.Dialog
+import com.aninya.provider.api.ProviderSearchHit
+
 private val WATCH_STATUS_LABELS = mapOf(
     WatchStatus.WATCHING to "Смотрю",
     WatchStatus.PLANNED to "В планах",
@@ -89,7 +96,7 @@ private val WATCH_STATUS_LABELS = mapOf(
 fun DetailsScreen(
     animeId: String,
     onBack: () -> Unit,
-    onWatchEpisode: (animeId: String, episodeNumber: Int) -> Unit,
+    onWatchEpisode: (animeId: String, episodeNumber: Int, providerId: String, voiceover: String) -> Unit,
     viewModel: DetailsViewModel = hiltViewModel(),
 ) {
     LaunchedEffect(animeId) {
@@ -132,9 +139,14 @@ fun DetailsScreen(
                         anime = anime,
                         state = state,
                         onBack = onBack,
-                        onWatchEpisode = { epNum -> onWatchEpisode(anime.id, epNum) },
+                        onWatchEpisode = { epNum ->
+                            onWatchEpisode(anime.id, epNum, state.selectedProviderId, state.selectedVoiceover)
+                        },
                         onSelectTab = viewModel::selectTab,
+                        onSelectProvider = viewModel::selectProvider,
                         onSelectVoiceover = viewModel::selectVoiceover,
+                        onSearchManualBind = viewModel::searchManualBind,
+                        onBindManualMatch = viewModel::bindManualMatch,
                         onSetWatchStatus = viewModel::setWatchStatus,
                         onPosterColorExtracted = viewModel::onPosterColorExtracted,
                     )
@@ -152,11 +164,28 @@ private fun DetailsContent(
     onBack: () -> Unit,
     onWatchEpisode: (Int) -> Unit,
     onSelectTab: (DetailsTab) -> Unit,
+    onSelectProvider: (String) -> Unit,
     onSelectVoiceover: (String) -> Unit,
+    onSearchManualBind: (String) -> Unit,
+    onBindManualMatch: (ProviderSearchHit) -> Unit,
     onSetWatchStatus: (WatchStatus?) -> Unit,
     onPosterColorExtracted: (Int) -> Unit,
 ) {
     var statusMenuExpanded by remember { mutableStateOf(false) }
+    var manualBindDialogOpen by remember { mutableStateOf(false) }
+
+    if (manualBindDialogOpen) {
+        ManualBindDialog(
+            initialQuery = anime.titleRu,
+            state = state,
+            onSearch = onSearchManualBind,
+            onSelectHit = { hit ->
+                manualBindDialogOpen = false
+                onBindManualMatch(hit)
+            },
+            onDismiss = { manualBindDialogOpen = false },
+        )
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -326,15 +355,107 @@ private fun DetailsContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 if (state.episodes.isNotEmpty()) {
                     val nextEp = state.nextEpisodeToWatch
                     AniNyaWatchPillButton(
-                        text = "Смотреть $nextEp серию",
+                        text = "Смотреть $nextEp серию (${state.selectedVoiceover})",
                         onClick = { onWatchEpisode(nextEp) },
                         modifier = Modifier.fillMaxWidth(),
                     )
+                }
+
+                // Матрица «Источник × Озвучка»
+                if (state.availableProviders.size > 1) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "Источник",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (state.isExternalProviderSelected) {
+                            OutlinedButton(
+                                onClick = {
+                                    manualBindDialogOpen = true
+                                    onSearchManualBind(anime.titleRu)
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            ) {
+                                Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Привязать вручную", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        state.availableProviders.forEach { provider ->
+                            FilterChip(
+                                selected = state.selectedProviderId == provider.id,
+                                onClick = { onSelectProvider(provider.id) },
+                                label = { Text(provider.displayName) },
+                            )
+                        }
+                    }
+                }
+
+                if (state.isExternalProviderSelected && state.matchedRemoteTitle != null) {
+                    Text(
+                        text = (if (state.isManualMapping) "Привязано вручную: " else "Автосовпадение: ") + state.matchedRemoteTitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+
+                if (state.isSwitchingSource) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text(
+                            text = "Загружаем серии из источника…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                state.sourceError?.let { srcErr ->
+                    Card(
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = srcErr,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AniNyaTokens.OpeningAmber,
+                            )
+                            if (state.isExternalProviderSelected) {
+                                Button(
+                                    onClick = {
+                                        manualBindDialogOpen = true
+                                        onSearchManualBind(anime.titleRu)
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                ) {
+                                    Text("Найти и привязать вручную")
+                                }
+                            }
+                        }
+                    }
                 }
 
                 if (state.voiceovers.isNotEmpty()) {
@@ -544,3 +665,100 @@ private fun EpisodeRowCard(
         }
     }
 }
+
+@Composable
+private fun ManualBindDialog(
+    initialQuery: String,
+    state: DetailsUiState,
+    onSearch: (String) -> Unit,
+    onSelectHit: (ProviderSearchHit) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var query by remember(initialQuery) { mutableStateOf(initialQuery) }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Привязать тайтл вручную",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        label = { Text("Поиск в источнике") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = { onSearch(query) }, enabled = query.isNotBlank() && !state.manualBindSearching) {
+                        Icon(Icons.Rounded.Search, contentDescription = "Найти")
+                    }
+                }
+                if (state.manualBindSearching) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                    }
+                }
+                state.manualBindError?.let { err ->
+                    Text(err, style = MaterialTheme.typography.bodySmall, color = AniNyaTokens.OpeningAmber)
+                }
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(240.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(state.manualBindHits, key = { it.remoteIdOrUrl }) { hit ->
+                        Card(
+                            shape = RoundedCornerShape(12.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectHit(hit) },
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                Text(
+                                    text = hit.title,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                hit.year?.let { year ->
+                                    Text(
+                                        text = year.toString(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.align(Alignment.End),
+                ) {
+                    Text("Закрыть")
+                }
+            }
+        }
+    }
+}
+
