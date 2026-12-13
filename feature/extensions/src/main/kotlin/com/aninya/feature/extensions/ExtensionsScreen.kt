@@ -2,6 +2,7 @@ package com.aninya.feature.extensions
 
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -86,6 +88,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 
+private const val REPO_WEB_SEARCH_URL =
+    "https://www.google.com/search?q=aniyomi+extensions+repo+index.min.json"
+
 @Composable
 fun ExtensionsScreen(
     onBack: () -> Unit,
@@ -98,21 +103,30 @@ fun ExtensionsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    // Пересканируем установленные APK каждый раз при возврате из системного установщика.
-    DisposableEffect(lifecycleOwner) {
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var repoInput by rememberSaveable { mutableStateOf("") }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var langFilter by rememberSaveable { mutableStateOf("ru") }
+    var detectedClipboardRepo by remember { mutableStateOf<String?>(null) }
+    var dismissedClipboardRepo by rememberSaveable { mutableStateOf<String?>(null) }
+
+    // Пересканируем установленные APK и проверяем буфер обмена на ссылку репозитория при возврате из браузера.
+    DisposableEffect(lifecycleOwner, state.repos) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshAll()
+                val candidate = extractRepoUrlFromClipboard(context)
+                val alreadyAdded = candidate != null && state.repos.any { it.indexUrl.equals(candidate, ignoreCase = true) }
+                detectedClipboardRepo = if (candidate != null && !alreadyAdded && candidate != dismissedClipboardRepo) {
+                    candidate
+                } else {
+                    null
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
-    var repoInput by rememberSaveable { mutableStateOf("") }
-    var searchQuery by rememberSaveable { mutableStateOf("") }
-    var langFilter by rememberSaveable { mutableStateOf("ru") }
 
     // Установка локального .apk расширения с телефона
     val localApkPicker = rememberLauncherForActivityResult(
@@ -128,11 +142,20 @@ fun ExtensionsScreen(
         }
     }
 
+    val openRepoSearchInBrowser: () -> Unit = {
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(REPO_WEB_SEARCH_URL)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }
+    }
+
     // 1-кликовое подтверждение диплинка aniyomi://add-repo?url=...
     if (!pendingRepoUrl.isNullOrBlank() && state.isSupported) {
         AlertDialog(
             onDismissRequest = onConsumePendingRepoUrl,
-            title = { Text("Добавить репозиторий расширений?") },
+            title = { Text("Добавить каталог расширений?") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
@@ -145,7 +168,7 @@ fun ExtensionsScreen(
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Text(
-                        text = "Добавляйте только те репозитории, которым доверяете.",
+                        text = "Добавляй только те каталоги, которым доверяешь.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -204,6 +227,55 @@ fun ExtensionsScreen(
                 }
             }
 
+            // Автоподхват скопированной ссылки на каталог из буфера обмена (после возврата из браузера)
+            detectedClipboardRepo?.let { clipUrl ->
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "📋 Найдена ссылка на каталог в буфере обмена",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                        Text(
+                            text = clipUrl,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    viewModel.addRepo(clipUrl)
+                                    detectedClipboardRepo = null
+                                    selectedTab = 0
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                            ) {
+                                Text("Подключить в 1 клик")
+                            }
+                            TextButton(
+                                onClick = {
+                                    dismissedClipboardRepo = clipUrl
+                                    detectedClipboardRepo = null
+                                },
+                            ) {
+                                Text("Скрыть")
+                            }
+                        }
+                    }
+                }
+            }
+
             state.statusMessage?.let { msg ->
                 Card(
                     shape = RoundedCornerShape(14.dp),
@@ -246,12 +318,17 @@ fun ExtensionsScreen(
                     onUntrust = viewModel::untrustExtension,
                     onInstall = viewModel::installExtension,
                     onUninstall = viewModel::uninstallExtension,
+                    onFindReposInBrowser = openRepoSearchInBrowser,
+                    onPickLocalApk = {
+                        localApkPicker.launch(arrayOf("application/vnd.android.package-archive", "*/*"))
+                    },
                     onOpenReposTab = { selectedTab = 1 },
                 )
                 1 -> ReposTab(
                     state = state,
                     repoInput = repoInput,
                     onRepoInputChange = { repoInput = it },
+                    onFindReposInBrowser = openRepoSearchInBrowser,
                     onPasteClipboard = {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                         val pasted = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
@@ -290,6 +367,8 @@ private fun ExtensionsListTab(
     onUntrust: (InstalledExtension) -> Unit,
     onInstall: (AvailableExtension) -> Unit,
     onUninstall: (String) -> Unit,
+    onFindReposInBrowser: () -> Unit,
+    onPickLocalApk: () -> Unit,
     onOpenReposTab: () -> Unit,
 ) {
     if (!state.isSupported) {
@@ -345,46 +424,74 @@ private fun ExtensionsListTab(
             }
         }
 
-        item(key = "hdr_available") {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "Доступные из репозиториев",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-            )
-        }
-
         if (state.repos.isEmpty()) {
             item(key = "no_repos") {
                 Card(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(20.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(
-                            text = "Репозитории расширений ещё не подключены.",
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = "Как добавить любые озвучки (AniDUB, Dream Cast, Studio Band, субтитры)",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                         )
                         Text(
-                            text = "Добавь URL пользовательского репозитория расширений (index.min.json) на вкладке «Репозитории».",
+                            text = "1. Нажми «Найти каталоги расширений» — откроется поиск каталогов Aniyomi в браузере.\n" +
+                                "2. Открой любой каталог и нажми «Add to Aniyomi» (или скопируй ссылку на .json и вернись сюда — AniNya сама предложит подключить её в 1 клик!).\n" +
+                                "3. Установи нужные русские источники из списка и нажми «Включить».",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Button(onClick = onOpenReposTab, shape = RoundedCornerShape(999.dp)) {
-                            Text("Перейти к репозиториям")
+                        Button(
+                            onClick = onFindReposInBrowser,
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.size(6.dp))
+                            Text("Найти каталоги расширений")
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            FilledTonalButton(
+                                onClick = onOpenReposTab,
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Вставить ссылку", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = onPickLocalApk,
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.size(4.dp))
+                                Text("Из .apk", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
                 }
             }
         } else {
+            item(key = "hdr_available") {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Доступные из каталогов",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                )
+            }
             item(key = "search_bar") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = onSearchChange,
-                        label = { Text("Поиск расширения по названию или пакету") },
+                        label = { Text("Поиск расширения по названию") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -451,7 +558,7 @@ private fun InstalledExtensionCard(
                             style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
                         )
                         Text(
-                            text = "v${ext.versionName} • ${ext.lang.uppercase()} • SHA256: ${ext.signatureSha256.take(12)}…",
+                            text = "v${ext.versionName} • ${ext.lang.uppercase()}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -480,13 +587,13 @@ private fun InstalledExtensionCard(
                             modifier = Modifier.size(16.dp),
                         )
                         Text(
-                            text = "Требует подтверждения подписи",
-                            style = MaterialTheme.typography.labelMedium,
+                            text = "Нажми «Включить», чтобы озвучки появились в аниме",
+                            style = MaterialTheme.typography.labelSmall,
                             color = AniNyaTokens.OpeningAmber,
                         )
                     }
                     Button(onClick = onTrust, shape = RoundedCornerShape(999.dp)) {
-                        Text("Доверять")
+                        Text("Включить")
                     }
                 }
             } else if (ext.loadError != null) {
@@ -592,6 +699,7 @@ private fun ReposTab(
     state: ExtensionsUiState,
     repoInput: String,
     onRepoInputChange: (String) -> Unit,
+    onFindReposInBrowser: () -> Unit,
     onPasteClipboard: () -> Unit,
     onAddRepo: (String) -> Unit,
     onPickLocalApk: () -> Unit,
@@ -609,19 +717,28 @@ private fun ReposTab(
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "Как добавить любые озвучки за 30 секунд",
+                        text = "Где взять расширения с озвучками?",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                     )
                     Text(
-                        text = "1. Найди любой сторонний репозиторий Aniyomi (index.min.json) и нажми на сайте «Add to Aniyomi» — AniNya перехватит ссылку автоматически.\n" +
-                            "2. Либо вставь URL ниже или выбери скачанный .apk расширения с телефона.\n" +
-                            "3. Установи нужное расширение и нажми «Доверять» — все его озвучки появятся прямо в карточках аниме.",
+                        text = "1. Нажми «Найти каталоги в браузере» и открой любой каталог расширений Aniyomi.\n" +
+                            "2. Нажми там «Add to Aniyomi» — либо скопируй ссылку на .json и вернись в AniNya (мы сами предложим подключить её в 1 клик).\n" +
+                            "3. Установи русские источники (RU) и нажми «Включить».",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    Button(
+                        onClick = onFindReposInBrowser,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text("Найти каталоги в браузере")
+                    }
                 }
             }
         }
@@ -821,4 +938,19 @@ private fun copyPickedApkToCache(context: Context, uri: Uri): File? = runCatchin
         FileOutputStream(outFile).use { output -> input.copyTo(output) }
     } ?: return null
     outFile
+}.getOrNull()
+
+private fun extractRepoUrlFromClipboard(context: Context): String? = runCatching {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+    val text = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+    if (text.isBlank()) return null
+    val uri = Uri.parse(text)
+    val scheme = uri.scheme?.lowercase().orEmpty()
+    when {
+        (scheme == "aniyomi" || scheme == "tachiyomi" || scheme == "aninya") && uri.host == "add-repo" ->
+            uri.getQueryParameter("url")?.trim()?.takeIf { it.startsWith("http") }
+        (scheme == "https" || scheme == "http") && text.contains(".json", ignoreCase = true) ->
+            text.takeIf { it.length <= 512 && !it.contains(' ') }
+        else -> null
+    }
 }.getOrNull()
