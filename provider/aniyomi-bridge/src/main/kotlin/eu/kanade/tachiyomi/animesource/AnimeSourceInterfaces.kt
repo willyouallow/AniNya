@@ -16,6 +16,7 @@ interface AnimeSource {
     suspend fun getEpisodeList(anime: SAnime): List<SEpisode>
     suspend fun getSeasonList(anime: SAnime): List<SAnime> = emptyList()
     suspend fun getHosterList(episode: SEpisode): List<Hoster> = emptyList()
+    suspend fun getVideoList(episode: SEpisode): List<Video> = emptyList()
     suspend fun getVideoList(hoster: Hoster): List<Video> = emptyList()
 }
 

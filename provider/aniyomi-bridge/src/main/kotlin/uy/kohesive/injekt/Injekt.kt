@@ -14,7 +14,6 @@ import java.util.concurrent.ConcurrentHashMap
  * через который Aniyomi-расширения (в т.ч. keiyoushi/utils) получают Application,
  * NetworkHelper, kotlinx.serialization.json.Json и ProtoBuf.
  */
-@JvmField
 val Injekt: InjektScope = DefaultInjektScope()
 
 inline fun <reified T : Any> injectLazy(): Lazy<T> = lazy { Injekt.get(fullType<T>()) }

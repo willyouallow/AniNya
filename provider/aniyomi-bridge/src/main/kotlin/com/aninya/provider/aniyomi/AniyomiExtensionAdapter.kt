@@ -126,14 +126,27 @@ class AniyomiExtensionAdapter(
         } ?: matchingEpisodes.firstOrNull()
             ?: return@safeCall emptyList()
 
-        val hosters = source.getHosterList(targetEpisode)
+        val hosters = runCatching { source.getHosterList(targetEpisode) }.getOrDefault(emptyList())
+        val fallbackDirectVideos = if (hosters.isEmpty()) {
+            runCatching { source.getVideoList(targetEpisode) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val effectiveHosters = if (hosters.isNotEmpty()) {
+            hosters
+        } else if (fallbackDirectVideos.isNotEmpty()) {
+            with(Hoster) { fallbackDirectVideos.toHosterList() }
+        } else {
+            emptyList()
+        }
+
         val allStreams = mutableListOf<VideoStream>()
         val sourceHeaders = (source as? AnimeHttpSource)?.headers?.toMultimap()
             ?.mapValues { (_, values) -> values.lastOrNull().orEmpty() }
             .orEmpty()
 
         val httpSource = source as? AnimeHttpSource
-        for (hoster in hosters) {
+        for (hoster in effectiveHosters) {
             val videos = runCatching { source.getVideoList(hoster) }.getOrDefault(emptyList())
             for (video in videos) {
                 val resolved = if (httpSource != null && !video.initialized && video.videoUrl.isBlank()) {
@@ -200,6 +213,9 @@ class AniyomiExtensionAdapter(
         }.fold(
             onSuccess = { AppResult.Success(it) },
             onFailure = { err ->
+                runCatching {
+                    android.util.Log.w("AniyomiAdapter", "Error during $operation in ${source.name} ($pkg)", err)
+                }
                 AppResult.Error(
                     AppError.ProviderUnavailable(
                         providerId = id,

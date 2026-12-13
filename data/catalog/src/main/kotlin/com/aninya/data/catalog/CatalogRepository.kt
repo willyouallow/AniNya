@@ -409,12 +409,24 @@ class CatalogRepository @Inject constructor(
                 .distinct()
 
             var bestHit: ProviderSearchHit? = null
+            var lastSearchError: AppError? = null
+            var hadAnySuccess = false
             for (query in queries) {
-                val hits = (provider.search(query) as? AppResult.Success)?.data.orEmpty()
-                bestHit = SourceTitleMatcher.findBestMatch(anime, hits)
-                if (bestHit != null) break
+                when (val searchRes = provider.search(query)) {
+                    is AppResult.Success -> {
+                        hadAnySuccess = true
+                        bestHit = SourceTitleMatcher.findBestMatch(anime, searchRes.data)
+                        if (bestHit != null) break
+                    }
+                    is AppResult.Error -> {
+                        lastSearchError = searchRes.error
+                    }
+                }
             }
             if (bestHit == null) {
+                if (!hadAnySuccess && lastSearchError != null) {
+                    return AppResult.Error(lastSearchError)
+                }
                 return AppResult.Error(
                     AppError.ProviderUnavailable(
                         providerId = providerId,

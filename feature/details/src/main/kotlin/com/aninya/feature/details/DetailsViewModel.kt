@@ -141,11 +141,13 @@ class DetailsViewModel @Inject constructor(
     private var scanVoiceoversJob: Job? = null
     private var userManuallyPickedVoiceover: Boolean = false
     private var voiceoverPriorityOrder: List<String> = emptyList()
+    private var scannedExternalProviderIds: Set<String> = emptySet()
 
     fun load(animeId: String) {
         if (loadedAnimeId == animeId && _uiState.value.anime != null) return
         loadedAnimeId = animeId
         userManuallyPickedVoiceover = false
+        scannedExternalProviderIds = emptySet()
 
         observeJob?.cancel()
         observeJob = viewModelScope.launch {
@@ -197,6 +199,19 @@ class DetailsViewModel @Inject constructor(
                         animeCollectionIds = colsPair.second,
                     )
                 }
+                val loadedAnime = _uiState.value.anime
+                val externalNow = obs.providers.filter { !it.isBuiltIn }
+                val externalIds = externalNow.map { it.id }.toSet()
+                if (loadedAnime != null && externalNow.isNotEmpty() && externalIds != scannedExternalProviderIds) {
+                    scannedExternalProviderIds = externalIds
+                    val builtInOnly = _uiState.value.unifiedVoiceovers.filter { it.isBuiltIn }
+                    scanAllExternalVoiceovers(
+                        anime = loadedAnime,
+                        externalProviders = externalNow,
+                        builtInChoices = builtInOnly,
+                        autoSwitchIfNeeded = !userManuallyPickedVoiceover,
+                    )
+                }
             }
         }
 
@@ -239,6 +254,7 @@ class DetailsViewModel @Inject constructor(
                         )
                     }
                     if (externalProviders.isNotEmpty()) {
+                        scannedExternalProviderIds = externalProviders.map { it.id }.toSet()
                         scanAllExternalVoiceovers(
                             anime = bundle.anime,
                             externalProviders = externalProviders,

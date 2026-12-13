@@ -88,8 +88,21 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
     protected open fun seasonListRequest(anime: SAnime): Request = GET(baseUrl + anime.url, headers)
     protected open fun seasonListParse(response: Response): List<SAnime> = emptyList()
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> =
-        client.newCall(hosterListRequest(episode)).awaitSuccess().let(::hosterListParse)
+    override suspend fun getVideoList(episode: SEpisode): List<Video> =
+        client.newCall(videoListRequest(episode)).awaitSuccess()
+            .let(::videoListParse)
+            .sortVideos()
+
+    protected open fun videoListRequest(episode: SEpisode): Request = GET(baseUrl + episode.url, headers)
+    protected open fun videoListParse(response: Response): List<Video> = emptyList()
+
+    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+        val directVideos = runCatching { getVideoList(episode) }.getOrDefault(emptyList())
+        if (directVideos.isNotEmpty()) {
+            return with(Hoster) { directVideos.toHosterList() }
+        }
+        return client.newCall(hosterListRequest(episode)).awaitSuccess().let(::hosterListParse)
+    }
 
     protected open fun hosterListRequest(episode: SEpisode): Request = GET(baseUrl + episode.url, headers)
     protected open fun hosterListParse(response: Response): List<Hoster> = emptyList()
@@ -190,4 +203,16 @@ abstract class ParsedAnimeHttpSource : AnimeHttpSource() {
 
     protected abstract fun episodeListSelector(): String
     protected abstract fun episodeFromElement(element: Element): SEpisode
+
+    override fun videoListParse(response: Response): List<Video> {
+        val selector = videoListSelector()
+        if (selector.isBlank()) return emptyList()
+        return response.asJsoup().select(selector).map(::videoFromElement)
+    }
+
+    protected open fun videoListSelector(): String = ""
+    protected open fun videoFromElement(element: Element): Video =
+        throw UnsupportedOperationException("videoFromElement not implemented")
+    protected open fun videoUrlParse(document: Document): String =
+        throw UnsupportedOperationException("videoUrlParse not implemented")
 }
