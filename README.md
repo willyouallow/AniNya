@@ -1,46 +1,130 @@
 # AniNya
 
-Современный open-source Android-клиент для просмотра аниме на русском языке на **Kotlin + Jetpack Compose (Material 3 Expressive)** с нативным плеером **`libmpv`**, гибридным каталогом (**AniLiberty API + AniList HD-баннеры + Shikimori**), мостом расширений **Aniyomi** и встроенными инструментами обхода блокировок (DoH, SOCKS5/HTTP Split-Routing, удалённые зеркала).
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+[![Kotlin](https://img.shields.io/badge/Kotlin-2.4-7F52FF.svg)](https://kotlinlang.org)
+[![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203%20Expressive-4285F4.svg)](https://developer.android.com/jetpack/compose)
+[![Min SDK](https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3DDC84.svg)](https://developer.android.com)
 
-## Модульная структура (Спринт 5)
+Современный open-source Android-клиент для каталога и просмотра аниме на русском языке, написанный с нуля на **Kotlin + Jetpack Compose (Material 3 Expressive)** с нативным плеером **`libmpv`**, встроенными шейдерами **Anime4K v4**, двусторонней синхронизацией **Shikimori**, офлайн-загрузками HLS и встроенными сетевыми инструментами.
 
-- `build-logic/` — convention-плагины Gradle (`aninya.android.*`).
-- `:app` — мобильное приложение (`full` / `store` flavors, ABI splits, type-safe Navigation Compose, PiP, `FileProvider` в `full`, `HiltWorkerFactory`, диплинки `aninya://auth/shikimori`, `aninya://watch`, `aninya://download`).
-- `:core:common` — `AppResult`/`AppError`, корутины, `TitleNormalizer` (Jaro-Winkler).
-- `:core:model` — доменные модели аниме, серий, библиотеки, сети, плеера и настроек загрузок/уведомлений.
-- `:core:datastore` — `SettingsRepository` (DataStore) и `SecureTokenStore` (Android Keystore AES-256-GCM).
-- `:core:database` — offline-first база Room (6 таблиц + FTS4-поиск + `source_title_mapping` + `sync_queue` + `download_task`).
-- `:core:network` — единый `OkHttpClient`, DoH, `DynamicProxySelector` (Split-Routing), `MirrorConfigManager`, Coil 3 `ImageLoader`.
-- `:core:designsystem` — OLED-тема, `DynamicPosterTheme`, фирменный логотип и выразительные M3-компоненты.
-- `:core:player` — `PlayerEngine`, `MpvPlayerEngine` (`libmpv` + `ffmpeg-kit`), `Anime4kShaderManager` (GLSL v4), `PlayerMediaSessionController` и `ExternalPlayerLauncher`.
-- `:provider:api` — единый контракт `AnimeProvider`, `ExtensionManager` (+ `NoOpExtensionManager` для `store`), `SourceTitleMatcher`, `VoiceoverExtractor`.
-- `:provider:aniliberty` — нативный клиент открытого API **AniLiberty** (новинки, каталог, поиск, расписание, HLS `480p`/`720p`/`1080p`, таймкоды OP/ED).
-- `:provider:aniyomi-bridge` *(только `full`)* — хост-шим `eu.kanade.tachiyomi.*` (v14–v16) + `uy.kohesive.injekt.*`, парсер `index.min.json`, проверка SHA-256 подписи, `PathClassLoader` и изолированный `AniyomiExtensionAdapter`.
-- `:data:catalog` — гибридный `CatalogRepository` (AniLiberty + AniList HD-баннеры + мульти-провайдерная матрица + ручная привязка + Room-кэш).
-- `:data:skip` — `SkipRepository` + `AniSkipClient` (приоритет AniLiberty → AniSkip API v2 для OP/ED/Recap).
-- `:data:tracker` — `ShikimoriClient` + `ShikimoriSyncRepository` (OAuth 2.0 + 2-Way Sync + офлайн-очередь `sync_queue` + зеркала), `BbCodeParser` (спойлеры), `AnixartImporter` (JSON → Room/Shikimori) и `BackupManager` (`.anibackup.json.gz` + WebDAV).
-- `:data:download` — `DownloadRepository`, `DownloadEpisodeWorker` (`WorkManager` + `OkHttp` докачка `Range` + парсер `HlsPlaylistParser` + `ffmpeg-kit` remux `-c copy` в `.mkv`/`.mp4` с субтитрами), **Smart Auto-Download** (следующие N серий по Wi-Fi + автоудаление просмотренных) и `SmartNotifyWorker` (пуши строго по выбранной студии с кнопками «Смотреть» / «Скачать»).
-- `:feature:home` — главный экран (Hero-баннер, «Продолжить», онгоинги, свежие релизы).
-- `:feature:catalog` — поиск с debounce, фильтры и календарь онгоингов по дням недели.
-- `:feature:details` — карточка тайтла с `DynamicPosterTheme` (`Palette`), матрицей «Источник × Озвучка», ручной привязкой, закладками, скачиванием серий в 1 тап и живыми комментариями Shikimori (интерактивные спойлеры + отправка).
-- `:feature:player` — продвинутый `libmpv`-плеер: жесты (яркость/громкость/перемотка/2x-удержание), «−5с + субтитры», дорожки и ASS-субтитры, Anime4K v4 на лету, автопропуск OP/ED, PiP, `MediaSession`, внешний плеер, офлайн-воспроизведение скачанных серий и триггер Smart Auto-Download на 85%.
-- `:feature:extensions` — менеджер репозиториев Aniyomi (`yuzono` и кастомные), установка/доверие/удаление APK-расширений и настройка глобального приоритета студий озвучки.
-- `:feature:library` — библиотека со счётчиками статусов, FTS4-поиском, сортировкой, быстрым переходом в «Загрузки» и экраном `SyncAndBackupScreen` (Shikimori OAuth, импорт из Anixart, локальные/WebDAV бекапы).
-- `:feature:downloads` — менеджер офлайн-загрузок (активные/завершённые/ошибки, пауза/возобновление/повтор/удаление, запуск в плеере в авиарежиме, настройки Smart Auto-Download и умных пушей по студии с проверкой «сейчас»).
+---
 
-## Сборка
+## Возможности (v0.1.0)
+
+- **Плеер `libmpv` + Anime4K v4:**
+  - Аппаратное декодирование (`hwdec=mediacodec-copy`), переключение аудиодорожек и ASS/SSA-субтитров (`aid`/`sid`, масштаб, задержка).
+  - 7 встроенных MIT-шейдеров **Anime4K v4** с переключением пресетов на лету (*Выкл / Быстрый S / Mode A / Mode A+A*) и авто-фоллбэком при сбое GPU.
+  - Жесты (яркость, громкость, плавная перемотка, двойной тап ±10с, **удержание 2.0x**), кнопка **«−5 сек + субтитры на 8с»**, **PiP** с кнопками управления, `MediaSession` и открытие во внешнем плеере (MPV/VLC/MX).
+  - Автопропуск опенингов/эндингов (**AniLiberty API** → **AniSkip API v2**) с отменой за 5 секунд.
+- **Каталог, библиотека и трекеры:**
+  - Гибридный каталог (**AniLiberty API** + HD-баннеры **AniList** + кэш Room), поиск с фильтрами и календарь онгоингов по дням недели.
+  - Offline-first библиотека (Room + FTS4-поиск), динамическая тема от постера (`Palette` + чистая OLED-тема `#09090D`).
+  - **Shikimori OAuth 2.0 + 2-Way Sync** (токены в Android Keystore AES-256-GCM, офлайн-очередь `sync_queue`, автоматический перебор зеркал `.one`/`.io`/`.rip`).
+  - Живые **комментарии Shikimori** в карточке тайтла с кликабельными спойлерами (`BbCodeParser`) и отправкой отзывов.
+  - **Мастер импорта из Anixart** (JSON → Jaro-Winkler матчинг → превью → Room/Shikimori) и **бекапы** `.anibackup.json.gz` (локально SAF и по **WebDAV**).
+- **Офлайн-загрузки и умные уведомления:**
+  - Фоновая загрузка прямых MP4/MKV (`OkHttp` с докачкой `Range`) и HLS `.m3u8` (парсинг сегментов + быстрый ремукс `-c copy` через `ffmpeg-kit` с субтитрами).
+  - **Smart Auto-Download** следующих `1–5` серий по Wi-Fi + автоудаление просмотренных на 85%.
+  - **Умные пуши строго по выбранной студии** (`SmartNotifyWorker`) с кнопками **«Смотреть»** и **«Скачать»**.
+- **Сеть и модульность:**
+  - Единый `OkHttpClient` (API, расширения, Coil 3, загрузчик) с **DNS-over-HTTPS** (Cloudflare / Quad9 / AdGuard), **SOCKS5/HTTP прокси со Split-Routing** и диагностикой зеркал.
+  - Два флейвора: **`full`** (GitHub Releases — пользовательские расширения Aniyomi с проверкой SHA-256 + встроенный автоапдейтер) и **`store`** (F-Droid / RuStore — без динамической загрузки кода).
+
+---
+
+## Архитектура
+
+```mermaid
+flowchart TD
+    APP[":app (full / store flavors, Navigation, PiP, Auto-Updater)"]
+    APP --> FEAT[":feature:home, catalog, details, player, library, downloads, extensions"]
+    FEAT --> DATA[":data:catalog, skip, tracker, download"]
+    DATA --> PROV[":provider:api, aniliberty, aniyomi-bridge (full only)"]
+    DATA --> CORE[":core:common, model, database, datastore, network, player, designsystem"]
+    PROV --> CORE
+```
+
+### Модули проекта
+
+| Модуль | Назначение |
+| :--- | :--- |
+| `build-logic/` | Convention-плагины Gradle (`aninya.android.*`) |
+| `:app` | Точка входа, `full`/`store` флейворы, ABI splits, R8, Baseline Profile, автоапдейтер |
+| `:core:common` | `AppResult`/`AppError`, корутины, `TitleNormalizer` (Jaro-Winkler) |
+| `:core:model` | Доменные модели каталога, библиотеки, сети, плеера и настроек |
+| `:core:datastore` | `SettingsRepository` (DataStore) и `SecureTokenStore` (Android Keystore AES-256-GCM) |
+| `:core:database` | Offline-first Room (6 таблиц + `anime_fts` FTS4 + `sync_queue` + `download_task`) |
+| `:core:network` | Единый `OkHttpClient`, DoH, `DynamicProxySelector` (Split-Routing), `MirrorConfigManager`, Coil 3 |
+| `:core:designsystem` | OLED-тема, `DynamicPosterTheme`, логотип и M3-компоненты |
+| `:core:player` | `MpvPlayerEngine` (`libmpv` + `ffmpeg-kit`), `Anime4kShaderManager`, `PlayerMediaSessionController` |
+| `:provider:api` | Контракт `AnimeProvider`, `ExtensionManager`, `SourceTitleMatcher`, `VoiceoverExtractor` |
+| `:provider:aniliberty` | Клиент открытого API AniLiberty (каталог, расписание, HLS, таймкоды OP/ED) |
+| `:provider:aniyomi-bridge` | *(Только `full`)* Хост-шим `eu.kanade.tachiyomi.*` (v14–v16) + `PathClassLoader` + проверка SHA-256 |
+| `:data:catalog` | Гибридный `CatalogRepository` (AniLiberty + AniList + матрица источников + Room-кэш) |
+| `:data:skip` | `SkipRepository` + `AniSkipClient` (OP/ED/Recap) |
+| `:data:tracker` | `ShikimoriClient`, `ShikimoriSyncRepository`, `BbCodeParser`, `AnixartImporter`, `BackupManager` |
+| `:data:download` | `DownloadEpisodeWorker` (HLS + `ffmpeg-kit`), `DownloadRepository`, `SmartNotifyWorker` |
+| `:feature:*` | Экраны `home`, `catalog`, `details`, `player`, `library`, `downloads`, `extensions` |
+
+---
+
+## Сборка из исходников
+
+Требуется **JDK 21** и Android SDK (`compileSdk = 37.2`, `minSdk = 26`).
 
 ```bash
-# Full-сборка (GitHub / 4PDA / Telegram)
+# 1. Полная отладочная сборка (с раздельными ABI APK)
 ./gradlew assembleFullDebug
 
-# Store-сборка (RuStore / F-Droid — без динамической загрузки APK)
+# 2. Store-сборка (F-Droid / RuStore — без динамической загрузки APK и автоапдейтера)
 ./gradlew assembleStoreDebug
 
-# Unit-тесты
-./gradlew :core:common:testDebugUnitTest :core:network:testDebugUnitTest :core:player:testDebugUnitTest :provider:api:testDebugUnitTest :provider:aniyomi-bridge:testDebugUnitTest :data:skip:testDebugUnitTest :data:tracker:testDebugUnitTest :data:download:testDebugUnitTest
+# 3. Релизная R8-минифицированная сборка с привязкой GitHub-автоапдейтера
+./gradlew assembleFullRelease \
+  -PaninyaGithubRepo="<owner>/<repo>" \
+  -PaninyaKeystorePath="/path/to/release.jks" \
+  -PaninyaKeystorePassword="..." \
+  -PaninyaKeyAlias="..." \
+  -PaninyaKeyPassword="..."
+
+# 4. Запуск всех 9 наборов unit-тестов
+./gradlew \
+  :core:common:testDebugUnitTest \
+  :core:network:testDebugUnitTest \
+  :core:player:testDebugUnitTest \
+  :provider:api:testDebugUnitTest \
+  :provider:aniyomi-bridge:testDebugUnitTest \
+  :data:skip:testDebugUnitTest \
+  :data:tracker:testDebugUnitTest \
+  :data:download:testDebugUnitTest \
+  :app:testFullDebugUnitTest
 ```
+
+### Автоматическая публикация релизов на GitHub
+
+Workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) автоматически запускает все тесты, собирает R8-оптимизированные `full` и `store` APK по ABI, считает `SHA256SUMS.txt` и публикует **GitHub Release** при пуше тега `v*.*.*`.
+
+Для подписи релизов добавьте в **Settings → Secrets and variables → Actions**:
+- `ANINYA_KEYSTORE_BASE64` — ваш `.jks` в base64 (`base64 -w0 release.jks`)
+- `ANINYA_KEYSTORE_PASSWORD`
+- `ANINYA_KEY_ALIAS`
+- `ANINYA_KEY_PASSWORD`
+
+---
+
+## Настройка в приложении
+
+1. **Сеть (вкладка «Ещё»):** включите **DoH** (Cloudflare / Quad9 / AdGuard) или **SOCKS5/HTTP прокси** с галочкой **Split-Routing** (проксирует только домены метаданных, оставляя видеопоток напрямую).
+2. **Shikimori OAuth:** создайте OAuth-приложение в профиле Shikimori с Redirect URI `aninya://auth/shikimori` (или `urn:ietf:wg:oauth:2.0:oob`) и введите Client ID / Secret на экране **«Shikimori, Импорт Anixart и Бекапы»**.
+3. **Пользовательские расширения (`full`-версия):** приложение **не содержит** встроенных ссылок на сторонние репозитории расширений; пользователь может самостоятельно добавить URL совместимого `index.min.json` и подтвердить SHA-256 подпись каждого APK.
+
+---
+
+## Отказ от ответственности (Disclaimer)
+
+**AniNya** — это открытый клиент и видеоплеер. Разработчики проекта **не размещают, не хранят и не распространяют** какой-либо видео- или аудиоконтент и не аффилированы со сторонними сервисами или пользовательскими расширениями. Пользователь самостоятельно несёт ответственность за подключаемые источники и соблюдение законодательства своей страны.
 
 ## Лицензия
 
-Проект распространяется под лицензией **GNU General Public License v3.0 (GPL-3.0)**.
+Проект распространяется под лицензией **GNU General Public License v3.0 (GPL-3.0)** — подробности в файле [LICENSE](LICENSE).
+Встроенные шейдеры **Anime4K v4** распространяются по лицензии **MIT** (см. `core/player/src/main/assets/shaders/LICENSE-Anime4K.txt`).

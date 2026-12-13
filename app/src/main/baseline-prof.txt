@@ -1,0 +1,35 @@
+# ==============================================================================
+# AniNya ART Baseline Profile (Hot Startup, Scrolling & Player Paths)
+# Compiled into assets/dexopt/baseline.prof by AGP and installed via ProfileInstaller.
+# ==============================================================================
+
+# Cold startup & DI
+HSPLcom/aninya/app/AniNyaApplication;->onCreate()V
+HSPLcom/aninya/app/MainActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLcom/aninya/app/MainActivity;->handleIncomingDeepLink(Landroid/content/Intent;)V
+Lcom/aninya/app/**;
+PLcom/aninya/app/AniNyaShellKt;->**(**)**
+PLcom/aninya/app/AppShellViewModel;->**(**)**
+
+# Core Theme & Design System (120 FPS Compose rendering)
+Lcom/aninya/core/designsystem/**;
+PLcom/aninya/core/designsystem/theme/ThemeKt;->**(**)**
+
+# Home, Catalog, Library & Details Feed Scrolling
+Lcom/aninya/feature/home/**;
+Lcom/aninya/feature/catalog/**;
+Lcom/aninya/feature/library/**;
+Lcom/aninya/feature/details/**;
+
+# Native libmpv Player & Shaders
+Lcom/aninya/core/player/**;
+Lcom/aninya/feature/player/**;
+PLcom/aninya/core/player/MpvPlayerEngine;->**(**)**
+PLcom/aninya/core/player/Anime4kShaderManager;->**(**)**
+
+# Networking, Room Database & Catalog Repository
+Lcom/aninya/core/network/**;
+Lcom/aninya/core/database/**;
+Lcom/aninya/core/datastore/**;
+Lcom/aninya/data/catalog/**;
+Lcom/aninya/provider/aniliberty/**;

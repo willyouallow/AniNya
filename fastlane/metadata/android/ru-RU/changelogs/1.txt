@@ -1,0 +1,6 @@
+Первый релиз AniNya v0.1.0:
+• Главная, каталог, фильтры и календарь онгоингов (AniLiberty + AniList HD-арты).
+• Плеер libmpv: Anime4K v4, жесты, 2.0x удержание, −5с + субтитры, PiP, автопропуск OP/ED.
+• Библиотека с FTS4-поиском, 2-Way Sync с Shikimori, комментарии со спойлерами, импорт Anixart, WebDAV/GZIP бекапы.
+• Офлайн-загрузки HLS (ffmpeg-kit), Smart Auto-Download и умные уведомления по выбранной студии.
+• DoH, SOCKS5/HTTP Split-Routing прокси и диагностика зеркал.

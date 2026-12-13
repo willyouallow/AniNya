@@ -26,6 +26,7 @@ data class UserPreferences(
     val notifyIntervalHours: Int = 3,
     val extensionRepoUrls: List<String> = emptyList(),
     val trustedExtensionSignatures: Map<String, String> = emptyMap(),
+    val githubUpdateRepo: String = "",
 ) {
     companion object {
         val DEFAULT_VOICEOVER_PRIORITY = listOf(

@@ -1,0 +1,6 @@
+Initial release AniNya v0.1.0:
+• Home, catalog search/filters, and ongoing release calendar.
+• Native libmpv player with Anime4K v4 shaders, gestures, PiP, and OP/ED skip.
+• Offline-first library (FTS4), Shikimori 2-way sync, BBCode comments, Anixart import, and GZIP/WebDAV backups.
+• Offline HLS downloads, Smart Auto-Download, and studio-specific notifications.
+• Built-in DoH, Split-Routing proxy, and mirror diagnostics.

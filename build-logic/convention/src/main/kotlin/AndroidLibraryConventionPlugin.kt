@@ -9,7 +9,10 @@ class AndroidLibraryConventionPlugin : Plugin<Project> {
             pluginManager.apply("com.android.library")
             extensions.configure<LibraryExtension> {
                 configureKotlinAndroid(this)
-                defaultConfig.consumerProguardFiles("consumer-rules.pro")
+                val consumerRules = file("consumer-rules.pro")
+                if (consumerRules.exists()) {
+                    defaultConfig.consumerProguardFiles(consumerRules)
+                }
             }
         }
     }

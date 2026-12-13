@@ -63,7 +63,7 @@ internal data class RepoSourceDto(
 
 /**
  * Полноценный менеджер APK-расширений Aniyomi для `full`-флейвора AniNya:
- * - Загружает и парсит сторонние `index.min.json` репозитории (например, yuzono/anime-repo).
+ * - Загружает и парсит пользовательские `index.min.json` репозитории расширений.
  * - Сканирует установленные пакеты с `tachiyomi.animeextension` и проверяет SHA-256 подпись APK.
  * - Загружает только доверенные расширения через `PathClassLoader` и инжектирует единый OkHttpClient.
  */

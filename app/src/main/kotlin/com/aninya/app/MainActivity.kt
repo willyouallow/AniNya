@@ -66,6 +66,8 @@ class MainActivity : ComponentActivity() {
                     onToggleAutoSkipOpening = viewModel::toggleAutoSkipOpening,
                     onToggleAutoSkipEnding = viewModel::toggleAutoSkipEnding,
                     onProbeMirrors = viewModel::probeMirrors,
+                    onCheckForUpdates = viewModel::checkForAppUpdates,
+                    onInstallUpdate = viewModel::installAvailableUpdate,
                 )
             }
         }

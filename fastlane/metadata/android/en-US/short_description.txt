@@ -1,0 +1,1 @@
+Modern open-source Android anime client with libmpv, Anime4K, and Shikimori sync

@@ -68,8 +68,6 @@ import com.aninya.core.designsystem.theme.AniNyaTokens
 import com.aninya.provider.api.AvailableExtension
 import com.aninya.provider.api.InstalledExtension
 
-private const val YUZONO_REPO_PRESET = "https://raw.githubusercontent.com/yuzono/anime-repo/repo/index.min.json"
-
 @Composable
 fun ExtensionsScreen(
     onBack: () -> Unit,
@@ -281,7 +279,7 @@ private fun ExtensionsListTab(
                             style = MaterialTheme.typography.bodyMedium,
                         )
                         Text(
-                            text = "Добавь URL репозитория Aniyomi (например, yuzono/anime-repo) на вкладке «Репозитории», чтобы устанавливать AnimeGO, Animevost, Animelib, HDRezka и др.",
+                            text = "Добавь URL пользовательского репозитория расширений (index.min.json) на вкладке «Репозитории».",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -297,7 +295,7 @@ private fun ExtensionsListTab(
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = onSearchChange,
-                        label = { Text("Поиск расширения (AnimeGO, Animelib...)") },
+                        label = { Text("Поиск расширения по названию или пакету") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -543,16 +541,12 @@ private fun ReposTab(
                             Spacer(Modifier.size(4.dp))
                             Text("Добавить")
                         }
-                        if (state.repos.none { it.indexUrl == YUZONO_REPO_PRESET }) {
-                            OutlinedButton(
-                                onClick = { onAddRepo(YUZONO_REPO_PRESET) },
-                                enabled = !state.isRefreshing,
-                                shape = RoundedCornerShape(999.dp),
-                            ) {
-                                Text("+ yuzono (RU)")
-                            }
-                        }
                     }
+                    Text(
+                        text = "AniNya не содержит встроенных ссылок на сторонние репозитории. Вы сами решаете, какие источники подключать.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }

@@ -138,4 +138,8 @@ class SettingsRepository @Inject constructor(
             notifyIntervalHours = intervalHours.coerceIn(1, 12),
         )
     }
+
+    suspend fun setGithubUpdateRepo(repo: String) = updateUserPreferences { prefs ->
+        prefs.copy(githubUpdateRepo = repo.trim())
+    }
 }

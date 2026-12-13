@@ -1,0 +1,1 @@
+Современный open-source Android-клиент для аниме с libmpv, Anime4K и Shikimori

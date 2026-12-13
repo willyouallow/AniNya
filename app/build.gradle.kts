@@ -1,3 +1,5 @@
+import java.io.File
+
 plugins {
     alias(libs.plugins.aninya.android.application)
     alias(libs.plugins.aninya.android.compose)
@@ -5,19 +7,53 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+val githubUpdateRepo = (findProperty("aninyaGithubRepo") as? String)
+    ?: System.getenv("ANINYA_GITHUB_REPO")
+    ?: ""
+
+val releaseKeystorePath = (findProperty("aninyaKeystorePath") as? String)
+    ?: System.getenv("ANINYA_KEYSTORE_PATH")
+val releaseKeystorePassword = (findProperty("aninyaKeystorePassword") as? String)
+    ?: System.getenv("ANINYA_KEYSTORE_PASSWORD")
+val releaseKeyAlias = (findProperty("aninyaKeyAlias") as? String)
+    ?: System.getenv("ANINYA_KEY_ALIAS")
+val releaseKeyPassword = (findProperty("aninyaKeyPassword") as? String)
+    ?: System.getenv("ANINYA_KEY_PASSWORD")
+
+val hasReleaseSigning = !releaseKeystorePath.isNullOrBlank() &&
+    File(releaseKeystorePath).exists() &&
+    !releaseKeystorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank()
+
 android {
     namespace = "com.aninya.app"
 
     defaultConfig {
         applicationId = "com.aninya.app"
         versionCode = 1
-        versionName = "0.1.0-alpha01"
+        versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "GITHUB_UPDATE_REPO", "\"${githubUpdateRepo.replace("\"", "")}\"")
     }
 
     buildFeatures {
         buildConfig = true
         resValues = true
+    }
+
+    if (hasReleaseSigning) {
+        signingConfigs {
+            create("release") {
+                storeFile = File(releaseKeystorePath!!)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
     }
 
     flavorDimensions += "distribution"
@@ -52,6 +88,9 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -103,4 +142,10 @@ dependencies {
     implementation(libs.androidx.hilt.navigation.compose)
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.androidx.hilt.work)
+    implementation(libs.androidx.profileinstaller)
+    implementation(libs.okhttp)
+    implementation(libs.kotlinx.serialization.json)
+
+    testImplementation(libs.junit4)
+    testImplementation(libs.kotlinx.coroutines.test)
 }

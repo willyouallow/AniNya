@@ -16,8 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bookmark
@@ -27,47 +25,41 @@ import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
-import coil3.compose.AsyncImage
 import com.aninya.core.designsystem.component.AniNyaBrandLogo
 import com.aninya.core.designsystem.component.NetworkShieldBadge
 import com.aninya.core.designsystem.theme.AniNyaTokens
-import com.aninya.core.model.Anime
 import com.aninya.core.model.Anime4kPreset
 import com.aninya.core.model.DohProvider
-import com.aninya.core.model.LibraryEntry
 import com.aninya.core.model.ProxyConfig
 import com.aninya.core.model.ProxyType
-import com.aninya.core.model.WatchStatus
-import androidx.compose.runtime.LaunchedEffect
 import com.aninya.feature.catalog.CatalogScreen
 import com.aninya.feature.details.DetailsScreen
 import com.aninya.feature.downloads.DownloadsScreen
@@ -128,6 +120,8 @@ fun AniNyaShell(
     onToggleAutoSkipOpening: (Boolean) -> Unit,
     onToggleAutoSkipEnding: (Boolean) -> Unit,
     onProbeMirrors: () -> Unit,
+    onCheckForUpdates: (String?) -> Unit = {},
+    onInstallUpdate: () -> Unit = {},
 ) {
     val navController = rememberNavController()
 
@@ -170,6 +164,8 @@ fun AniNyaShell(
                 onToggleAutoSkipOpening = onToggleAutoSkipOpening,
                 onToggleAutoSkipEnding = onToggleAutoSkipEnding,
                 onProbeMirrors = onProbeMirrors,
+                onCheckForUpdates = onCheckForUpdates,
+                onInstallUpdate = onInstallUpdate,
                 onOpenDetails = { animeId -> navController.navigate(DetailsRoute(animeId)) },
                 onOpenPlayer = { animeId, ep -> navController.navigate(PlayerRoute(animeId, ep)) },
                 onOpenExtensions = { navController.navigate(ExtensionsRoute) },
@@ -231,6 +227,8 @@ private fun MainTabsScaffold(
     onToggleAutoSkipOpening: (Boolean) -> Unit,
     onToggleAutoSkipEnding: (Boolean) -> Unit,
     onProbeMirrors: () -> Unit,
+    onCheckForUpdates: (String?) -> Unit,
+    onInstallUpdate: () -> Unit,
     onOpenDetails: (String) -> Unit,
     onOpenPlayer: (String, Int) -> Unit,
     onOpenExtensions: () -> Unit,
@@ -306,6 +304,8 @@ private fun MainTabsScaffold(
                     onToggleAutoSkipOpening = onToggleAutoSkipOpening,
                     onToggleAutoSkipEnding = onToggleAutoSkipEnding,
                     onProbeMirrors = onProbeMirrors,
+                    onCheckForUpdates = onCheckForUpdates,
+                    onInstallUpdate = onInstallUpdate,
                     onOpenExtensions = onOpenExtensions,
                     onOpenSyncBackup = onOpenSyncBackup,
                     onOpenDownloads = onOpenDownloads,
@@ -327,6 +327,8 @@ private fun MoreNetworkSettingsTab(
     onToggleAutoSkipOpening: (Boolean) -> Unit,
     onToggleAutoSkipEnding: (Boolean) -> Unit,
     onProbeMirrors: () -> Unit,
+    onCheckForUpdates: (String?) -> Unit,
+    onInstallUpdate: () -> Unit,
     onOpenExtensions: () -> Unit,
     onOpenSyncBackup: () -> Unit,
     onOpenDownloads: () -> Unit,
@@ -338,6 +340,9 @@ private fun MoreNetworkSettingsTab(
     var proxyHost by rememberSaveable(net.proxy.host) { mutableStateOf(net.proxy.host) }
     var proxyPort by rememberSaveable(net.proxy.port) { mutableStateOf(net.proxy.port.toString()) }
     var splitRouting by rememberSaveable(net.proxy.splitRoutingEnabled) { mutableStateOf(net.proxy.splitRoutingEnabled) }
+    var updateRepoInput by rememberSaveable(prefs.githubUpdateRepo) {
+        mutableStateOf(prefs.githubUpdateRepo.ifBlank { BuildConfig.GITHUB_UPDATE_REPO })
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -435,7 +440,7 @@ private fun MoreNetworkSettingsTab(
                         )
                         Text(
                             text = if (BuildConfig.HAS_EXTENSIONS) {
-                                "Репозитории (yuzono и др.), установка APK-источников, проверка подписей и порядок студий"
+                                "Пользовательские репозитории (index.min.json), проверка SHA-256 подписей и порядок студий"
                             } else {
                                 "Настройка приоритета любимых студий озвучки"
                             },
@@ -674,6 +679,117 @@ private fun MoreNetworkSettingsTab(
                     ) {
                         Text("Автопропуск эндингов (ED)", style = MaterialTheme.typography.bodyMedium)
                         Switch(checked = prefs.autoSkipEnding, onCheckedChange = onToggleAutoSkipEnding)
+                    }
+                }
+            }
+        }
+
+        item {
+            val updater = state.updateState
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Обновления и о приложении", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = "AniNya v${BuildConfig.VERSION_NAME} (${if (BuildConfig.HAS_EXTENSIONS) "full" else "store"}) · GPL-3.0",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.SystemUpdate,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+
+                    if (updater.isSupported) {
+                        OutlinedTextField(
+                            value = updateRepoInput,
+                            onValueChange = { updateRepoInput = it },
+                            label = { Text("GitHub-репозиторий (owner/repo)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { onCheckForUpdates(updateRepoInput) },
+                                enabled = !updater.isChecking && !updater.isDownloading,
+                                shape = RoundedCornerShape(999.dp),
+                            ) {
+                                if (updater.isChecking) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                    )
+                                    Spacer(Modifier.size(6.dp))
+                                }
+                                Text("Проверить обновления")
+                            }
+
+                            if (updater.availableUpdate != null) {
+                                Button(
+                                    onClick = onInstallUpdate,
+                                    enabled = !updater.isDownloading,
+                                    shape = RoundedCornerShape(999.dp),
+                                ) {
+                                    Text("Установить ${updater.availableUpdate.versionTag}")
+                                }
+                            }
+                        }
+
+                        if (updater.isDownloading) {
+                            LinearProgressIndicator(
+                                progress = { updater.downloadProgress },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+
+                        updater.availableUpdate?.let { info ->
+                            val shaBadge = if (!info.expectedSha256.isNullOrBlank()) {
+                                "SHA-256: ${info.expectedSha256.take(12)}..."
+                            } else {
+                                "Без SHA256SUMS в релизе"
+                            }
+                            Text(
+                                text = "${info.releaseName} · $shaBadge",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            if (info.changelog.isNotBlank()) {
+                                Text(
+                                    text = info.changelog.take(400),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+
+                        updater.statusMessage?.let { msg ->
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "Сборка для магазинов приложений (RuStore / F-Droid). Обновления доставляются через магазин.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }

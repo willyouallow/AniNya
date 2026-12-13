@@ -2,6 +2,9 @@ package com.aninya.app
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.aninya.app.updater.AppUpdateInfo
+import com.aninya.app.updater.AppUpdater
+import com.aninya.core.common.AppResult
 import com.aninya.core.datastore.SettingsRepository
 import com.aninya.core.model.Anime4kPreset
 import com.aninya.core.model.DohProvider
@@ -19,42 +22,52 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
+data class UpdateUiState(
+    val isSupported: Boolean = false,
+    val isChecking: Boolean = false,
+    val isDownloading: Boolean = false,
+    val downloadProgress: Float = 0f,
+    val availableUpdate: AppUpdateInfo? = null,
+    val statusMessage: String? = null,
+)
+
 data class AppShellUiState(
     val networkSettings: NetworkSettings = NetworkSettings(),
     val userPreferences: UserPreferences = UserPreferences(),
     val isProbingMirrors: Boolean = false,
     val mirrorProbeResults: List<MirrorProbeResult> = emptyList(),
+    val updateState: UpdateUiState = UpdateUiState(),
 )
 
 @HiltViewModel
 class AppShellViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val mirrorConfigManager: MirrorConfigManager,
-    private val catalogRepository: com.aninya.data.catalog.CatalogRepository,
+    private val appUpdater: AppUpdater,
 ) : ViewModel() {
-
-    fun observeLibrary(status: com.aninya.core.model.WatchStatus) =
-        catalogRepository.observeLibraryByStatus(status)
 
     private val probingState = MutableStateFlow(false)
     private val probeResults = MutableStateFlow<List<MirrorProbeResult>>(emptyList())
+    private val updateState = MutableStateFlow(UpdateUiState(isSupported = appUpdater.isSupported))
 
     val uiState: StateFlow<AppShellUiState> = combine(
         settingsRepository.networkSettings,
         settingsRepository.userPreferences,
         probingState,
         probeResults,
-    ) { network, prefs, probing, results ->
+        updateState,
+    ) { network, prefs, probing, results, updater ->
         AppShellUiState(
             networkSettings = network,
             userPreferences = prefs,
             isProbingMirrors = probing,
             mirrorProbeResults = results,
+            updateState = updater,
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = AppShellUiState(),
+        initialValue = AppShellUiState(updateState = UpdateUiState(isSupported = appUpdater.isSupported)),
     )
 
     fun selectDoh(provider: DohProvider, customUrl: String = "") {
@@ -96,6 +109,82 @@ class AppShellViewModel @Inject constructor(
     fun toggleAutoSkipEnding(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepository.setAutoSkipEnding(enabled)
+        }
+    }
+
+    fun saveGithubUpdateRepo(repo: String) {
+        viewModelScope.launch {
+            settingsRepository.setGithubUpdateRepo(repo)
+        }
+    }
+
+    fun checkForAppUpdates(repoOverride: String? = null) {
+        if (!appUpdater.isSupported || updateState.value.isChecking) return
+        val repo = (repoOverride?.takeIf { it.isNotBlank() }
+            ?: uiState.value.userPreferences.githubUpdateRepo.takeIf { it.isNotBlank() }
+            ?: BuildConfig.GITHUB_UPDATE_REPO).trim()
+
+        if (repo.isBlank()) {
+            updateState.value = updateState.value.copy(
+                statusMessage = "Укажите GitHub-репозиторий (owner/repo) для проверки релизов",
+            )
+            return
+        }
+
+        viewModelScope.launch {
+            settingsRepository.setGithubUpdateRepo(repo)
+            updateState.value = updateState.value.copy(
+                isChecking = true,
+                statusMessage = "Проверяем релизы $repo...",
+            )
+            when (val res = appUpdater.checkForUpdate(repo, BuildConfig.VERSION_NAME)) {
+                is AppResult.Success -> {
+                    val info = res.data
+                    updateState.value = updateState.value.copy(
+                        isChecking = false,
+                        availableUpdate = info,
+                        statusMessage = if (info == null) {
+                            "Установлена актуальная версия (${BuildConfig.VERSION_NAME})"
+                        } else {
+                            "Доступна версия ${info.versionTag} (${info.apkName})"
+                        },
+                    )
+                }
+                is AppResult.Error -> {
+                    updateState.value = updateState.value.copy(
+                        isChecking = false,
+                        statusMessage = res.error.message,
+                    )
+                }
+            }
+        }
+    }
+
+    fun installAvailableUpdate() {
+        val update = updateState.value.availableUpdate ?: return
+        if (!appUpdater.isSupported || updateState.value.isDownloading) return
+
+        viewModelScope.launch {
+            updateState.value = updateState.value.copy(
+                isDownloading = true,
+                downloadProgress = 0f,
+                statusMessage = "Скачивание ${update.apkName}...",
+            )
+            val result = appUpdater.downloadAndInstall(update) { done, total ->
+                val progress = if (total > 0L) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                updateState.value = updateState.value.copy(downloadProgress = progress)
+            }
+            updateState.value = when (result) {
+                is AppResult.Success -> updateState.value.copy(
+                    isDownloading = false,
+                    downloadProgress = 1f,
+                    statusMessage = "SHA-256 проверен — открыт системный установщик",
+                )
+                is AppResult.Error -> updateState.value.copy(
+                    isDownloading = false,
+                    statusMessage = result.error.message,
+                )
+            }
         }
     }
 

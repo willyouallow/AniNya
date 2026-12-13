@@ -22,28 +22,28 @@ import uy.kohesive.injekt.api.get
 class AniyomiBridgeTest {
 
     @Test
-    fun `parses yuzono index json cleanly`() {
+    fun `parses extension index json cleanly`() {
         val raw = """
             [
               {
-                "name": "Aniyomi: AnimeGO.studio",
-                "pkg": "eu.kanade.tachiyomi.animeextension.ru.animego",
-                "apk": "aniyomi-ru.animego-v16.3.apk",
+                "name": "Aniyomi: SampleRU",
+                "pkg": "eu.kanade.tachiyomi.animeextension.ru.sampleru",
+                "apk": "aniyomi-ru.sampleru-v16.3.apk",
                 "lang": "ru",
                 "code": 3,
                 "version": "16.3",
                 "nsfw": 0,
-                "sources": [{"name": "AnimeGO.studio", "lang": "ru", "id": "123", "baseUrl": "https://animego.me"}]
+                "sources": [{"name": "SampleRU", "lang": "ru", "id": "123", "baseUrl": "https://example.org"}]
               }
             ]
         """.trimIndent()
         val json = Json { ignoreUnknownKeys = true }
-        val base = "https://raw.githubusercontent.com/yuzono/anime-repo/repo"
+        val base = "https://example.org/extensions/repo"
         val list = AniyomiExtensionManager.parseRepoIndexJson(json, raw, base)
 
         assertEquals(1, list.size)
-        assertEquals("AnimeGO.studio", list.first().name)
-        assertEquals("$base/apk/aniyomi-ru.animego-v16.3.apk", list.first().apkUrl)
+        assertEquals("SampleRU", list.first().name)
+        assertEquals("$base/apk/aniyomi-ru.sampleru-v16.3.apk", list.first().apkUrl)
         assertEquals("ru", list.first().lang)
     }
 
