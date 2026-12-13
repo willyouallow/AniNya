@@ -16,4 +16,8 @@ dependencies {
     implementation(projects.core.network)
     api(projects.provider.api)
     implementation(projects.provider.aniliberty)
+    implementation(libs.okhttp)
+    implementation(libs.kotlinx.serialization.json)
+
+    testImplementation(libs.junit4)
 }

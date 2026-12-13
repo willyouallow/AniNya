@@ -65,6 +65,7 @@ data class AnimeDetailsBundle(
 @Singleton
 class CatalogRepository @Inject constructor(
     private val aniLibertyApi: AniLibertyApi,
+    private val shikimoriCatalogClient: ShikimoriCatalogClient,
     private val aniListClient: AniListClient,
     private val extensionManager: ExtensionManager,
     private val settingsRepository: SettingsRepository,
@@ -101,17 +102,54 @@ class CatalogRepository @Inject constructor(
         return result
     }
 
+    suspend fun loadRandomReleases(limit: Int = 6): AppResult<List<Anime>> {
+        val result = aniLibertyApi.getRandomReleases(limit)
+        if (result is AppResult.Success) {
+            cacheAnimeList(result.data)
+        }
+        return result
+    }
+
     suspend fun loadCatalog(
         page: Int = 1,
         limit: Int = 24,
         onlyOngoing: Boolean = false,
         year: Int? = null,
+    ): AppResult<List<Anime>> = loadCatalog(
+        filter = com.aninya.core.model.CatalogFilter(
+            sourceMode = com.aninya.core.model.CatalogSourceMode.ANILIBERTY,
+            status = if (onlyOngoing) com.aninya.core.model.AnimeStatus.ONGOING else null,
+            year = year,
+        ),
+        page = page,
+        limit = limit,
+    )
+
+    suspend fun loadCatalog(
+        filter: com.aninya.core.model.CatalogFilter,
+        page: Int = 1,
+        limit: Int = 24,
     ): AppResult<List<Anime>> {
-        val result = aniLibertyApi.getCatalogReleases(page = page, limit = limit, onlyOngoing = onlyOngoing, year = year)
+        val result = when (filter.sourceMode) {
+            com.aninya.core.model.CatalogSourceMode.SHIKIMORI ->
+                shikimoriCatalogClient.fetchCatalog(filter = filter, page = page, limit = limit)
+            com.aninya.core.model.CatalogSourceMode.ANILIBERTY ->
+                aniLibertyApi.getCatalogReleases(filter = filter, page = page, limit = limit)
+        }
         if (result is AppResult.Success) {
             cacheAnimeList(result.data)
         }
         return result
+    }
+
+    suspend fun loadGenres(
+        sourceMode: com.aninya.core.model.CatalogSourceMode,
+    ): List<com.aninya.core.model.CatalogGenre> {
+        val res = when (sourceMode) {
+            com.aninya.core.model.CatalogSourceMode.SHIKIMORI -> shikimoriCatalogClient.fetchGenres()
+            com.aninya.core.model.CatalogSourceMode.ANILIBERTY -> aniLibertyApi.getGenres()
+        }
+        return (res as? AppResult.Success)?.data.orEmpty()
     }
 
     suspend fun search(query: String): AppResult<List<Anime>> {
@@ -130,22 +168,143 @@ class CatalogRepository @Inject constructor(
         return result
     }
 
-    suspend fun loadAnimeDetails(animeId: String): AppResult<AnimeDetailsBundle> {
-        val libriaId = animeId.removePrefix("libria:").toLongOrNull()
-            ?: animeDao.getById(animeId)?.anilibertyId
-            ?: return AppResult.Error(AppError.Parsing("Не удалось определить ID релиза для $animeId"))
+    /**
+     * Гарантирует, что все указанные `shikimoriIds` присутствуют в локальном кэше `anime_cache` Room
+     * (пакетно догружает отсутствующие через Shikimori GraphQL по 50 шт. за запрос).
+     * Возвращает карту `shikimoriId -> локальный animeId`.
+     */
+    suspend fun ensureShikimoriAnimesCached(shikimoriIds: List<Long>): Map<Long, String> {
+        val unique = shikimoriIds.filter { it > 0L }.distinct()
+        if (unique.isEmpty()) return emptyMap()
 
+        val resolved = LinkedHashMap<Long, String>(unique.size)
+        val missing = mutableListOf<Long>()
+        for (shikiId in unique) {
+            val existing = animeDao.getByShikimoriId(shikiId)
+            if (existing != null) {
+                resolved[shikiId] = existing.id
+            } else {
+                missing += shikiId
+            }
+        }
+        if (missing.isNotEmpty()) {
+            val fetched = (shikimoriCatalogClient.fetchByIds(missing) as? AppResult.Success)?.data.orEmpty()
+            if (fetched.isNotEmpty()) {
+                cacheAnimeList(fetched)
+                fetched.forEach { anime ->
+                    anime.shikimoriId?.let { sid -> resolved[sid] = anime.id }
+                }
+            }
+        }
+        return resolved
+    }
+
+    suspend fun loadAnimeDetails(animeId: String): AppResult<AnimeDetailsBundle> {
+        val cachedEntity = animeDao.getById(animeId)
+        val directLibriaId = animeId.removePrefix("libria:").toLongOrNull()
+            ?: cachedEntity?.anilibertyId
+
+        if (directLibriaId != null) {
+            return loadAniLibertyDetailsInternal(
+                canonicalId = animeId,
+                libriaId = directLibriaId,
+                existingCached = cachedEntity,
+            )
+        }
+
+        // Гибридный путь для любого тайтла из полной базы Shikimori (`shiki:<id>`)
+        val shikiId = animeId.removePrefix("shiki:").toLongOrNull()
+            ?: cachedEntity?.shikimoriId
+            ?: return AppResult.Error(AppError.Parsing("Не удалось определить ID аниме для $animeId"))
+
+        var baseAnime = when (val fetched = shikimoriCatalogClient.fetchAnimeById(shikiId)) {
+            is AppResult.Success -> fetched.data.copy(
+                id = animeId,
+                bannerUrl = fetched.data.bannerUrl ?: cachedEntity?.bannerUrl,
+                anilistId = fetched.data.anilistId ?: cachedEntity?.anilistId,
+                seedColorArgb = cachedEntity?.seedColorArgb,
+            )
+            is AppResult.Error -> cachedEntity?.toDomain()
+                ?: return fetched
+        }
+
+        // Подтягиваем панорамный HD-баннер с AniList
+        if (baseAnime.bannerUrl == null) {
+            val malLookup = baseAnime.malId ?: shikiId
+            aniListClient.fetchByMalId(malLookup)?.let { extra ->
+                baseAnime = baseAnime.copy(
+                    anilistId = extra.anilistId,
+                    bannerUrl = extra.bannerUrl ?: baseAnime.posterUrl,
+                    score = baseAnime.score ?: extra.averageScore,
+                )
+            }
+        }
+
+        // Автоматически пытаемся сматчить тайтл с AniLiberty (по точному shikimoriId или по названию)
+        val matchedLibriaId = findMatchingAniLibertyReleaseId(baseAnime)
+        if (matchedLibriaId != null) {
+            val libriaRes = aniLibertyApi.getReleaseDetails(matchedLibriaId)
+            if (libriaRes is AppResult.Success) {
+                val libria = libriaRes.data
+                val merged = baseAnime.copy(
+                    anilibertyId = matchedLibriaId,
+                    bannerUrl = baseAnime.bannerUrl ?: libria.anime.bannerUrl,
+                    description = baseAnime.description ?: libria.anime.description,
+                    episodesTotal = baseAnime.episodesTotal ?: libria.anime.episodesTotal,
+                    episodesAired = libria.episodes.size.takeIf { it > 0 } ?: baseAnime.episodesAired,
+                    genres = baseAnime.genres.ifEmpty { libria.anime.genres },
+                )
+                animeDao.upsert(merged.toEntity())
+                val voiceovers = listOf(
+                    VoiceoverOption(
+                        providerId = AniLibertyApi.PROVIDER_ID,
+                        studioName = AniLibertyApi.STUDIO_NAME,
+                        rawLabel = AniLibertyApi.STUDIO_NAME,
+                        isSubtitles = false,
+                        episodesCount = libria.episodes.size,
+                    ),
+                )
+                return AppResult.Success(
+                    AnimeDetailsBundle(
+                        anime = merged,
+                        episodes = libria.episodes.map { it.copy(animeId = animeId) },
+                        voiceovers = voiceovers,
+                        streamsByEpisode = libria.streamsByEpisode,
+                    ),
+                )
+            }
+        }
+
+        // Даже если AniLiberty не озвучивала тайтл — карточка открывается полностью (для списков, комментариев и Aniyomi!)
+        animeDao.upsert(baseAnime.toEntity())
+        return AppResult.Success(
+            AnimeDetailsBundle(
+                anime = baseAnime,
+                episodes = emptyList(),
+                voiceovers = emptyList(),
+                streamsByEpisode = emptyMap(),
+            ),
+        )
+    }
+
+    private suspend fun loadAniLibertyDetailsInternal(
+        canonicalId: String,
+        libriaId: Long,
+        existingCached: AnimeEntity?,
+    ): AppResult<AnimeDetailsBundle> {
         return when (val res = aniLibertyApi.getReleaseDetails(libriaId)) {
             is AppResult.Error -> res
             is AppResult.Success -> {
-                val cached = animeDao.getById(res.data.anime.id)
                 var enriched = res.data.anime.copy(
-                    bannerUrl = res.data.anime.bannerUrl ?: cached?.bannerUrl,
-                    anilistId = res.data.anime.anilistId ?: cached?.anilistId,
-                    seedColorArgb = cached?.seedColorArgb,
+                    id = canonicalId,
+                    shikimoriId = res.data.anime.shikimoriId ?: existingCached?.shikimoriId,
+                    malId = res.data.anime.malId ?: existingCached?.malId,
+                    bannerUrl = res.data.anime.bannerUrl ?: existingCached?.bannerUrl,
+                    anilistId = res.data.anime.anilistId ?: existingCached?.anilistId,
+                    score = existingCached?.score ?: res.data.anime.score,
+                    seedColorArgb = existingCached?.seedColorArgb,
                 )
 
-                // Подтягиваем панорамный HD-баннер с AniList, если у AniLiberty нет background_covers.
                 if (enriched.bannerUrl == null && enriched.malId != null) {
                     aniListClient.fetchByMalId(enriched.malId!!)?.let { extra ->
                         enriched = enriched.copy(
@@ -169,13 +328,43 @@ class CatalogRepository @Inject constructor(
                 AppResult.Success(
                     AnimeDetailsBundle(
                         anime = enriched,
-                        episodes = res.data.episodes,
+                        episodes = res.data.episodes.map { it.copy(animeId = canonicalId) },
                         voiceovers = voiceovers,
                         streamsByEpisode = res.data.streamsByEpisode,
                     ),
                 )
             }
         }
+    }
+
+    private suspend fun findMatchingAniLibertyReleaseId(anime: Anime): Long? {
+        val queries = listOfNotNull(anime.titleRu, anime.titleEn, anime.titleRomaji)
+            .map { it.trim() }
+            .filter { it.length >= 2 }
+            .distinct()
+            .take(2)
+        for (query in queries) {
+            val candidates = (aniLibertyApi.searchReleases(query) as? AppResult.Success)?.data.orEmpty()
+            if (candidates.isEmpty()) continue
+            // 1. Точное совпадение по Shikimori ID / MAL ID
+            anime.shikimoriId?.let { sid ->
+                candidates.firstOrNull { it.shikimoriId == sid || it.malId == sid }?.anilibertyId?.let { return it }
+            }
+            // 2. Fuzzy-матчинг через SourceTitleMatcher
+            val hits = candidates.mapNotNull { c ->
+                val rid = c.anilibertyId ?: return@mapNotNull null
+                ProviderSearchHit(
+                    providerId = AniLibertyApi.PROVIDER_ID,
+                    remoteIdOrUrl = rid.toString(),
+                    title = c.titleRu,
+                    year = c.year,
+                    posterUrl = c.posterUrl,
+                )
+            }
+            val best = SourceTitleMatcher.findBestMatch(anime, hits, minScore = 0.78)
+            best?.remoteIdOrUrl?.toLongOrNull()?.let { return it }
+        }
+        return null
     }
 
     /**

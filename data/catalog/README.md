@@ -1,6 +1,10 @@
 # `:data:catalog`
 
-Гибридный слой каталога, метаданных и локального прогресса AniNya:
+Гибридный слой каталога, метаданных и мульти-источников **AniNya**:
 
-- `CatalogRepository` — объединяет живой каталог **AniLiberty**, обогащение панорамных HD-баннеров из **AniList GraphQL** (`AniListClient`) и offline-first кэширование в **Room** (`AnimeDao`, `LibraryDao`, `EpisodeProgressDao`).
-- Предоставляет реактивные потоки `observeContinueWatching()`, `observeEpisodeProgress()`, `observeLibraryEntry()` и сохранение доминирующего цвета постера (`seedColorArgb`).
+- `ShikimoriCatalogClient` — GraphQL-клиент полной базы Shikimori (`/api/graphql`, 25 000+ аниме) с перебором зеркал (`.io`/`.rip`/`.one`), поддержкой всех фильтров/сортировок, пагинации, жанров и пакетной загрузки `fetchByIds` (по 50 шт.) для полной синхронизации списков пользователя.
+- `AniListClient` — GraphQL-клиент AniList для подгрузки панорамных HD-баннеров и резервных оценок.
+- `CatalogRepository` — объединяет **Shikimori** + **AniLiberty** + **AniList** + **Aniyomi-расширения** и локальный кэш **Room**:
+  - `loadCatalog(filter, page)` — пагинация и фильтрация по выбранной базе (`SHIKIMORI` / `ANILIBERTY`).
+  - `loadAnimeDetails(animeId)` — работает с любыми ID (`libria:<id>` и `shiki:<id>`), автоматически матчит релиз AniLiberty или позволяет переключиться на Aniyomi-расширение.
+  - `ensureShikimoriAnimesCached(ids)` — пакетно догружает все тайтлы из аккаунта Shikimori в `anime_cache`.

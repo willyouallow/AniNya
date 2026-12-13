@@ -26,6 +26,7 @@ import javax.inject.Singleton
 @Singleton
 class ShikimoriSyncRepository @Inject constructor(
     private val shikimoriClient: ShikimoriClient,
+    private val catalogRepository: com.aninya.data.catalog.CatalogRepository,
     private val animeDao: AnimeDao,
     private val libraryDao: LibraryDao,
     private val syncQueueDao: SyncQueueDao,
@@ -119,17 +120,21 @@ class ShikimoriSyncRepository @Inject constructor(
             syncQueueDao.deleteByIds(succeededIds)
         }
 
-        // 2. Подтягиваем удалённый список Shikimori и мёрджим с локальным Room
+        // 2. Подтягиваем ВЕСЬ удалённый список Shikimori и пакетно догружаем метаданные отсутствующих тайтлов
         return when (val remoteRes = shikimoriClient.fetchUserRates(acc.userId)) {
             is AppResult.Error -> remoteRes
             is AppResult.Success -> {
+                val remoteRates = remoteRes.data
+                val idMap = catalogRepository.ensureShikimoriAnimesCached(remoteRates.map { it.targetId })
                 var pulled = 0
-                for (remote in remoteRes.data) {
-                    val cachedAnime = animeDao.getByShikimoriId(remote.targetId) ?: continue
-                    val local = libraryDao.getEntry(cachedAnime.id)
+                for (remote in remoteRates) {
+                    val localAnimeId = idMap[remote.targetId]
+                        ?: animeDao.getByShikimoriId(remote.targetId)?.id
+                        ?: continue
+                    val local = libraryDao.getEntry(localAnimeId)
                     val remoteUpdatedMs = parseIsoTimestampMs(remote.updatedAt)
                     val merged = mergeEntry(
-                        animeId = cachedAnime.id,
+                        animeId = localAnimeId,
                         local = local,
                         remoteStatus = remote.status.fromShikimoriStatus(),
                         remoteEpisodes = remote.episodes,

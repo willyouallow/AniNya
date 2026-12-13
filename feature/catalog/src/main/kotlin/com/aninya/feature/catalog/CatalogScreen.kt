@@ -5,47 +5,90 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.aninya.core.designsystem.component.RatingPill
+import com.aninya.core.designsystem.theme.AniNyaTokens
 import com.aninya.core.model.Anime
+import com.aninya.core.model.AnimeKind
+import com.aninya.core.model.AnimeStatus
+import com.aninya.core.model.CatalogFilter
+import com.aninya.core.model.CatalogGenre
+import com.aninya.core.model.CatalogSeason
+import com.aninya.core.model.CatalogSort
+import com.aninya.core.model.CatalogSourceMode
+import java.time.LocalDate
 import java.util.Locale
 
 private val DAY_LABELS = mapOf(
@@ -58,12 +101,38 @@ private val DAY_LABELS = mapOf(
     7 to "Воскресенье",
 )
 
+private val DAY_SHORT_LABELS = listOf(
+    1 to "Пн",
+    2 to "Вт",
+    3 to "Ср",
+    4 to "Чт",
+    5 to "Пт",
+    6 to "Сб",
+    7 to "Вс",
+)
+
+private val FILTER_YEARS = (2026 downTo 2015).toList()
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CatalogScreen(
     onAnimeClick: (String) -> Unit,
     viewModel: CatalogViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    var filterSheetOpen by remember { mutableStateOf(false) }
+
+    if (filterSheetOpen) {
+        CatalogFilterBottomSheet(
+            initialFilter = state.filter,
+            availableGenres = state.availableGenres,
+            onDismiss = { filterSheetOpen = false },
+            onApply = { updated ->
+                filterSheetOpen = false
+                viewModel.applyFilter(updated)
+            },
+        )
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         PrimaryTabRow(
@@ -83,99 +152,318 @@ fun CatalogScreen(
             CatalogTab.CATALOG -> CatalogBrowseContent(
                 state = state,
                 onQueryChange = viewModel::onQueryChange,
-                onToggleOngoing = viewModel::toggleOngoingFilter,
-                onSelectYear = viewModel::selectYear,
-                onRetry = viewModel::retry,
+                onSubmitSearch = viewModel::submitSearch,
+                onSelectHistory = { viewModel.submitSearch(it) },
+                onRemoveHistory = viewModel::removeHistoryItem,
+                onClearHistory = viewModel::clearSearchHistory,
+                onSelectSourceMode = viewModel::selectSourceMode,
+                onOpenFilterSheet = { filterSheetOpen = true },
+                onToggleOngoing = viewModel::toggleQuickOngoing,
+                onToggleTopRated = viewModel::toggleQuickTopRated,
+                onToggleMovies = viewModel::toggleQuickMovies,
+                onToggleYear = viewModel::toggleQuickYear,
+                onResetFilters = viewModel::resetFilters,
+                onPickRandom = { viewModel.pickRandomAnime(onAnimeClick) },
+                onRefresh = viewModel::refresh,
+                onLoadNextPage = viewModel::loadNextPage,
                 onAnimeClick = onAnimeClick,
             )
             CatalogTab.SCHEDULE -> ScheduleContent(
                 scheduleByDay = state.scheduleByDay,
+                selectedDay = state.selectedScheduleDay,
+                isLoading = state.isLoadingSchedule,
+                isRefreshing = state.isRefreshing,
+                onSelectDay = viewModel::selectScheduleDay,
+                onRefresh = viewModel::refresh,
                 onAnimeClick = onAnimeClick,
             )
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CatalogBrowseContent(
     state: CatalogUiState,
     onQueryChange: (String) -> Unit,
+    onSubmitSearch: () -> Unit,
+    onSelectHistory: (String) -> Unit,
+    onRemoveHistory: (String) -> Unit,
+    onClearHistory: () -> Unit,
+    onSelectSourceMode: (CatalogSourceMode) -> Unit,
+    onOpenFilterSheet: () -> Unit,
     onToggleOngoing: () -> Unit,
-    onSelectYear: (Int?) -> Unit,
-    onRetry: () -> Unit,
+    onToggleTopRated: () -> Unit,
+    onToggleMovies: () -> Unit,
+    onToggleYear: (Int) -> Unit,
+    onResetFilters: () -> Unit,
+    onPickRandom: () -> Unit,
+    onRefresh: () -> Unit,
+    onLoadNextPage: () -> Unit,
     onAnimeClick: (String) -> Unit,
 ) {
+    val focusManager = LocalFocusManager.current
+    val gridState = rememberLazyGridState()
+    val filter = state.filter
+
+    // Бесконечная прокрутка: подгружаем следующую страницу за 6 карточек до конца списка
+    val shouldLoadMore by remember {
+        derivedStateOf {
+            val info = gridState.layoutInfo
+            val total = info.totalItemsCount
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            total > 0 && lastVisible >= total - 6
+        }
+    }
+    LaunchedEffect(shouldLoadMore, state.canLoadMore, state.isLoadingMore) {
+        if (shouldLoadMore && state.canLoadMore && !state.isLoadingMore && !state.isLoading) {
+            onLoadNextPage()
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
-        OutlinedTextField(
-            value = state.query,
-            onValueChange = onQueryChange,
-            placeholder = { Text("Поиск аниме по названию...") },
-            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-            trailingIcon = {
-                if (state.query.isNotEmpty()) {
-                    IconButton(onClick = { onQueryChange("") }) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Очистить")
-                    }
-                }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(999.dp),
+        // Строка поиска + кнопка «Фильтры» со счётчиком активных фильтров
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
-        )
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedTextField(
+                value = filter.query,
+                onValueChange = onQueryChange,
+                placeholder = {
+                    Text(
+                        if (filter.sourceMode == CatalogSourceMode.SHIKIMORI) {
+                            "Поиск по всей базе Shikimori..."
+                        } else {
+                            "Поиск по каталогу AniLiberty..."
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (filter.query.isNotEmpty()) {
+                        IconButton(onClick = { onQueryChange("") }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Очистить")
+                        }
+                    }
+                },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = {
+                        focusManager.clearFocus()
+                        onSubmitSearch()
+                    },
+                ),
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier.weight(1f),
+            )
 
-        if (state.query.isBlank()) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            BadgedBox(
+                badge = {
+                    if (filter.activeFiltersCount > 0) {
+                        Badge { Text(filter.activeFiltersCount.toString()) }
+                    }
+                },
             ) {
-                item {
-                    FilterChip(
-                        selected = state.onlyOngoing,
-                        onClick = onToggleOngoing,
-                        label = { Text("Онгоинги") },
-                    )
-                }
-                items(listOf(2026, 2025, 2024, 2023)) { year ->
-                    FilterChip(
-                        selected = state.selectedYear == year,
-                        onClick = { onSelectYear(year) },
-                        label = { Text(year.toString()) },
-                    )
+                FilledTonalIconButton(
+                    onClick = onOpenFilterSheet,
+                    modifier = Modifier.size(52.dp),
+                ) {
+                    Icon(Icons.Rounded.Tune, contentDescription = "Фильтры")
                 }
             }
         }
 
-        when {
-            state.isLoading -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                }
+        // Быстрая панель: источник (Вся база / AniLiberty) + быстрые фильтры + Случайное
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(CatalogSourceMode.entries) { mode ->
+                FilterChip(
+                    selected = filter.sourceMode == mode,
+                    onClick = { onSelectSourceMode(mode) },
+                    label = { Text(mode.label) },
+                )
             }
-            state.error != null && state.items.isEmpty() -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(state.error, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Button(onClick = onRetry, shape = RoundedCornerShape(999.dp)) { Text("Повторить") }
+            item(key = "random_chip") {
+                FilterChip(
+                    selected = false,
+                    onClick = onPickRandom,
+                    enabled = !state.isPickingRandom,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Casino,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    label = { Text(if (state.isPickingRandom) "..." else "Случайное") },
+                )
+            }
+            item(key = "ongoing_chip") {
+                FilterChip(
+                    selected = filter.status == AnimeStatus.ONGOING,
+                    onClick = onToggleOngoing,
+                    label = { Text("Онгоинги") },
+                )
+            }
+            item(key = "top_chip") {
+                FilterChip(
+                    selected = filter.minScore == 8 && filter.sort == CatalogSort.RATING,
+                    onClick = onToggleTopRated,
+                    label = { Text("Топ 8+") },
+                )
+            }
+            item(key = "movies_chip") {
+                FilterChip(
+                    selected = filter.kind == AnimeKind.MOVIE,
+                    onClick = onToggleMovies,
+                    label = { Text("Фильмы") },
+                )
+            }
+            items(listOf(2026, 2025)) { year ->
+                FilterChip(
+                    selected = filter.year == year,
+                    onClick = { onToggleYear(year) },
+                    label = { Text(year.toString()) },
+                )
+            }
+            if (filter.activeFiltersCount > 0) {
+                item(key = "reset_chip") {
+                    TextButton(onClick = onResetFilters) {
+                        Text("Сбросить")
                     }
                 }
             }
-            state.items.isEmpty() -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("Ничего не найдено", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+
+        // История поиска (когда строка поиска пуста)
+        if (filter.query.isBlank() && state.searchHistory.isNotEmpty()) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                items(state.searchHistory, key = { "hist_$it" }) { historyQuery ->
+                    InputChip(
+                        selected = false,
+                        onClick = { onSelectHistory(historyQuery) },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(15.dp))
+                        },
+                        trailingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Удалить",
+                                modifier = Modifier
+                                    .size(15.dp)
+                                    .clickable { onRemoveHistory(historyQuery) },
+                            )
+                        },
+                        label = { Text(historyQuery, maxLines = 1) },
+                    )
+                }
+                item(key = "clear_hist") {
+                    TextButton(onClick = onClearHistory) {
+                        Text("Очистить", style = MaterialTheme.typography.labelSmall)
+                    }
                 }
             }
-            else -> {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 112.dp),
-                    contentPadding = PaddingValues(16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    items(state.items, key = { it.id }) { anime ->
-                        CatalogGridCard(anime = anime, onClick = { onAnimeClick(anime.id) })
+        }
+
+        PullToRefreshBox(
+            isRefreshing = state.isRefreshing,
+            onRefresh = onRefresh,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            when {
+                state.isLoading && state.items.isEmpty() -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+                state.error != null && state.items.isEmpty() -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(state.error, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Button(onClick = onRefresh, shape = RoundedCornerShape(999.dp)) {
+                                Text("Повторить")
+                            }
+                        }
+                    }
+                }
+                state.items.isEmpty() -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text("Ничего не найдено", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = if (filter.sourceMode == CatalogSourceMode.ANILIBERTY) {
+                                    "Попробуй переключиться на «Вся база» (Shikimori) или сбросить фильтры."
+                                } else {
+                                    "Попробуй изменить запрос или сбросить фильтры."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (filter.activeFiltersCount > 0) {
+                                OutlinedButton(onClick = onResetFilters, shape = RoundedCornerShape(999.dp)) {
+                                    Text("Сбросить фильтры")
+                                }
+                            }
+                        }
+                    }
+                }
+                else -> {
+                    LazyVerticalGrid(
+                        state = gridState,
+                        columns = GridCells.Adaptive(minSize = 112.dp),
+                        contentPadding = PaddingValues(16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        items(state.items, key = { it.id }) { anime ->
+                            CatalogGridCard(anime = anime, onClick = { onAnimeClick(anime.id) })
+                        }
+
+                        if (state.isLoadingMore) {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "loading_more") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 16.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(28.dp),
+                                        strokeWidth = 3.dp,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -183,77 +471,341 @@ private fun CatalogBrowseContent(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun CatalogFilterBottomSheet(
+    initialFilter: CatalogFilter,
+    availableGenres: List<CatalogGenre>,
+    onDismiss: () -> Unit,
+    onApply: (CatalogFilter) -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var draft by remember(initialFilter) { mutableStateOf(initialFilter) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "Фильтры и сортировка",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                )
+                TextButton(onClick = { draft = draft.resetFilters() }) {
+                    Text("Сбросить")
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                FilterSectionTitle("Сортировка")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    CatalogSort.entries.forEach { sort ->
+                        FilterChip(
+                            selected = draft.sort == sort,
+                            onClick = { draft = draft.copy(sort = sort) },
+                            label = { Text(sort.label) },
+                        )
+                    }
+                }
+
+                FilterSectionTitle("Статус")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    listOf(
+                        null to "Любой",
+                        AnimeStatus.ONGOING to "Онгоинг",
+                        AnimeStatus.RELEASED to "Вышло",
+                        AnimeStatus.ANONS to "Анонс",
+                    ).forEach { (status, label) ->
+                        FilterChip(
+                            selected = draft.status == status,
+                            onClick = { draft = draft.copy(status = status) },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+
+                FilterSectionTitle("Тип")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    listOf(
+                        null to "Любой",
+                        AnimeKind.TV to "TV Сериал",
+                        AnimeKind.MOVIE to "Фильм",
+                        AnimeKind.OVA to "OVA",
+                        AnimeKind.ONA to "ONA",
+                        AnimeKind.SPECIAL to "Спешл",
+                    ).forEach { (kind, label) ->
+                        FilterChip(
+                            selected = draft.kind == kind,
+                            onClick = { draft = draft.copy(kind = kind) },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+
+                FilterSectionTitle("Минимальный рейтинг")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(null to "Любой", 7 to "7+", 8 to "8+", 9 to "9+").forEach { (score, label) ->
+                        FilterChip(
+                            selected = draft.minScore == score,
+                            onClick = { draft = draft.copy(minScore = score) },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+
+                FilterSectionTitle("Сезон")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = draft.season == null,
+                        onClick = { draft = draft.copy(season = null) },
+                        label = { Text("Любой") },
+                    )
+                    CatalogSeason.entries.forEach { season ->
+                        FilterChip(
+                            selected = draft.season == season,
+                            onClick = { draft = draft.copy(season = if (draft.season == season) null else season) },
+                            label = { Text(season.label) },
+                        )
+                    }
+                }
+
+                FilterSectionTitle("Год выхода")
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        FilterChip(
+                            selected = draft.year == null,
+                            onClick = { draft = draft.copy(year = null) },
+                            label = { Text("Любой") },
+                        )
+                    }
+                    items(FILTER_YEARS) { year ->
+                        FilterChip(
+                            selected = draft.year == year,
+                            onClick = { draft = draft.copy(year = if (draft.year == year) null else year) },
+                            label = { Text(year.toString()) },
+                        )
+                    }
+                }
+
+                if (availableGenres.isNotEmpty()) {
+                    FilterSectionTitle("Жанры (${draft.genreIds.size})")
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        availableGenres.forEach { genre ->
+                            val selected = genre.id in draft.genreIds
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    val updated = if (selected) draft.genreIds - genre.id else draft.genreIds + genre.id
+                                    draft = draft.copy(genreIds = updated)
+                                },
+                                label = { Text(genre.nameRu) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider()
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Отмена")
+                }
+                Button(
+                    onClick = { onApply(draft) },
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.weight(1.5f),
+                ) {
+                    Text(
+                        if (draft.activeFiltersCount > 0) "Применить (${draft.activeFiltersCount})"
+                        else "Применить",
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterSectionTitle(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+        color = MaterialTheme.colorScheme.primary,
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ScheduleContent(
     scheduleByDay: Map<Int, List<Anime>>,
+    selectedDay: Int,
+    isLoading: Boolean,
+    isRefreshing: Boolean,
+    onSelectDay: (Int) -> Unit,
+    onRefresh: () -> Unit,
     onAnimeClick: (String) -> Unit,
 ) {
-    if (scheduleByDay.isEmpty()) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-        }
-        return
-    }
-    LazyColumn(
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-        modifier = Modifier.fillMaxSize(),
-    ) {
-        (1..7).forEach { day ->
-            val releases = scheduleByDay[day].orEmpty()
-            if (releases.isNotEmpty()) {
-                item(key = "day_$day") {
-                    Text(
-                        text = DAY_LABELS[day] ?: "День $day",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.primary,
+    val today = remember { LocalDate.now().dayOfWeek.value }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            item(key = "day_today") {
+                FilterChip(
+                    selected = selectedDay == today,
+                    onClick = { onSelectDay(today) },
+                    label = { Text("Сегодня (${DAY_SHORT_LABELS.firstOrNull { it.first == today }?.second.orEmpty()})") },
+                )
+            }
+            items(DAY_SHORT_LABELS, key = { "chip_${it.first}" }) { (dayNum, shortLabel) ->
+                if (dayNum != today) {
+                    FilterChip(
+                        selected = selectedDay == dayNum,
+                        onClick = { onSelectDay(dayNum) },
+                        label = { Text(shortLabel) },
                     )
                 }
-                items(releases, key = { "sched_${day}_${it.id}" }) { anime ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainer)
-                            .clickable { onAnimeClick(anime.id) }
-                            .padding(10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        AsyncImage(
-                            model = anime.posterUrl,
-                            contentDescription = anime.titleRu,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(width = 56.dp, height = 78.dp)
-                                .clip(RoundedCornerShape(10.dp)),
-                        )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = anime.titleRu,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val sub = buildList {
-                                anime.episodesAired?.let { add("Серий: $it") }
-                                anime.genres.take(2).takeIf { it.isNotEmpty() }?.let { add(it.joinToString(", ")) }
-                            }.joinToString(" • ")
-                            if (sub.isNotBlank()) {
-                                Text(
-                                    text = sub,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+            }
+            item(key = "day_all") {
+                FilterChip(
+                    selected = selectedDay == 0,
+                    onClick = { onSelectDay(0) },
+                    label = { Text("Вся неделя") },
+                )
+            }
+        }
+
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = onRefresh,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            if (isLoading && scheduleByDay.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                }
+                return@PullToRefreshBox
+            }
+
+            val daysToShow = if (selectedDay == 0) (1..7).toList() else listOf(selectedDay)
+            val hasAny = daysToShow.any { scheduleByDay[it].orEmpty().isNotEmpty() }
+
+            if (!hasAny) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "На этот день выходов онгоингов пока нет",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                return@PullToRefreshBox
+            }
+
+            LazyColumn(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                daysToShow.forEach { day ->
+                    val releases = scheduleByDay[day].orEmpty()
+                    if (releases.isNotEmpty()) {
+                        item(key = "day_$day") {
+                            val title = buildString {
+                                append(DAY_LABELS[day] ?: "День $day")
+                                if (day == today) append(" · Сегодня")
+                                append(" (${releases.size})")
                             }
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.primary,
+                            )
                         }
-                        anime.score?.let { score ->
-                            RatingPill(score = String.format(Locale.US, "%.1f", score))
+                        items(releases, key = { "sched_${day}_${it.id}" }) { anime ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                                    .clickable { onAnimeClick(anime.id) }
+                                    .padding(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                AsyncImage(
+                                    model = anime.posterUrl,
+                                    contentDescription = anime.titleRu,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(width = 56.dp, height = 78.dp)
+                                        .clip(RoundedCornerShape(10.dp)),
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = anime.titleRu,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val sub = buildList {
+                                        anime.episodesAired?.let { add("Серий: $it") }
+                                        anime.genres.take(2).takeIf { it.isNotEmpty() }?.let { add(it.joinToString(", ")) }
+                                    }.joinToString(" • ")
+                                    if (sub.isNotBlank()) {
+                                        Text(
+                                            text = sub,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                anime.score?.let { score ->
+                                    RatingPill(score = String.format(Locale.US, "%.1f", score))
+                                }
+                            }
                         }
                     }
                 }
@@ -271,7 +823,7 @@ private fun CatalogGridCard(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Box(
             modifier = Modifier
@@ -286,6 +838,22 @@ private fun CatalogGridCard(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
+            if (anime.status == AnimeStatus.ONGOING) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = AniNyaTokens.SuccessGreen.copy(alpha = 0.9f),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp),
+                ) {
+                    Text(
+                        text = "ONGOING",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = Color.Black,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                    )
+                }
+            }
             anime.score?.let { score ->
                 RatingPill(
                     score = String.format(Locale.US, "%.1f", score),
@@ -297,9 +865,32 @@ private fun CatalogGridCard(
         }
         Text(
             text = anime.titleRu,
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
+        val meta = buildList {
+            if (anime.kind != AnimeKind.UNKNOWN) {
+                add(
+                    when (anime.kind) {
+                        AnimeKind.TV -> "TV"
+                        AnimeKind.MOVIE -> "Фильм"
+                        AnimeKind.OVA -> "OVA"
+                        AnimeKind.ONA -> "ONA"
+                        AnimeKind.SPECIAL -> "Спешл"
+                        AnimeKind.UNKNOWN -> ""
+                    },
+                )
+            }
+            anime.year?.let { add(it.toString()) }
+        }.filter { it.isNotBlank() }.joinToString(" · ")
+        if (meta.isNotBlank()) {
+            Text(
+                text = meta,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
     }
 }

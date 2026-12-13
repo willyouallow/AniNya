@@ -145,18 +145,28 @@ class DetailsViewModel @Inject constructor(
             when (val res = catalogRepository.loadAnimeDetails(animeId)) {
                 is AppResult.Success -> {
                     val bundle = res.data
+                    val noBuiltInEpisodes = bundle.episodes.isEmpty()
+                    val fallbackExternal = if (noBuiltInEpisodes) {
+                        _uiState.value.availableProviders.firstOrNull { !it.isBuiltIn }
+                    } else null
                     _uiState.update {
                         it.copy(
                             isLoading = false,
                             anime = bundle.anime,
                             selectedProviderId = "aniliberty",
-                            matchedRemoteTitle = bundle.anime.titleRu,
+                            matchedRemoteTitle = if (noBuiltInEpisodes) null else bundle.anime.titleRu,
                             isManualMapping = false,
                             episodes = bundle.episodes,
                             voiceovers = bundle.voiceovers,
                             selectedVoiceover = bundle.voiceovers.firstOrNull()?.studioName ?: "AniLiberty",
                             seedColorArgb = bundle.anime.seedColorArgb ?: it.seedColorArgb,
+                            sourceError = if (noBuiltInEpisodes && fallbackExternal == null) {
+                                "В AniLiberty этого релиза нет. Выберите установленное расширение Aniyomi (Ещё → Расширения), чтобы смотреть серии, либо используйте карточку для списков и комментариев Shikimori."
+                            } else null,
                         )
+                    }
+                    if (fallbackExternal != null) {
+                        selectProvider(fallbackExternal.id)
                     }
                 }
                 is AppResult.Error -> {

@@ -91,25 +91,116 @@ class AniLibertyApi @Inject constructor(
         }
     }
 
+    @Volatile
+    private var cachedGenres: List<com.aninya.core.model.CatalogGenre>? = null
+
+    suspend fun getGenres(): AppResult<List<com.aninya.core.model.CatalogGenre>> {
+        cachedGenres?.let { return AppResult.Success(it) }
+        val base = apiBase()
+        return when (val res = getJsonBody("$base/anime/catalog/references/genres")) {
+            is AppResult.Error -> res
+            is AppResult.Success -> runCatching {
+                json.decodeFromString<List<com.aninya.provider.aniliberty.dto.AniLibertyGenreDto>>(res.data)
+                    .filter { it.id > 0 && it.name.isNotBlank() }
+                    .map { com.aninya.core.model.CatalogGenre(id = it.id.toString(), nameRu = it.name) }
+                    .sortedBy { it.nameRu }
+                    .also { cachedGenres = it }
+            }.fold(
+                onSuccess = { AppResult.Success(it) },
+                onFailure = { AppResult.Error(AppError.Parsing("Ошибка разбора жанров AniLiberty: ${it.message}", it)) },
+            )
+        }
+    }
+
+    suspend fun getRandomReleases(limit: Int = 5): AppResult<List<Anime>> {
+        val base = apiBase()
+        val origin = originFromApiBase(base)
+        return when (val res = getJsonBody("$base/anime/releases/random?limit=${limit.coerceIn(1, 20)}")) {
+            is AppResult.Error -> res
+            is AppResult.Success -> runCatching {
+                json.decodeFromString<List<AniLibertyReleaseDto>>(res.data).map { it.toDomainAnime(origin) }
+            }.fold(
+                onSuccess = { AppResult.Success(it) },
+                onFailure = { AppResult.Error(AppError.Parsing("Ошибка разбора случайных релизов AniLiberty: ${it.message}", it)) },
+            )
+        }
+    }
+
     suspend fun getCatalogReleases(
         page: Int = 1,
         limit: Int = 24,
         onlyOngoing: Boolean = false,
         year: Int? = null,
+    ): AppResult<List<Anime>> = getCatalogReleases(
+        filter = com.aninya.core.model.CatalogFilter(
+            sourceMode = com.aninya.core.model.CatalogSourceMode.ANILIBERTY,
+            status = if (onlyOngoing) AnimeStatus.ONGOING else null,
+            year = year,
+        ),
+        page = page,
+        limit = limit,
+    )
+
+    suspend fun getCatalogReleases(
+        filter: com.aninya.core.model.CatalogFilter,
+        page: Int = 1,
+        limit: Int = 24,
     ): AppResult<List<Anime>> {
         val base = apiBase()
         val origin = originFromApiBase(base)
+        val sorting = when (filter.sort) {
+            com.aninya.core.model.CatalogSort.POPULARITY,
+            com.aninya.core.model.CatalogSort.RATING,
+            -> "RATING_DESC"
+            com.aninya.core.model.CatalogSort.FRESH -> "FRESH_AT_DESC"
+            com.aninya.core.model.CatalogSort.YEAR_DESC -> "YEAR_DESC"
+            com.aninya.core.model.CatalogSort.NAME -> "FRESH_AT_DESC"
+        }
         val params = buildList {
-            add("page=$page")
-            add("limit=$limit")
-            if (onlyOngoing) add("f[publish_statuses]=IS_ONGOING")
-            if (year != null) add("f[years][from_year]=$year&f[years][to_year]=$year")
+            add("page=${page.coerceAtLeast(1)}")
+            add("limit=${limit.coerceIn(1, 50)}")
+            add("f[sorting]=$sorting")
+            when (filter.status) {
+                AnimeStatus.ONGOING -> add("f[publish_statuses]=IS_ONGOING")
+                AnimeStatus.RELEASED -> add("f[publish_statuses]=IS_NOT_ONGOING")
+                else -> Unit
+            }
+            when (filter.kind) {
+                AnimeKind.TV -> add("f[types]=TV")
+                AnimeKind.MOVIE -> add("f[types]=MOVIE")
+                AnimeKind.OVA -> add("f[types]=OVA")
+                AnimeKind.ONA -> add("f[types]=ONA")
+                AnimeKind.SPECIAL -> add("f[types]=SPECIAL")
+                else -> Unit
+            }
+            filter.year?.let { y ->
+                add("f[years][from_year]=$y")
+                add("f[years][to_year]=$y")
+            }
+            filter.season?.let { s ->
+                add("f[seasons]=${s.apiValue}")
+            }
+            if (filter.genreIds.isNotEmpty()) {
+                add("f[genres]=${filter.genreIds.joinToString(",")}")
+            }
+            filter.query.trim().takeIf { it.isNotEmpty() }?.let { q ->
+                add("f[search]=${URLEncoder.encode(q, Charsets.UTF_8.name())}")
+            }
         }.joinToString("&")
+
         return when (val res = getJsonBody("$base/anime/catalog/releases?$params")) {
             is AppResult.Error -> res
             is AppResult.Success -> runCatching {
-                json.decodeFromString<AniLibertyCatalogResponseDto>(res.data)
+                val list = json.decodeFromString<AniLibertyCatalogResponseDto>(res.data)
                     .data.map { it.toDomainAnime(origin) }
+                val filteredByScore = filter.minScore?.let { min ->
+                    list.filter { (it.score ?: 0f) >= min.toFloat() }
+                } ?: list
+                if (filter.sort == com.aninya.core.model.CatalogSort.NAME) {
+                    filteredByScore.sortedBy { it.titleRu.lowercase() }
+                } else {
+                    filteredByScore
+                }
             }.fold(
                 onSuccess = { AppResult.Success(it) },
                 onFailure = { AppResult.Error(AppError.Parsing("Ошибка разбора каталога AniLiberty: ${it.message}", it)) },

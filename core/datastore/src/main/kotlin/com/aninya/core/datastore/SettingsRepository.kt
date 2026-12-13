@@ -142,4 +142,20 @@ class SettingsRepository @Inject constructor(
     suspend fun setGithubUpdateRepo(repo: String) = updateUserPreferences { prefs ->
         prefs.copy(githubUpdateRepo = repo.trim())
     }
+
+    suspend fun addSearchHistoryQuery(query: String) = updateUserPreferences { prefs ->
+        val clean = query.trim()
+        if (clean.length < 2) return@updateUserPreferences prefs
+        val updated = (listOf(clean) + prefs.searchHistory.filterNot { it.equals(clean, ignoreCase = true) })
+            .take(12)
+        prefs.copy(searchHistory = updated)
+    }
+
+    suspend fun removeSearchHistoryQuery(query: String) = updateUserPreferences { prefs ->
+        prefs.copy(searchHistory = prefs.searchHistory.filterNot { it == query })
+    }
+
+    suspend fun clearSearchHistory() = updateUserPreferences { prefs ->
+        prefs.copy(searchHistory = emptyList())
+    }
 }

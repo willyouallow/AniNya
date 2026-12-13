@@ -22,7 +22,7 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run All Unit Tests (9 suites)
+      - name: Run All Unit Tests (10 suites)
         run: >
           ./gradlew
           :core:common:testDebugUnitTest
@@ -30,6 +30,7 @@ jobs:
           :core:player:testDebugUnitTest
           :provider:api:testDebugUnitTest
           :provider:aniyomi-bridge:testDebugUnitTest
+          :data:catalog:testDebugUnitTest
           :data:skip:testDebugUnitTest
           :data:tracker:testDebugUnitTest
           :data:download:testDebugUnitTest
