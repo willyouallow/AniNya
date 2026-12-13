@@ -57,6 +57,7 @@ private val STATUS_LABELS = mapOf(
 fun LibraryScreen(
     onAnimeClick: (String) -> Unit,
     onOpenSyncAndBackup: () -> Unit,
+    onOpenDownloads: () -> Unit = {},
     viewModel: LibraryViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -82,11 +83,17 @@ fun LibraryScreen(
                 .padding(horizontal = 16.dp, vertical = 4.dp),
         )
 
-        // Быстрые действия: Shikimori Sync + Импорт Anixart / Бекап
+        // Быстрые действия: Загрузки + Shikimori Sync + Импорт Anixart / Бекап
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            item {
+                AssistChip(
+                    onClick = onOpenDownloads,
+                    label = { Text("Загрузки") },
+                )
+            }
             item {
                 AssistChip(
                     onClick = {

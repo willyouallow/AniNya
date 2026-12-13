@@ -13,19 +13,34 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.aninya.core.designsystem.theme.AniNyaTheme
+import com.aninya.data.download.DownloadRepository
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+data class PendingWatchDeepLink(
+    val animeId: String,
+    val episodeNumber: Int,
+    val providerId: String,
+    val voiceover: String?,
+)
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
+    @Inject
+    lateinit var downloadRepository: DownloadRepository
+
     private var isInPipMode by mutableStateOf(false)
     private var pendingShikimoriOAuthCode by mutableStateOf<String?>(null)
+    private var pendingWatchLink by mutableStateOf<PendingWatchDeepLink?>(null)
     private var userLeaveHintAction: (() -> Unit)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        extractOAuthCode(intent)
+        handleIncomingDeepLink(intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -40,6 +55,8 @@ class MainActivity : ComponentActivity() {
                     isInPictureInPicture = isInPipMode,
                     pendingOAuthCode = pendingShikimoriOAuthCode,
                     onConsumeOAuthCode = { pendingShikimoriOAuthCode = null },
+                    pendingWatchLink = pendingWatchLink,
+                    onConsumeWatchLink = { pendingWatchLink = null },
                     onRegisterUserLeaveHint = { callback -> userLeaveHintAction = callback },
                     onSelectDoh = viewModel::selectDoh,
                     onSaveProxy = viewModel::saveProxy,
@@ -56,7 +73,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        extractOAuthCode(intent)
+        handleIncomingDeepLink(intent)
     }
 
     override fun onPictureInPictureModeChanged(
@@ -72,11 +89,30 @@ class MainActivity : ComponentActivity() {
         userLeaveHintAction?.invoke()
     }
 
-    private fun extractOAuthCode(intent: Intent?) {
+    private fun handleIncomingDeepLink(intent: Intent?) {
         val uri = intent?.data ?: return
-        if (uri.scheme == "aninya" && uri.host == "auth") {
-            uri.getQueryParameter("code")?.takeIf { it.isNotBlank() }?.let { code ->
-                pendingShikimoriOAuthCode = code
+        if (uri.scheme != "aninya") return
+        when (uri.host) {
+            "auth" -> {
+                uri.getQueryParameter("code")?.takeIf { it.isNotBlank() }?.let { code ->
+                    pendingShikimoriOAuthCode = code
+                }
+            }
+            "watch" -> {
+                val animeId = uri.getQueryParameter("animeId") ?: return
+                val ep = uri.getQueryParameter("ep")?.toIntOrNull() ?: 1
+                val provider = uri.getQueryParameter("provider") ?: "aniliberty"
+                val voice = uri.getQueryParameter("voiceover")
+                pendingWatchLink = PendingWatchDeepLink(animeId, ep, provider, voice)
+            }
+            "download" -> {
+                val animeId = uri.getQueryParameter("animeId") ?: return
+                val ep = uri.getQueryParameter("ep")?.toIntOrNull() ?: 1
+                val provider = uri.getQueryParameter("provider") ?: "aniliberty"
+                val voice = uri.getQueryParameter("voiceover") ?: "AniLiberty"
+                lifecycleScope.launch {
+                    downloadRepository.resumeDownload(animeId, ep, provider, voice)
+                }
             }
         }
     }

@@ -3,12 +3,14 @@ package com.aninya.feature.player
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aninya.core.common.AppResult
+import com.aninya.core.database.dao.AnimeDao
 import com.aninya.core.datastore.SettingsRepository
 import com.aninya.core.model.Anime
 import com.aninya.core.model.Anime4kPreset
 import com.aninya.core.model.Episode
 import com.aninya.core.model.VideoStream
 import com.aninya.data.catalog.CatalogRepository
+import com.aninya.data.download.DownloadRepository
 import com.aninya.data.skip.EpisodeSkipTimes
 import com.aninya.data.skip.SkipRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -58,6 +60,8 @@ class PlayerViewModel @Inject constructor(
     private val catalogRepository: CatalogRepository,
     private val settingsRepository: SettingsRepository,
     private val skipRepository: SkipRepository,
+    private val downloadRepository: DownloadRepository,
+    private val animeDao: AnimeDao,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(PlayerScreenUiState())
@@ -66,6 +70,7 @@ class PlayerViewModel @Inject constructor(
     private var builtInStreamsByEpisode: Map<Int, List<VideoStream>> = emptyMap()
     private var loadedKey: String? = null
     private var skipLoadJob: Job? = null
+    private var smartDownloadTriggeredForEp: Int? = null
 
     init {
         settingsRepository.userPreferences
@@ -92,13 +97,52 @@ class PlayerViewModel @Inject constructor(
         val key = "$animeId:$episodeNumber:$normalizedProvider:${voiceover.orEmpty()}"
         if (loadedKey == key && _uiState.value.activeStream != null) return
         loadedKey = key
+        smartDownloadTriggeredForEp = null
 
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
             val prefs = settingsRepository.userPreferences.first()
             val savedProgress = catalogRepository.observeEpisodeProgress(animeId).first()
+            val epProgress = savedProgress[episodeNumber]
+            val startMs = if (epProgress != null && !epProgress.isWatched) epProgress.positionMs else 0L
 
+            // 1. Проверяем наличие скачанного локального MKV/MP4 (работает даже в авиарежиме!).
+            val offlineStream = downloadRepository.findOfflineEpisodeStream(animeId, episodeNumber)
             val detailsRes = catalogRepository.loadAnimeDetails(animeId)
+
+            if (offlineStream != null && detailsRes is AppResult.Error) {
+                val cached = animeDao.getById(animeId)
+                val offlineAnime = cached?.let { a ->
+                    Anime(
+                        id = a.id,
+                        shikimoriId = a.shikimoriId,
+                        malId = a.malId,
+                        titleRu = a.titleRu,
+                        posterUrl = a.posterUrl,
+                    )
+                } ?: Anime(id = animeId, titleRu = animeId)
+                val offlineEp = Episode(animeId = animeId, number = episodeNumber, title = "Серия $episodeNumber (Офлайн)")
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        anime = offlineAnime,
+                        providerId = offlineStream.providerId,
+                        voiceover = offlineStream.voiceover,
+                        episodes = listOf(offlineEp),
+                        currentEpisode = offlineEp,
+                        availableStreams = listOf(offlineStream),
+                        activeStream = offlineStream,
+                        resumePositionMs = startMs,
+                        watchedThresholdPercent = prefs.markWatchedThresholdPercent,
+                        preferredAnime4kPreset = prefs.anime4kPreset,
+                        autoSkipOpening = prefs.autoSkipOpening,
+                        autoSkipEnding = prefs.autoSkipEnding,
+                        skipTimes = EpisodeSkipTimes(),
+                    )
+                }
+                return@launch
+            }
+
             if (detailsRes is AppResult.Error) {
                 _uiState.update { it.copy(isLoading = false, error = detailsRes.error.message) }
                 return@launch
@@ -112,8 +156,12 @@ class PlayerViewModel @Inject constructor(
             } else {
                 when (val srcRes = catalogRepository.loadProviderSource(bundle.anime, normalizedProvider, voiceover)) {
                     is AppResult.Error -> {
-                        _uiState.update { it.copy(isLoading = false, error = srcRes.error.message) }
-                        return@launch
+                        if (offlineStream != null) {
+                            sourceEpisodes = bundle.episodes
+                        } else {
+                            _uiState.update { it.copy(isLoading = false, error = srcRes.error.message) }
+                            return@launch
+                        }
                     }
                     is AppResult.Success -> {
                         sourceEpisodes = srcRes.data.episodes
@@ -128,28 +176,26 @@ class PlayerViewModel @Inject constructor(
                 return@launch
             }
 
-            val streamsRes = catalogRepository.loadStreamsForEpisode(
-                anime = bundle.anime,
-                providerId = normalizedProvider,
-                episodeNumber = targetEpisode.number,
-                voiceover = voiceover,
-                builtInStreamsCache = builtInStreamsByEpisode,
-            )
-            if (streamsRes is AppResult.Error) {
-                _uiState.update { it.copy(isLoading = false, error = streamsRes.error.message) }
-                return@launch
+            val onlineStreams = (
+                catalogRepository.loadStreamsForEpisode(
+                    anime = bundle.anime,
+                    providerId = normalizedProvider,
+                    episodeNumber = targetEpisode.number,
+                    voiceover = voiceover,
+                    builtInStreamsCache = builtInStreamsByEpisode,
+                ) as? AppResult.Success
+                )?.data.orEmpty()
+
+            val combinedStreams = buildList {
+                if (offlineStream != null) add(offlineStream)
+                addAll(onlineStreams)
             }
-            val streams = (streamsRes as AppResult.Success).data
-            val selected = streams.firstOrNull()
+            val selected = combinedStreams.firstOrNull()
             if (selected == null) {
                 _uiState.update { it.copy(isLoading = false, error = "Нет доступных потоков для серии #${targetEpisode.number}") }
                 return@launch
             }
 
-            val epProgress = savedProgress[targetEpisode.number]
-            val startMs = if (epProgress != null && !epProgress.isWatched) epProgress.positionMs else 0L
-
-            // Подхватываем таймкоды OP/ED из AniLiberty даже если смотрим через стороннее расширение!
             val skipEpisode = bundle.episodes.firstOrNull { it.number == targetEpisode.number } ?: targetEpisode
 
             _uiState.update {
@@ -160,7 +206,7 @@ class PlayerViewModel @Inject constructor(
                     voiceover = voiceover ?: selected.voiceover,
                     episodes = sourceEpisodes,
                     currentEpisode = targetEpisode,
-                    availableStreams = streams,
+                    availableStreams = combinedStreams,
                     activeStream = selected,
                     resumePositionMs = startMs,
                     watchedThresholdPercent = prefs.markWatchedThresholdPercent,
@@ -225,14 +271,17 @@ class PlayerViewModel @Inject constructor(
 
     fun saveProgress(positionMs: Long, durationMs: Long) {
         val st = _uiState.value
-        val animeId = st.anime?.id ?: return
+        val anime = st.anime ?: return
         val epNumber = st.currentEpisode?.number ?: return
         val stream = st.activeStream ?: return
         if (durationMs <= 0L) return
 
+        val ratio = (positionMs * 100L) / durationMs
+        val isWatched = ratio >= st.watchedThresholdPercent
+
         viewModelScope.launch {
             catalogRepository.saveEpisodeProgress(
-                animeId = animeId,
+                animeId = anime.id,
                 episodeNumber = epNumber,
                 positionMs = positionMs,
                 durationMs = durationMs,
@@ -240,6 +289,16 @@ class PlayerViewModel @Inject constructor(
                 voiceover = stream.voiceover,
                 watchedThresholdPercent = st.watchedThresholdPercent,
             )
+            if (isWatched && smartDownloadTriggeredForEp != epNumber) {
+                smartDownloadTriggeredForEp = epNumber
+                downloadRepository.onEpisodeWatched(
+                    anime = anime,
+                    watchedEpisodeNumber = epNumber,
+                    availableEpisodeNumbers = st.episodes.map { it.number },
+                    providerId = st.providerId,
+                    voiceover = st.voiceover ?: stream.voiceover,
+                )
+            }
         }
     }
 
@@ -247,42 +306,42 @@ class PlayerViewModel @Inject constructor(
         val st = _uiState.value
         val anime = st.anime ?: return
         val preferredQuality = st.activeStream?.quality
+        smartDownloadTriggeredForEp = null
 
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
-            when (
-                val streamsRes = catalogRepository.loadStreamsForEpisode(
+            val offlineStream = downloadRepository.findOfflineEpisodeStream(anime.id, target.number)
+            val onlineStreams = (
+                catalogRepository.loadStreamsForEpisode(
                     anime = anime,
                     providerId = st.providerId,
                     episodeNumber = target.number,
                     voiceover = st.voiceover,
                     builtInStreamsCache = builtInStreamsByEpisode,
-                )
-            ) {
-                is AppResult.Error -> {
-                    _uiState.update { it.copy(isLoading = false, error = streamsRes.error.message) }
-                }
-                is AppResult.Success -> {
-                    val streams = streamsRes.data
-                    val nextStream = streams.firstOrNull { it.quality == preferredQuality } ?: streams.firstOrNull()
-                    if (nextStream == null) {
-                        _uiState.update { it.copy(isLoading = false, error = "Нет потоков для серии #${target.number}") }
-                        return@launch
-                    }
-                    loadedKey = "${anime.id}:${target.number}:${st.providerId}:${st.voiceover.orEmpty()}"
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            currentEpisode = target,
-                            availableStreams = streams,
-                            activeStream = nextStream,
-                            resumePositionMs = 0L,
-                            skipTimes = EpisodeSkipTimes(),
-                        )
-                    }
-                    loadSkipTimes(target, anime.malId)
-                }
+                ) as? AppResult.Success
+                )?.data.orEmpty()
+
+            val streams = buildList {
+                if (offlineStream != null) add(offlineStream)
+                addAll(onlineStreams)
             }
+            val nextStream = streams.firstOrNull { it.quality == preferredQuality } ?: streams.firstOrNull()
+            if (nextStream == null) {
+                _uiState.update { it.copy(isLoading = false, error = "Нет потоков для серии #${target.number}") }
+                return@launch
+            }
+            loadedKey = "${anime.id}:${target.number}:${st.providerId}:${st.voiceover.orEmpty()}"
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    currentEpisode = target,
+                    availableStreams = streams,
+                    activeStream = nextStream,
+                    resumePositionMs = 0L,
+                    skipTimes = EpisodeSkipTimes(),
+                )
+            }
+            loadSkipTimes(target, anime.malId)
         }
     }
 

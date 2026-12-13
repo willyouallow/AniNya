@@ -15,6 +15,8 @@ dependencies {
     implementation(projects.core.designsystem)
     implementation(projects.data.catalog)
     implementation(projects.data.tracker)
+    implementation(projects.data.download)
+    implementation(projects.core.database)
 
     implementation(libs.coil.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)

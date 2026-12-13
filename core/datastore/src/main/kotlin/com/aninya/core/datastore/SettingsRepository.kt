@@ -116,4 +116,26 @@ class SettingsRepository @Inject constructor(
     suspend fun untrustExtensionSignature(pkg: String) = updateUserPreferences { prefs ->
         prefs.copy(trustedExtensionSignatures = prefs.trustedExtensionSignatures - pkg)
     }
+
+    suspend fun setSmartAutoDownload(
+        nextCount: Int,
+        wifiOnly: Boolean,
+        autoDeleteWatched: Boolean,
+    ) = updateUserPreferences { prefs ->
+        prefs.copy(
+            autoDownloadNextCount = nextCount.coerceIn(0, 5),
+            autoDownloadWifiOnly = wifiOnly,
+            autoDeleteWatchedDownloads = autoDeleteWatched,
+        )
+    }
+
+    suspend fun setSmartNotifyConfig(
+        enabled: Boolean,
+        intervalHours: Int,
+    ) = updateUserPreferences { prefs ->
+        prefs.copy(
+            notificationsEnabled = enabled,
+            notifyIntervalHours = intervalHours.coerceIn(1, 12),
+        )
+    }
 }

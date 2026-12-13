@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.aninya.core.common.AppResult
 import com.aninya.core.datastore.SettingsRepository
 import com.aninya.core.model.Anime
+import com.aninya.core.model.DownloadStatus
 import com.aninya.core.model.Episode
 import com.aninya.core.model.EpisodeProgress
 import com.aninya.core.model.LibraryEntry
@@ -12,6 +13,7 @@ import com.aninya.core.model.VoiceoverOption
 import com.aninya.core.model.WatchStatus
 import com.aninya.data.catalog.CatalogRepository
 import com.aninya.data.catalog.ProviderSummary
+import com.aninya.data.download.DownloadRepository
 import com.aninya.data.tracker.ShikimoriClient
 import com.aninya.data.tracker.ShikimoriComment
 import com.aninya.data.tracker.ShikimoriSyncRepository
@@ -46,6 +48,7 @@ data class DetailsUiState(
     val voiceovers: List<VoiceoverOption> = emptyList(),
     val selectedVoiceover: String = "AniLiberty",
     val progressByEpisode: Map<Int, EpisodeProgress> = emptyMap(),
+    val downloadStatusByEpisode: Map<Int, DownloadStatus> = emptyMap(),
     val libraryEntry: LibraryEntry? = null,
     val selectedTab: DetailsTab = DetailsTab.EPISODES,
     val dynamicPosterThemeEnabled: Boolean = true,
@@ -92,6 +95,7 @@ class DetailsViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val shikimoriClient: ShikimoriClient,
     private val shikimoriSyncRepository: ShikimoriSyncRepository,
+    private val downloadRepository: DownloadRepository,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(DetailsUiState())
@@ -107,7 +111,7 @@ class DetailsViewModel @Inject constructor(
 
         observeJob?.cancel()
         observeJob = viewModelScope.launch {
-            combine(
+            val baseFlow = combine(
                 catalogRepository.observeEpisodeProgress(animeId),
                 catalogRepository.observeLibraryEntry(animeId),
                 settingsRepository.userPreferences,
@@ -115,10 +119,17 @@ class DetailsViewModel @Inject constructor(
                 shikimoriSyncRepository.account,
             ) { progress, libEntry, prefs, providers, account ->
                 ObservedBundle(progress, libEntry, prefs.dynamicPosterTheme, prefs.oledDarkMode, providers, account != null)
-            }.collect { obs ->
+            }
+            combine(
+                baseFlow,
+                downloadRepository.observeDownloadsForAnime(animeId),
+            ) { obs, downloads ->
+                obs to downloads.mapValues { it.value.status }
+            }.collect { (obs, dlMap) ->
                 _uiState.update {
                     it.copy(
                         progressByEpisode = obs.progress,
+                        downloadStatusByEpisode = dlMap,
                         libraryEntry = obs.libEntry,
                         dynamicPosterThemeEnabled = obs.dynamicPoster,
                         oledDarkMode = obs.oled,
@@ -151,6 +162,23 @@ class DetailsViewModel @Inject constructor(
                 is AppResult.Error -> {
                     _uiState.update { it.copy(isLoading = false, error = res.error.message) }
                 }
+            }
+        }
+    }
+
+    fun downloadEpisode(episodeNumber: Int) {
+        val st = _uiState.value
+        val anime = st.anime ?: return
+        viewModelScope.launch {
+            val res = downloadRepository.enqueueEpisodeDownload(
+                anime = anime,
+                episodeNumber = episodeNumber,
+                providerId = st.selectedProviderId,
+                voiceover = st.selectedVoiceover,
+                wifiOnly = false,
+            )
+            if (res is AppResult.Error) {
+                _uiState.update { it.copy(sourceError = res.error.message) }
             }
         }
     }

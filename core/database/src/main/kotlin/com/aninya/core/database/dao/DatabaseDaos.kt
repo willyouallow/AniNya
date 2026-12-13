@@ -80,6 +80,9 @@ interface LibraryDao {
 
     @Query("SELECT * FROM library_entry WHERE status = 'WATCHING' AND notifyNewEpisodes = 1")
     suspend fun getNotificationCandidates(): List<LibraryEntryEntity>
+
+    @Query("UPDATE library_entry SET lastNotifiedEpisode = :episodeNumber WHERE animeId = :animeId")
+    suspend fun updateLastNotifiedEpisode(animeId: String, episodeNumber: Int)
 }
 
 @Dao
@@ -167,6 +170,15 @@ interface DownloadDao {
 
     @Query("SELECT * FROM download_entry ORDER BY updatedAt DESC")
     fun observeAll(): Flow<List<DownloadEntryEntity>>
+
+    @Query("SELECT * FROM download_entry WHERE animeId = :animeId ORDER BY episodeNumber ASC")
+    fun observeForAnime(animeId: String): Flow<List<DownloadEntryEntity>>
+
+    @Query("SELECT * FROM download_entry WHERE animeId = :animeId AND episodeNumber = :episodeNumber AND voiceover = :voiceover LIMIT 1")
+    suspend fun getEntry(animeId: String, episodeNumber: Int, voiceover: String): DownloadEntryEntity?
+
+    @Query("SELECT * FROM download_entry WHERE animeId = :animeId AND episodeNumber = :episodeNumber AND status = 'COMPLETED' LIMIT 1")
+    suspend fun getCompletedForEpisode(animeId: String, episodeNumber: Int): DownloadEntryEntity?
 
     @Query("SELECT * FROM download_entry WHERE status = :status")
     suspend fun getByStatus(status: DownloadStatus): List<DownloadEntryEntity>

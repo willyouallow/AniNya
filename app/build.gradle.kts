@@ -83,6 +83,7 @@ dependencies {
     "fullImplementation"(projects.provider.aniyomiBridge)
     implementation(projects.data.catalog)
     implementation(projects.data.tracker)
+    implementation(projects.data.download)
 
     implementation(projects.feature.home)
     implementation(projects.feature.catalog)
@@ -90,6 +91,7 @@ dependencies {
     implementation(projects.feature.player)
     implementation(projects.feature.extensions)
     implementation(projects.feature.library)
+    implementation(projects.feature.downloads)
 
     implementation(libs.coil.compose)
     implementation(libs.androidx.core.ktx)
@@ -99,4 +101,6 @@ dependencies {
     implementation(libs.androidx.compose.material3.adaptive.nav)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.hilt.navigation.compose)
+    implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.androidx.hilt.work)
 }

@@ -70,6 +70,7 @@ import com.aninya.core.model.WatchStatus
 import androidx.compose.runtime.LaunchedEffect
 import com.aninya.feature.catalog.CatalogScreen
 import com.aninya.feature.details.DetailsScreen
+import com.aninya.feature.downloads.DownloadsScreen
 import com.aninya.feature.extensions.ExtensionsScreen
 import com.aninya.feature.home.HomeScreen
 import com.aninya.feature.library.LibraryScreen
@@ -97,6 +98,9 @@ private data object ExtensionsRoute
 @Serializable
 private data object SyncBackupRoute
 
+@Serializable
+private data object DownloadsRoute
+
 private enum class TopDestination(
     val label: String,
     val icon: ImageVector,
@@ -113,6 +117,8 @@ fun AniNyaShell(
     isInPictureInPicture: Boolean,
     pendingOAuthCode: String? = null,
     onConsumeOAuthCode: () -> Unit = {},
+    pendingWatchLink: PendingWatchDeepLink? = null,
+    onConsumeWatchLink: () -> Unit = {},
     onRegisterUserLeaveHint: ((() -> Unit)?) -> Unit,
     onSelectDoh: (DohProvider, String) -> Unit,
     onSaveProxy: (ProxyConfig) -> Unit,
@@ -130,6 +136,22 @@ fun AniNyaShell(
             navController.navigate(SyncBackupRoute) {
                 launchSingleTop = true
             }
+        }
+    }
+
+    LaunchedEffect(pendingWatchLink) {
+        pendingWatchLink?.let { link ->
+            navController.navigate(
+                PlayerRoute(
+                    animeId = link.animeId,
+                    episodeNumber = link.episodeNumber,
+                    providerId = link.providerId,
+                    voiceover = link.voiceover,
+                ),
+            ) {
+                launchSingleTop = true
+            }
+            onConsumeWatchLink()
         }
     }
 
@@ -152,6 +174,7 @@ fun AniNyaShell(
                 onOpenPlayer = { animeId, ep -> navController.navigate(PlayerRoute(animeId, ep)) },
                 onOpenExtensions = { navController.navigate(ExtensionsRoute) },
                 onOpenSyncBackup = { navController.navigate(SyncBackupRoute) },
+                onOpenDownloads = { navController.navigate(DownloadsRoute) },
             )
         }
         composable<DetailsRoute> { backStackEntry ->
@@ -186,6 +209,14 @@ fun AniNyaShell(
                 onConsumeOAuthCode = onConsumeOAuthCode,
             )
         }
+        composable<DownloadsRoute> {
+            DownloadsScreen(
+                onBack = { navController.popBackStack() },
+                onPlayOffline = { id, ep, providerId, voiceover ->
+                    navController.navigate(PlayerRoute(id, ep, providerId, voiceover))
+                },
+            )
+        }
     }
 }
 
@@ -204,6 +235,7 @@ private fun MainTabsScaffold(
     onOpenPlayer: (String, Int) -> Unit,
     onOpenExtensions: () -> Unit,
     onOpenSyncBackup: () -> Unit,
+    onOpenDownloads: () -> Unit,
 ) {
     var currentTab by rememberSaveable { mutableStateOf(TopDestination.HOME) }
 
@@ -262,6 +294,7 @@ private fun MainTabsScaffold(
                 TopDestination.LIBRARY -> LibraryScreen(
                     onAnimeClick = onOpenDetails,
                     onOpenSyncAndBackup = onOpenSyncBackup,
+                    onOpenDownloads = onOpenDownloads,
                 )
                 TopDestination.MORE -> MoreNetworkSettingsTab(
                     state = state,
@@ -275,6 +308,7 @@ private fun MainTabsScaffold(
                     onProbeMirrors = onProbeMirrors,
                     onOpenExtensions = onOpenExtensions,
                     onOpenSyncBackup = onOpenSyncBackup,
+                    onOpenDownloads = onOpenDownloads,
                 )
             }
         }
@@ -295,6 +329,7 @@ private fun MoreNetworkSettingsTab(
     onProbeMirrors: () -> Unit,
     onOpenExtensions: () -> Unit,
     onOpenSyncBackup: () -> Unit,
+    onOpenDownloads: () -> Unit,
 ) {
     val net = state.networkSettings
     val prefs = state.userPreferences
@@ -309,6 +344,40 @@ private fun MoreNetworkSettingsTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        item {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenDownloads() }
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "Загрузки и Уведомления",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        )
+                        Text(
+                            text = "Офлайн-серии (HLS → MKV), Smart Auto-Download и пуши строго по любимой студии",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Button(onClick = onOpenDownloads, shape = RoundedCornerShape(999.dp)) {
+                        Text("Открыть")
+                    }
+                }
+            }
+        }
+
         item {
             Card(
                 shape = RoundedCornerShape(20.dp),

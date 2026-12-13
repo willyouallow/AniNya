@@ -22,6 +22,8 @@ data class UserPreferences(
     val autoDownloadNextCount: Int = 0,
     val autoDownloadWifiOnly: Boolean = true,
     val autoDeleteWatchedDownloads: Boolean = true,
+    val notificationsEnabled: Boolean = true,
+    val notifyIntervalHours: Int = 3,
     val extensionRepoUrls: List<String> = emptyList(),
     val trustedExtensionSignatures: Map<String, String> = emptyMap(),
 ) {

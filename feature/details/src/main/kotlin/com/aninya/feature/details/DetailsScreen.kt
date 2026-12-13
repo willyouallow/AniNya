@@ -76,11 +76,14 @@ import com.aninya.core.model.EpisodeProgress
 import com.aninya.core.model.WatchStatus
 import java.util.Locale
 
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.ui.window.Dialog
+import com.aninya.core.model.DownloadStatus
 import com.aninya.provider.api.ProviderSearchHit
 
 private val WATCH_STATUS_LABELS = mapOf(
@@ -142,6 +145,7 @@ fun DetailsScreen(
                         onWatchEpisode = { epNum ->
                             onWatchEpisode(anime.id, epNum, state.selectedProviderId, state.selectedVoiceover)
                         },
+                        onDownloadEpisode = viewModel::downloadEpisode,
                         onSelectTab = viewModel::selectTab,
                         onSelectProvider = viewModel::selectProvider,
                         onSelectVoiceover = viewModel::selectVoiceover,
@@ -166,6 +170,7 @@ private fun DetailsContent(
     state: DetailsUiState,
     onBack: () -> Unit,
     onWatchEpisode: (Int) -> Unit,
+    onDownloadEpisode: (Int) -> Unit,
     onSelectTab: (DetailsTab) -> Unit,
     onSelectProvider: (String) -> Unit,
     onSelectVoiceover: (String) -> Unit,
@@ -512,7 +517,9 @@ private fun DetailsContent(
                         EpisodeRowCard(
                             episode = ep,
                             progress = state.progressByEpisode[ep.number],
+                            downloadStatus = state.downloadStatusByEpisode[ep.number],
                             onClick = { onWatchEpisode(ep.number) },
+                            onDownload = { onDownloadEpisode(ep.number) },
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp),
                         )
                     }
@@ -623,7 +630,9 @@ private fun DetailsContent(
 private fun EpisodeRowCard(
     episode: Episode,
     progress: EpisodeProgress?,
+    downloadStatus: DownloadStatus?,
     onClick: () -> Unit,
+    onDownload: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Card(
@@ -689,6 +698,33 @@ private fun EpisodeRowCard(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                }
+                when (downloadStatus) {
+                    DownloadStatus.COMPLETED -> {
+                        Icon(
+                            imageVector = Icons.Rounded.DownloadDone,
+                            contentDescription = "Скачано",
+                            tint = AniNyaTokens.SuccessGreen,
+                            modifier = Modifier.padding(end = 4.dp),
+                        )
+                    }
+                    DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING, DownloadStatus.MUXING -> {
+                        CircularProgressIndicator(
+                            modifier = Modifier
+                                .padding(end = 4.dp)
+                                .size(20.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    }
+                    else -> {
+                        IconButton(onClick = onDownload) {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = "Скачать офлайн",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
                 Icon(
