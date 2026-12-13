@@ -11,6 +11,7 @@ import com.aninya.core.model.EpisodeProgress
 import com.aninya.core.model.LibraryEntry
 import com.aninya.core.model.VoiceoverOption
 import com.aninya.core.model.WatchStatus
+import com.aninya.data.catalog.AnimeRichExtras
 import com.aninya.data.catalog.CatalogRepository
 import com.aninya.data.catalog.ProviderSummary
 import com.aninya.data.download.DownloadRepository
@@ -40,6 +41,8 @@ data class DetailsUiState(
     val error: String? = null,
     val sourceError: String? = null,
     val anime: Anime? = null,
+    val richExtras: AnimeRichExtras = AnimeRichExtras(),
+    val isLoadingExtras: Boolean = false,
     val availableProviders: List<ProviderSummary> = emptyList(),
     val selectedProviderId: String = "aniliberty",
     val matchedRemoteTitle: String? = null,
@@ -168,11 +171,21 @@ class DetailsViewModel @Inject constructor(
                     if (fallbackExternal != null) {
                         selectProvider(fallbackExternal.id)
                     }
+                    loadRichExtras(bundle.anime)
                 }
                 is AppResult.Error -> {
                     _uiState.update { it.copy(isLoading = false, error = res.error.message) }
                 }
             }
+        }
+    }
+
+    private fun loadRichExtras(anime: Anime) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingExtras = true) }
+            val extras = runCatching { catalogRepository.loadAnimeRichExtras(anime) }
+                .getOrDefault(AnimeRichExtras())
+            _uiState.update { it.copy(richExtras = extras, isLoadingExtras = false) }
         }
     }
 
@@ -373,6 +386,32 @@ class DetailsViewModel @Inject constructor(
                     score = st.libraryEntry?.score ?: 0,
                 )
             }
+        }
+    }
+
+    fun updateRatingAndEpisodes(
+        status: WatchStatus,
+        score: Int,
+        watchedEpisodes: Int,
+    ) {
+        val st = _uiState.value
+        val anime = st.anime ?: return
+        viewModelScope.launch {
+            catalogRepository.updateLibraryEntryDetails(
+                anime = anime,
+                status = status,
+                score = score,
+                watchedEpisodes = watchedEpisodes,
+                preferredProviderId = st.selectedProviderId,
+                preferredVoiceover = st.selectedVoiceover,
+            )
+            shikimoriSyncRepository.enqueueRateUpsert(
+                animeId = anime.id,
+                shikimoriId = anime.shikimoriId ?: anime.malId,
+                status = status,
+                episodes = watchedEpisodes,
+                score = score,
+            )
         }
     }
 

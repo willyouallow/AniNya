@@ -13,20 +13,31 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Casino
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,12 +52,16 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.aninya.core.designsystem.component.AniNyaWatchPillButton
+import com.aninya.core.designsystem.component.HomeShimmerSkeleton
 import com.aninya.core.designsystem.component.RatingPill
 import com.aninya.core.designsystem.theme.AniNyaTokens
 import com.aninya.core.model.Anime
+import com.aninya.core.model.AnimeStatus
 import com.aninya.data.catalog.ContinueWatchingItem
+import kotlinx.coroutines.delay
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     onAnimeClick: (String) -> Unit,
@@ -57,12 +72,10 @@ fun HomeScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
     when {
-        state.isLoading && state.latestReleases.isEmpty() -> {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-            }
+        state.isLoading && state.heroItems.isEmpty() -> {
+            HomeShimmerSkeleton()
         }
-        state.error != null && state.latestReleases.isEmpty() -> {
+        state.error != null && state.heroItems.isEmpty() -> {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -78,94 +91,220 @@ fun HomeScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Button(onClick = viewModel::refresh, shape = RoundedCornerShape(999.dp)) {
+                    Button(onClick = { viewModel.refresh(isPullRefresh = false) }, shape = RoundedCornerShape(999.dp)) {
                         Text("Повторить")
                     }
                 }
             }
         }
         else -> {
-            LazyColumn(
+            PullToRefreshBox(
+                isRefreshing = state.isRefreshing,
+                onRefresh = { viewModel.refresh(isPullRefresh = true) },
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
-                state.heroAnime?.let { hero ->
-                    item(key = "hero") {
-                        HeroBannerCard(
-                            anime = hero,
-                            onClick = { onAnimeClick(hero.id) },
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                        )
-                    }
-                }
-
-                if (state.continueWatching.isNotEmpty()) {
-                    item(key = "continue") {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            SectionHeader(
-                                title = "Продолжить",
-                                modifier = Modifier.padding(horizontal = 16.dp),
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(22.dp),
+                ) {
+                    if (state.heroItems.isNotEmpty()) {
+                        item(key = "hero_carousel") {
+                            HeroCarousel(
+                                items = state.heroItems,
+                                onAnimeClick = onAnimeClick,
                             )
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        }
+                    }
+
+                    // Быстрые действия: Случайное аниме + Весь каталог
+                    item(key = "quick_actions") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            FilledTonalButton(
+                                onClick = { viewModel.pickRandomAnime(onAnimeClick) },
+                                enabled = !state.isPickingRandom,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f),
                             ) {
-                                items(state.continueWatching, key = { "${it.anime.id}_${it.progress.episodeNumber}" }) { item ->
-                                    ContinueWatchingCard(
-                                        item = item,
-                                        onClick = { onContinueClick(item.anime.id, item.progress.episodeNumber) },
-                                    )
+                                Icon(Icons.Rounded.Casino, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (state.isPickingRandom) "Выбираем..." else "Случайное")
+                            }
+                            FilledTonalButton(
+                                onClick = onOpenCatalog,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.Explore, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Весь каталог")
+                            }
+                        }
+                    }
+
+                    if (state.continueWatching.isNotEmpty()) {
+                        item(key = "continue") {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                SectionHeader(
+                                    title = "Продолжить просмотр",
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                )
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    items(state.continueWatching, key = { "${it.anime.id}_${it.progress.episodeNumber}" }) { item ->
+                                        ContinueWatchingCard(
+                                            item = item,
+                                            onClick = { onContinueClick(item.anime.id, item.progress.episodeNumber) },
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                if (state.ongoingReleases.isNotEmpty()) {
-                    item(key = "ongoing") {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            SectionHeader(
-                                title = "Онгоинги",
+                    if (state.airingToday.isNotEmpty()) {
+                        item(key = "airing_today") {
+                            AnimePosterRail(
+                                title = "Выходит сегодня",
+                                subtitle = "Свежие серии по расписанию",
+                                actionLabel = "Календарь",
+                                onActionClick = onOpenCatalog,
+                                items = state.airingToday,
+                                keyPrefix = "today",
+                                onAnimeClick = onAnimeClick,
+                            )
+                        }
+                    }
+
+                    if (state.recommendations.items.isNotEmpty()) {
+                        item(key = "personal_recs") {
+                            val sub = state.recommendations.basedOnTitle?.let { "На основе: $it" }
+                            AnimePosterRail(
+                                title = "Рекомендации для тебя",
+                                subtitle = sub,
+                                items = state.recommendations.items,
+                                keyPrefix = "rec",
+                                onAnimeClick = onAnimeClick,
+                            )
+                        }
+                    }
+
+                    if (state.popularOngoing.isNotEmpty()) {
+                        item(key = "popular_ongoing") {
+                            AnimePosterRail(
+                                title = "Популярные онгоинги",
                                 actionLabel = "Все",
                                 onActionClick = onOpenCatalog,
-                                modifier = Modifier.padding(horizontal = 16.dp),
+                                items = state.popularOngoing,
+                                keyPrefix = "ongoing",
+                                onAnimeClick = onAnimeClick,
                             )
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                items(state.ongoingReleases, key = { it.id }) { anime ->
-                                    AnimePosterCard(
-                                        anime = anime,
-                                        onClick = { onAnimeClick(anime.id) },
-                                    )
-                                }
-                            }
+                        }
+                    }
+
+                    if (state.topRated.isNotEmpty()) {
+                        item(key = "top_rated") {
+                            AnimePosterRail(
+                                title = "Топ по рейтингу",
+                                subtitle = "Лучшие оценки Shikimori (8.0+)",
+                                actionLabel = "Каталог",
+                                onActionClick = onOpenCatalog,
+                                items = state.topRated,
+                                keyPrefix = "top",
+                                onAnimeClick = onAnimeClick,
+                            )
+                        }
+                    }
+
+                    if (state.popularMovies.isNotEmpty()) {
+                        item(key = "movies") {
+                            AnimePosterRail(
+                                title = "Полнометражные фильмы",
+                                items = state.popularMovies,
+                                keyPrefix = "movie",
+                                onAnimeClick = onAnimeClick,
+                            )
+                        }
+                    }
+
+                    if (state.latestReleases.isNotEmpty()) {
+                        item(key = "latest_libria") {
+                            AnimePosterRail(
+                                title = "Свежее в AniLiberty",
+                                subtitle = "Мгновенный запуск во встроенной озвучке",
+                                items = state.latestReleases,
+                                keyPrefix = "latest",
+                                onAnimeClick = onAnimeClick,
+                            )
                         }
                     }
                 }
+            }
+        }
+    }
+}
 
-                if (state.latestReleases.isNotEmpty()) {
-                    item(key = "latest") {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            SectionHeader(
-                                title = "Свежие релизы",
-                                modifier = Modifier.padding(horizontal = 16.dp),
-                            )
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                items(state.latestReleases, key = { "latest_${it.id}" }) { anime ->
-                                    AnimePosterCard(
-                                        anime = anime,
-                                        onClick = { onAnimeClick(anime.id) },
-                                    )
-                                }
-                            }
-                        }
-                    }
+@Composable
+private fun HeroCarousel(
+    items: List<Anime>,
+    onAnimeClick: (String) -> Unit,
+) {
+    val pagerState = rememberPagerState(pageCount = { items.size })
+
+    // Плавное авто-перелистывание карусели каждые 6 секунд
+    LaunchedEffect(items.size) {
+        if (items.size > 1) {
+            while (true) {
+                delay(6_000L)
+                val next = (pagerState.currentPage + 1) % items.size
+                pagerState.animateScrollToPage(next)
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        HorizontalPager(
+            state = pagerState,
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            pageSpacing = 12.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) { page ->
+            val anime = items[page]
+            HeroBannerCard(
+                anime = anime,
+                onClick = { onAnimeClick(anime.id) },
+            )
+        }
+
+        if (items.size > 1) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                repeat(items.size) { index ->
+                    val active = pagerState.currentPage == index
+                    Box(
+                        modifier = Modifier
+                            .padding(horizontal = 3.dp)
+                            .height(6.dp)
+                            .width(if (active) 20.dp else 6.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (active) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                            ),
+                    )
                 }
             }
         }
@@ -181,7 +320,7 @@ private fun HeroBannerCard(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(270.dp)
+            .height(265.dp)
             .clip(RoundedCornerShape(24.dp))
             .clickable(onClick = onClick),
     ) {
@@ -197,11 +336,27 @@ private fun HeroBannerCard(
                 .background(
                     Brush.verticalGradient(
                         0.0f to Color.Transparent,
-                        0.45f to Color(0x6609090D),
+                        0.42f to Color(0x6609090D),
                         1.0f to AniNyaTokens.OledBackground,
                     ),
                 ),
         )
+        if (anime.status == AnimeStatus.ONGOING) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = AniNyaTokens.SuccessGreen.copy(alpha = 0.92f),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(14.dp),
+            ) {
+                Text(
+                    text = "ОНГОИНГ",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = Color.Black,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+        }
         anime.score?.let { score ->
             RatingPill(
                 score = String.format(Locale.US, "%.1f", score),
@@ -232,6 +387,10 @@ private fun HeroBannerCard(
                 val meta = buildList {
                     anime.genres.firstOrNull()?.let { add(it) }
                     anime.year?.let { add(it.toString()) }
+                    anime.episodesAired?.let { ep ->
+                        val total = anime.episodesTotal?.let { "/$it" } ?: ""
+                        add("$ep$total сер.")
+                    }
                 }.joinToString(" • ")
                 if (meta.isNotBlank()) {
                     Surface(
@@ -258,6 +417,38 @@ private fun HeroBannerCard(
 }
 
 @Composable
+private fun AnimePosterRail(
+    title: String,
+    items: List<Anime>,
+    keyPrefix: String,
+    onAnimeClick: (String) -> Unit,
+    subtitle: String? = null,
+    actionLabel: String? = null,
+    onActionClick: (() -> Unit)? = null,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SectionHeader(
+            title = title,
+            subtitle = subtitle,
+            actionLabel = actionLabel,
+            onActionClick = onActionClick,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            items(items, key = { "${keyPrefix}_${it.id}" }) { anime ->
+                AnimePosterCard(
+                    anime = anime,
+                    onClick = { onAnimeClick(anime.id) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ContinueWatchingCard(
     item: ContinueWatchingItem,
     onClick: () -> Unit,
@@ -266,7 +457,7 @@ private fun ContinueWatchingCard(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        modifier = Modifier.width(210.dp),
+        modifier = Modifier.width(214.dp),
     ) {
         Column {
             Box(
@@ -379,6 +570,7 @@ private fun AnimePosterCard(
 @Composable
 private fun SectionHeader(
     title: String,
+    subtitle: String? = null,
     actionLabel: String? = null,
     onActionClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -388,10 +580,21 @@ private fun SectionHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.headlineSmall,
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         if (actionLabel != null && onActionClick != null) {
             Text(
                 text = actionLabel,

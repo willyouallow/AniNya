@@ -75,4 +75,76 @@ class ShikimoriCatalogClientTest {
         assertEquals(listOf("Фэнтези", "Драма"), anime.genres)
         assertEquals("Отряд героя Химмеля победил.", anime.description)
     }
+
+    @Test
+    fun `parses rich extras (studios, age rating, trailers, related) and similar list`() {
+        val richRaw = """
+            {
+              "data": {
+                "animes": [
+                  {
+                    "id": "52991",
+                    "rating": "pg_13",
+                    "duration": 24,
+                    "nextEpisodeAt": "2026-12-20T15:00:00+03:00",
+                    "studios": [{"name": "Madhouse"}],
+                    "videos": [
+                      {"name": "PV1", "url": "https://youtu.be/abc", "kind": "pv"},
+                      {"name": "Ep 2", "url": "https://youtu.be/def", "kind": "episode_preview"}
+                    ],
+                    "related": [
+                      {
+                        "relationKind": "sequel",
+                        "relationText": "Продолжение",
+                        "anime": {
+                          "id": "59978",
+                          "malId": "59978",
+                          "name": "Sousou no Frieren 2",
+                          "russian": "Фрирен 2",
+                          "score": 9.1,
+                          "status": "anons",
+                          "kind": "tv",
+                          "airedOn": {"year": 2026},
+                          "poster": {"originalUrl": "https://shikimori.io/f2.jpg"}
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val extras = ShikimoriCatalogClient.parseRichExtrasForTest(json, richRaw)
+        assertEquals(listOf("Madhouse"), extras.studios)
+        assertEquals("13+", extras.ageRating)
+        assertEquals(24, extras.episodeDurationMin)
+        assertEquals(1, extras.trailers.size)
+        assertEquals("PV1", extras.trailers.first().name)
+        assertEquals(1, extras.related.size)
+        assertEquals("Продолжение", extras.related.first().relationLabel)
+        assertEquals("shiki:59978", extras.related.first().anime.id)
+
+        val similarRaw = """
+            [
+              {
+                "id": 33352,
+                "name": "Violet Evergarden",
+                "russian": "Вайолет Эвергарден",
+                "image": {"original": "/system/animes/original/33352.jpg"},
+                "kind": "tv",
+                "score": "8.7",
+                "status": "released",
+                "aired_on": "2018-01-11",
+                "episodes": 13
+              }
+            ]
+        """.trimIndent()
+        val similar = ShikimoriCatalogClient.parseSimilarAnimesForTest(json, similarRaw, "https://shikimori.io")
+        assertEquals(1, similar.size)
+        assertEquals("shiki:33352", similar.first().id)
+        assertEquals("Вайолет Эвергарден", similar.first().titleRu)
+        assertEquals("https://shikimori.io/system/animes/original/33352.jpg", similar.first().posterUrl)
+        assertEquals(2018, similar.first().year)
+    }
 }

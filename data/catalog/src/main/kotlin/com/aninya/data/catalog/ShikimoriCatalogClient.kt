@@ -79,6 +79,66 @@ private data class ShikiGraphQlGenreDto(
     val kind: String? = null,
 )
 
+@Serializable
+private data class ShikiRichGraphQlResponse(
+    val data: ShikiRichGraphQlData? = null,
+)
+
+@Serializable
+private data class ShikiRichGraphQlData(
+    val animes: List<ShikiRichAnimeDto> = emptyList(),
+)
+
+@Serializable
+private data class ShikiRichAnimeDto(
+    val id: String = "",
+    val rating: String? = null,
+    val duration: Int? = null,
+    val nextEpisodeAt: String? = null,
+    val studios: List<ShikiStudioDto> = emptyList(),
+    val videos: List<ShikiVideoDto> = emptyList(),
+    val related: List<ShikiRelatedDto> = emptyList(),
+)
+
+@Serializable
+private data class ShikiStudioDto(
+    val name: String = "",
+)
+
+@Serializable
+private data class ShikiVideoDto(
+    val name: String? = null,
+    val url: String = "",
+    val kind: String? = null,
+)
+
+@Serializable
+private data class ShikiRelatedDto(
+    val relationKind: String? = null,
+    val relationText: String? = null,
+    val anime: ShikiGraphQlAnimeDto? = null,
+)
+
+@Serializable
+private data class ShikiRestImageDto(
+    val original: String? = null,
+    val preview: String? = null,
+)
+
+@Serializable
+private data class ShikiRestSimilarAnimeDto(
+    val id: Long = 0L,
+    val name: String = "",
+    val russian: String? = null,
+    val image: ShikiRestImageDto? = null,
+    val kind: String? = null,
+    val score: String? = null,
+    val status: String? = null,
+    @kotlinx.serialization.SerialName("aired_on") val airedOn: String? = null,
+    val episodes: Int? = null,
+    @kotlinx.serialization.SerialName("episodes_aired") val episodesAired: Int? = null,
+)
+
 /**
  * Полноценный клиент каталога **Shikimori GraphQL** (`/api/graphql`) поверх зеркал (`.io`/`.rip`/`.one`):
  * - 25 000+ аниме с сортировкой, фильтрами (жанры, тип, статус, год, сезон, оценка) и поиском.
@@ -152,10 +212,61 @@ class ShikimoriCatalogClient @Inject constructor(
         }
     }
 
+    suspend fun fetchAnimeRichExtras(shikimoriId: Long): AppResult<AnimeRichExtras> = withContext(ioDispatcher) {
+        val gql = "{ animes(ids: \"$shikimoriId\", limit: 1) { id rating duration nextEpisodeAt studios { name } videos { name url kind } related { relationKind relationText anime { $ANIME_FIELDS } } } }"
+        val baseExtras = when (val res = executeRawGraphQl(gql)) {
+            is AppResult.Error -> return@withContext res
+            is AppResult.Success -> runCatching { parseRichExtras(json, res.data) }.getOrDefault(AnimeRichExtras())
+        }
+        val similar = (fetchSimilarAnimes(shikimoriId) as? AppResult.Success)?.data.orEmpty()
+        AppResult.Success(baseExtras.copy(similar = similar))
+    }
+
+    suspend fun fetchSimilarAnimes(shikimoriId: Long, limit: Int = 12): AppResult<List<Anime>> = withContext(ioDispatcher) {
+        val mirrors = mirrorConfigManager.getCurrentMirrors().shikimoriMirrors
+            .ifEmpty { listOf("https://shikimori.io", "https://shikimori.rip", "https://shikimori.one") }
+        var lastError: AppError? = null
+        for (mirror in mirrors) {
+            val base = mirror.trimEnd('/')
+            val request = Request.Builder()
+                .url("$base/api/animes/$shikimoriId/similar")
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", "application/json")
+                .get()
+                .build()
+            try {
+                okHttpClient.newCall(request).execute().use { resp ->
+                    val body = resp.body.string()
+                    if (resp.isSuccessful) {
+                        return@withContext runCatching {
+                            AppResult.Success(parseSimilarAnimes(json, body, base).take(limit))
+                        }.getOrElse { e ->
+                            AppResult.Error(AppError.Parsing("Ошибка разбора похожих аниме: ${e.message}", e))
+                        }
+                    }
+                    lastError = AppError.Network("Shikimori similar HTTP ${resp.code}")
+                }
+            } catch (t: Throwable) {
+                lastError = AppError.BlockedOrMirrorRequired(base, cause = t)
+            }
+        }
+        AppResult.Error(lastError ?: AppError.Network("Не удалось загрузить похожие аниме"))
+    }
+
     private suspend fun <T> executeGraphQl(
         query: String,
         parse: (ShikiGraphQlResponse) -> T,
-    ): AppResult<T> {
+    ): AppResult<T> = when (val raw = executeRawGraphQl(query)) {
+        is AppResult.Error -> raw
+        is AppResult.Success -> runCatching {
+            val parsed = json.decodeFromString<ShikiGraphQlResponse>(raw.data)
+            AppResult.Success(parse(parsed))
+        }.getOrElse { e ->
+            AppResult.Error(AppError.Parsing("Ошибка разбора Shikimori GraphQL: ${e.message}", e))
+        }
+    }
+
+    private suspend fun executeRawGraphQl(query: String): AppResult<String> {
         val mirrors = mirrorConfigManager.getCurrentMirrors().shikimoriMirrors
             .ifEmpty { listOf("https://shikimori.io", "https://shikimori.rip", "https://shikimori.one") }
         val payload = json.encodeToString(buildJsonObject { put("query", query) })
@@ -173,14 +284,7 @@ class ShikimoriCatalogClient @Inject constructor(
                 okHttpClient.newCall(request).execute().use { resp ->
                     val body = resp.body.string()
                     when {
-                        resp.isSuccessful -> {
-                            return runCatching {
-                                val parsed = json.decodeFromString<ShikiGraphQlResponse>(body)
-                                AppResult.Success(parse(parsed))
-                            }.getOrElse { e ->
-                                AppResult.Error(AppError.Parsing("Ошибка разбора Shikimori GraphQL: ${e.message}", e))
-                            }
-                        }
+                        resp.isSuccessful -> return AppResult.Success(body)
                         resp.code == 429 -> {
                             lastError = AppError.Network("Shikimori временно ограничил частоту запросов (HTTP 429)")
                         }
@@ -275,6 +379,99 @@ class ShikimoriCatalogClient @Inject constructor(
             json.decodeFromString<ShikiGraphQlResponse>(raw)
                 .data?.animes.orEmpty()
                 .mapNotNull { it.toDomainAnime() }
+
+        internal fun parseRichExtrasForTest(json: Json, raw: String): AnimeRichExtras =
+            parseRichExtras(json, raw)
+
+        internal fun parseSimilarAnimesForTest(json: Json, raw: String, origin: String): List<Anime> =
+            parseSimilarAnimes(json, raw, origin)
+
+        private fun parseRichExtras(json: Json, raw: String): AnimeRichExtras {
+            val dto = json.decodeFromString<ShikiRichGraphQlResponse>(raw)
+                .data?.animes?.firstOrNull() ?: return AnimeRichExtras()
+
+            val ageRating = when (dto.rating?.lowercase()) {
+                "g" -> "0+"
+                "pg" -> "6+"
+                "pg_13" -> "13+"
+                "r" -> "17+"
+                "r_plus" -> "18+"
+                "rx" -> "18+"
+                else -> null
+            }
+            val trailers = dto.videos
+                .filter { v ->
+                    v.url.startsWith("http") &&
+                        (v.kind.equals("pv", ignoreCase = true) || v.kind.equals("promo", ignoreCase = true))
+                }
+                .distinctBy { it.url }
+                .take(4)
+                .map { AnimeTrailer(name = it.name?.takeIf { n -> n.isNotBlank() } ?: "Трейлер", url = it.url) }
+
+            val related = dto.related.mapNotNull { rel ->
+                val relAnime = rel.anime?.toDomainAnime() ?: return@mapNotNull null
+                val label = rel.relationText?.takeIf { it.isNotBlank() }
+                    ?: when (rel.relationKind?.lowercase()) {
+                        "sequel" -> "Продолжение"
+                        "prequel" -> "Предыстория"
+                        "side_story" -> "Побочная история"
+                        "spin_off" -> "Спин-офф"
+                        "alternative_version" -> "Альт. версия"
+                        "alternative_setting" -> "Альт. сеттинг"
+                        "summary" -> "Рекап"
+                        "parent_story" -> "Основная история"
+                        else -> "Связанное"
+                    }
+                RelatedAnimeItem(relationLabel = label, anime = relAnime)
+            }.distinctBy { it.anime.id }
+
+            return AnimeRichExtras(
+                studios = dto.studios.mapNotNull { it.name.takeIf(String::isNotBlank) }.distinct(),
+                ageRating = ageRating,
+                episodeDurationMin = dto.duration?.takeIf { it > 0 },
+                nextEpisodeAtIso = dto.nextEpisodeAt?.takeIf { it.isNotBlank() },
+                trailers = trailers,
+                related = related,
+            )
+        }
+
+        private fun parseSimilarAnimes(json: Json, raw: String, origin: String): List<Anime> {
+            val cleanOrigin = origin.trimEnd('/')
+            return json.decodeFromString<List<ShikiRestSimilarAnimeDto>>(raw)
+                .filter { it.id > 0L }
+                .map { dto ->
+                    val img = dto.image?.original ?: dto.image?.preview
+                    val posterUrl = img?.takeIf { it.isNotBlank() }?.let {
+                        if (it.startsWith("http")) it else "$cleanOrigin/${it.trimStart('/')}"
+                    }
+                    Anime(
+                        id = "shiki:${dto.id}",
+                        shikimoriId = dto.id,
+                        malId = dto.id,
+                        titleRu = dto.russian?.takeIf { it.isNotBlank() } ?: dto.name.ifBlank { "Аниме #${dto.id}" },
+                        titleRomaji = dto.name.takeIf { it.isNotBlank() },
+                        posterUrl = posterUrl,
+                        episodesTotal = dto.episodes?.takeIf { it > 0 },
+                        episodesAired = dto.episodesAired?.takeIf { it > 0 } ?: dto.episodes?.takeIf { it > 0 },
+                        status = when (dto.status?.lowercase()) {
+                            "ongoing" -> AnimeStatus.ONGOING
+                            "released" -> AnimeStatus.RELEASED
+                            "anons" -> AnimeStatus.ANONS
+                            else -> AnimeStatus.UNKNOWN
+                        },
+                        kind = when (dto.kind?.lowercase()) {
+                            "tv" -> AnimeKind.TV
+                            "movie" -> AnimeKind.MOVIE
+                            "ova" -> AnimeKind.OVA
+                            "ona" -> AnimeKind.ONA
+                            "special" -> AnimeKind.SPECIAL
+                            else -> AnimeKind.UNKNOWN
+                        },
+                        year = dto.airedOn?.take(4)?.toIntOrNull(),
+                        score = dto.score?.toFloatOrNull()?.takeIf { it > 0f },
+                    )
+                }
+        }
 
         private fun ShikiGraphQlAnimeDto.toDomainAnime(): Anime? {
             val shikiId = id.toLongOrNull() ?: return null

@@ -4,23 +4,52 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aninya.core.common.AppResult
 import com.aninya.core.model.Anime
+import com.aninya.core.model.AnimeKind
+import com.aninya.core.model.AnimeStatus
+import com.aninya.core.model.CatalogFilter
+import com.aninya.core.model.CatalogSort
+import com.aninya.core.model.CatalogSourceMode
 import com.aninya.data.catalog.CatalogRepository
 import com.aninya.data.catalog.ContinueWatchingItem
+import com.aninya.data.catalog.PersonalRecommendations
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 import javax.inject.Inject
 
 data class HomeUiState(
     val isLoading: Boolean = true,
+    val isRefreshing: Boolean = false,
+    val isPickingRandom: Boolean = false,
     val error: String? = null,
-    val heroAnime: Anime? = null,
+    val heroItems: List<Anime> = emptyList(),
     val continueWatching: List<ContinueWatchingItem> = emptyList(),
-    val ongoingReleases: List<Anime> = emptyList(),
+    val airingToday: List<Anime> = emptyList(),
+    val recommendations: PersonalRecommendations = PersonalRecommendations(null, emptyList()),
+    val popularOngoing: List<Anime> = emptyList(),
+    val topRated: List<Anime> = emptyList(),
+    val popularMovies: List<Anime> = emptyList(),
+    val latestReleases: List<Anime> = emptyList(),
+)
+
+private data class HomeFeedData(
+    val isLoading: Boolean = true,
+    val isRefreshing: Boolean = false,
+    val isPickingRandom: Boolean = false,
+    val error: String? = null,
+    val airingToday: List<Anime> = emptyList(),
+    val recommendations: PersonalRecommendations = PersonalRecommendations(null, emptyList()),
+    val popularOngoing: List<Anime> = emptyList(),
+    val topRated: List<Anime> = emptyList(),
+    val popularMovies: List<Anime> = emptyList(),
     val latestReleases: List<Anime> = emptyList(),
 )
 
@@ -29,27 +58,30 @@ class HomeViewModel @Inject constructor(
     private val catalogRepository: CatalogRepository,
 ) : ViewModel() {
 
-    private val loading = MutableStateFlow(true)
-    private val error = MutableStateFlow<String?>(null)
-    private val latest = MutableStateFlow<List<Anime>>(emptyList())
-    private val ongoing = MutableStateFlow<List<Anime>>(emptyList())
+    private val feedState = MutableStateFlow(HomeFeedData())
 
     val uiState: StateFlow<HomeUiState> = combine(
-        loading,
-        error,
-        latest,
-        ongoing,
+        feedState,
         catalogRepository.observeContinueWatching(12),
-    ) { isLoading, err, latestList, ongoingList, continueList ->
-        val hero = ongoingList.firstOrNull { it.posterUrl != null }
-            ?: latestList.firstOrNull { it.posterUrl != null }
+    ) { feed, continueList ->
+        val heroes = (feed.popularOngoing.filter { it.posterUrl != null }.take(5) +
+            feed.latestReleases.filter { it.posterUrl != null }.take(3))
+            .distinctBy { it.id }
+            .take(6)
+
         HomeUiState(
-            isLoading = isLoading,
-            error = err,
-            heroAnime = hero,
+            isLoading = feed.isLoading,
+            isRefreshing = feed.isRefreshing,
+            isPickingRandom = feed.isPickingRandom,
+            error = feed.error,
+            heroItems = heroes,
             continueWatching = continueList,
-            ongoingReleases = ongoingList,
-            latestReleases = latestList,
+            airingToday = feed.airingToday,
+            recommendations = feed.recommendations,
+            popularOngoing = feed.popularOngoing,
+            topRated = feed.topRated,
+            popularMovies = feed.popularMovies,
+            latestReleases = feed.latestReleases,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -58,24 +90,106 @@ class HomeViewModel @Inject constructor(
     )
 
     init {
-        refresh()
+        refresh(isPullRefresh = false)
     }
 
-    fun refresh() {
+    fun refresh(isPullRefresh: Boolean = true) {
         viewModelScope.launch {
-            loading.value = true
-            error.value = null
-            val latestRes = catalogRepository.loadLatestReleases(limit = 20)
-            val ongoingRes = catalogRepository.loadCatalog(page = 1, limit = 18, onlyOngoing = true)
+            feedState.update {
+                it.copy(
+                    isLoading = !isPullRefresh && it.popularOngoing.isEmpty() && it.latestReleases.isEmpty(),
+                    isRefreshing = isPullRefresh,
+                    error = null,
+                )
+            }
 
-            when (latestRes) {
-                is AppResult.Success -> latest.value = latestRes.data
-                is AppResult.Error -> error.value = latestRes.error.message
+            val todayDay = LocalDate.now().dayOfWeek.value
+            coroutineScope {
+                val ongoingDeferred = async {
+                    catalogRepository.loadCatalog(
+                        filter = CatalogFilter(
+                            sourceMode = CatalogSourceMode.SHIKIMORI,
+                            sort = CatalogSort.POPULARITY,
+                            status = AnimeStatus.ONGOING,
+                        ),
+                        page = 1,
+                        limit = 16,
+                    )
+                }
+                val topRatedDeferred = async {
+                    catalogRepository.loadCatalog(
+                        filter = CatalogFilter(
+                            sourceMode = CatalogSourceMode.SHIKIMORI,
+                            sort = CatalogSort.RATING,
+                            minScore = 8,
+                        ),
+                        page = 1,
+                        limit = 16,
+                    )
+                }
+                val moviesDeferred = async {
+                    catalogRepository.loadCatalog(
+                        filter = CatalogFilter(
+                            sourceMode = CatalogSourceMode.SHIKIMORI,
+                            sort = CatalogSort.POPULARITY,
+                            kind = AnimeKind.MOVIE,
+                        ),
+                        page = 1,
+                        limit = 14,
+                    )
+                }
+                val latestDeferred = async { catalogRepository.loadLatestReleases(limit = 16) }
+                val scheduleDeferred = async { catalogRepository.loadWeeklySchedule() }
+                val recsDeferred = async {
+                    runCatching { catalogRepository.loadPersonalRecommendations(limit = 14) }
+                        .getOrDefault(PersonalRecommendations(null, emptyList()))
+                }
+
+                val ongoingRes = ongoingDeferred.await()
+                val topRes = topRatedDeferred.await()
+                val moviesRes = moviesDeferred.await()
+                val latestRes = latestDeferred.await()
+                val scheduleRes = scheduleDeferred.await()
+                val recs = recsDeferred.await()
+
+                val ongoingList = (ongoingRes as? AppResult.Success)?.data.orEmpty()
+                val topList = (topRes as? AppResult.Success)?.data.orEmpty()
+                val moviesList = (moviesRes as? AppResult.Success)?.data.orEmpty()
+                val latestList = (latestRes as? AppResult.Success)?.data.orEmpty()
+                val todayList = (scheduleRes as? AppResult.Success)?.data?.get(todayDay).orEmpty()
+
+                val firstError = if (ongoingList.isEmpty() && latestList.isEmpty() && topList.isEmpty()) {
+                    (ongoingRes as? AppResult.Error)?.error?.message
+                        ?: (latestRes as? AppResult.Error)?.error?.message
+                        ?: "Не удалось загрузить ленту"
+                } else null
+
+                feedState.update {
+                    it.copy(
+                        isLoading = false,
+                        isRefreshing = false,
+                        error = firstError,
+                        airingToday = todayList,
+                        recommendations = recs,
+                        popularOngoing = ongoingList,
+                        topRated = topList,
+                        popularMovies = moviesList,
+                        latestReleases = latestList,
+                    )
+                }
             }
-            if (ongoingRes is AppResult.Success) {
-                ongoing.value = ongoingRes.data
+        }
+    }
+
+    fun pickRandomAnime(onFound: (String) -> Unit) {
+        if (feedState.value.isPickingRandom) return
+        viewModelScope.launch {
+            feedState.update { it.copy(isPickingRandom = true) }
+            val res = catalogRepository.loadRandomReleases(limit = 1)
+            feedState.update { it.copy(isPickingRandom = false) }
+            if (res is AppResult.Success) {
+                res.data.firstOrNull()?.let { onFound(it.id) }
             }
-            loading.value = false
         }
     }
 }

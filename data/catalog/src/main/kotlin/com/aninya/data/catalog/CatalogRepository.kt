@@ -531,6 +531,55 @@ class CatalogRepository @Inject constructor(
             }
         }
 
+    suspend fun loadAnimeRichExtras(anime: Anime): AnimeRichExtras {
+        val shikiId = anime.shikimoriId ?: anime.malId ?: return AnimeRichExtras()
+        val extras = (shikimoriCatalogClient.fetchAnimeRichExtras(shikiId) as? AppResult.Success)?.data
+            ?: return AnimeRichExtras()
+        val toCache = extras.related.map { it.anime } + extras.similar
+        if (toCache.isNotEmpty()) {
+            cacheAnimeList(toCache)
+        }
+        return extras
+    }
+
+    /**
+     * Формирует персональные рекомендации на основе тайтлов пользователя в библиотеке (Смотрю / Просмотрено).
+     */
+    suspend fun loadPersonalRecommendations(limit: Int = 14): PersonalRecommendations {
+        val watching = libraryDao.observeByStatus(WatchStatus.WATCHING).first()
+        val completed = libraryDao.observeByStatus(WatchStatus.COMPLETED).first()
+        val allOwnedIds = (watching + completed).mapTo(HashSet()) { it.animeId }
+
+        val seedEntries = (watching.sortedByDescending { it.updatedAt }.take(2) +
+            completed.sortedByDescending { it.score }.take(2)).distinctBy { it.animeId }
+        if (seedEntries.isEmpty()) return PersonalRecommendations(null, emptyList())
+
+        var primaryTitle: String? = null
+        val collected = LinkedHashMap<String, Anime>()
+        for (entry in seedEntries) {
+            val cached = animeDao.getById(entry.animeId) ?: continue
+            val shikiId = cached.shikimoriId ?: cached.malId ?: continue
+            val similar = (shikimoriCatalogClient.fetchSimilarAnimes(shikiId, limit = 10) as? AppResult.Success)?.data
+                .orEmpty()
+            if (similar.isNotEmpty()) {
+                if (primaryTitle == null) primaryTitle = cached.titleRu
+                for (candidate in similar) {
+                    if (candidate.id !in allOwnedIds && candidate.id !in collected) {
+                        val existingByShiki = candidate.shikimoriId?.let { animeDao.getByShikimoriId(it) }
+                        if (existingByShiki == null || existingByShiki.id !in allOwnedIds) {
+                            collected[candidate.id] = candidate
+                        }
+                    }
+                    if (collected.size >= limit) break
+                }
+            }
+            if (collected.size >= limit) break
+        }
+        val list = collected.values.toList()
+        if (list.isNotEmpty()) cacheAnimeList(list)
+        return PersonalRecommendations(basedOnTitle = primaryTitle, items = list)
+    }
+
     suspend fun setWatchStatus(
         anime: Anime,
         status: WatchStatus?,
@@ -541,17 +590,47 @@ class CatalogRepository @Inject constructor(
         if (status == null) {
             libraryDao.delete(anime.id)
         } else {
+            val existing = libraryDao.getEntry(anime.id)
             val now = System.currentTimeMillis()
             libraryDao.upsert(
                 LibraryEntryEntity(
                     animeId = anime.id,
                     status = status,
+                    score = existing?.score ?: 0,
+                    watchedEpisodesCount = existing?.watchedEpisodesCount ?: 0,
                     preferredProviderId = preferredProviderId,
                     preferredVoiceover = preferredVoiceover,
+                    notifyNewEpisodes = existing?.notifyNewEpisodes ?: true,
+                    lastNotifiedEpisode = existing?.lastNotifiedEpisode ?: 0,
                     updatedAt = now,
                 ),
             )
         }
+    }
+
+    suspend fun updateLibraryEntryDetails(
+        anime: Anime,
+        status: WatchStatus,
+        score: Int,
+        watchedEpisodes: Int,
+        preferredProviderId: String = AniLibertyApi.PROVIDER_ID,
+        preferredVoiceover: String = AniLibertyApi.STUDIO_NAME,
+    ) {
+        animeDao.upsert(anime.toEntity())
+        val existing = libraryDao.getEntry(anime.id)
+        libraryDao.upsert(
+            LibraryEntryEntity(
+                animeId = anime.id,
+                status = status,
+                score = score.coerceIn(0, 10),
+                watchedEpisodesCount = watchedEpisodes.coerceAtLeast(0),
+                preferredProviderId = existing?.preferredProviderId ?: preferredProviderId,
+                preferredVoiceover = existing?.preferredVoiceover ?: preferredVoiceover,
+                notifyNewEpisodes = existing?.notifyNewEpisodes ?: true,
+                lastNotifiedEpisode = existing?.lastNotifiedEpisode ?: 0,
+                updatedAt = System.currentTimeMillis(),
+            ),
+        )
     }
 
     suspend fun saveEpisodeProgress(

@@ -181,6 +181,9 @@ fun AniNyaShell(
                 onWatchEpisode = { id, ep, providerId, voiceover ->
                     navController.navigate(PlayerRoute(id, ep, providerId, voiceover))
                 },
+                onOpenAnime = { nextAnimeId ->
+                    navController.navigate(DetailsRoute(nextAnimeId))
+                },
             )
         }
         composable<PlayerRoute> { backStackEntry ->

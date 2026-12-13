@@ -80,8 +80,11 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.window.Dialog
 import com.aninya.core.model.DownloadStatus
 import com.aninya.provider.api.ProviderSearchHit
@@ -100,6 +103,7 @@ fun DetailsScreen(
     animeId: String,
     onBack: () -> Unit,
     onWatchEpisode: (animeId: String, episodeNumber: Int, providerId: String, voiceover: String) -> Unit,
+    onOpenAnime: (String) -> Unit = {},
     viewModel: DetailsViewModel = hiltViewModel(),
 ) {
     LaunchedEffect(animeId) {
@@ -145,6 +149,7 @@ fun DetailsScreen(
                         onWatchEpisode = { epNum ->
                             onWatchEpisode(anime.id, epNum, state.selectedProviderId, state.selectedVoiceover)
                         },
+                        onOpenAnime = onOpenAnime,
                         onDownloadEpisode = viewModel::downloadEpisode,
                         onSelectTab = viewModel::selectTab,
                         onSelectProvider = viewModel::selectProvider,
@@ -152,6 +157,7 @@ fun DetailsScreen(
                         onSearchManualBind = viewModel::searchManualBind,
                         onBindManualMatch = viewModel::bindManualMatch,
                         onSetWatchStatus = viewModel::setWatchStatus,
+                        onUpdateRatingAndEpisodes = viewModel::updateRatingAndEpisodes,
                         onPosterColorExtracted = viewModel::onPosterColorExtracted,
                         onLoadMoreComments = { viewModel.loadComments(reset = false) },
                         onRetryComments = { viewModel.loadComments(reset = true) },
@@ -170,6 +176,7 @@ private fun DetailsContent(
     state: DetailsUiState,
     onBack: () -> Unit,
     onWatchEpisode: (Int) -> Unit,
+    onOpenAnime: (String) -> Unit,
     onDownloadEpisode: (Int) -> Unit,
     onSelectTab: (DetailsTab) -> Unit,
     onSelectProvider: (String) -> Unit,
@@ -177,13 +184,18 @@ private fun DetailsContent(
     onSearchManualBind: (String) -> Unit,
     onBindManualMatch: (ProviderSearchHit) -> Unit,
     onSetWatchStatus: (WatchStatus?) -> Unit,
+    onUpdateRatingAndEpisodes: (WatchStatus, Int, Int) -> Unit,
     onPosterColorExtracted: (Int) -> Unit,
     onLoadMoreComments: () -> Unit,
     onRetryComments: () -> Unit,
     onPostComment: (String) -> Unit,
 ) {
+    val context = LocalContext.current
     var statusMenuExpanded by remember { mutableStateOf(false) }
     var manualBindDialogOpen by remember { mutableStateOf(false) }
+    var ratingDialogOpen by remember { mutableStateOf(false) }
+    var episodesGridMode by rememberSaveable { mutableStateOf(false) }
+    var episodesDescending by rememberSaveable { mutableStateOf(false) }
 
     if (manualBindDialogOpen) {
         ManualBindDialog(
@@ -195,6 +207,24 @@ private fun DetailsContent(
                 onBindManualMatch(hit)
             },
             onDismiss = { manualBindDialogOpen = false },
+        )
+    }
+
+    if (ratingDialogOpen) {
+        val watchedFromPlayer = state.progressByEpisode.values.count { it.isWatched }
+        RatingAndProgressDialog(
+            anime = anime,
+            initialEntry = state.libraryEntry,
+            defaultWatchedCount = watchedFromPlayer,
+            onSave = { st, score, eps ->
+                ratingDialogOpen = false
+                onUpdateRatingAndEpisodes(st, score, eps)
+            },
+            onRemove = {
+                ratingDialogOpen = false
+                onSetWatchStatus(null)
+            },
+            onDismiss = { ratingDialogOpen = false },
         )
     }
 
@@ -243,35 +273,44 @@ private fun DetailsContent(
                             tint = Color.White,
                         )
                     }
-                    Box {
-                        IconButton(onClick = { statusMenuExpanded = true }) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { shareAnime(context, anime) }) {
                             Icon(
-                                imageVector = if (state.libraryEntry != null) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                                contentDescription = "В списки",
-                                tint = if (state.libraryEntry != null) MaterialTheme.colorScheme.primary else Color.White,
+                                imageVector = Icons.Rounded.Share,
+                                contentDescription = "Поделиться",
+                                tint = Color.White,
                             )
                         }
-                        DropdownMenu(
-                            expanded = statusMenuExpanded,
-                            onDismissRequest = { statusMenuExpanded = false },
-                        ) {
-                            WatchStatus.entries.forEach { st ->
-                                DropdownMenuItem(
-                                    text = { Text(WATCH_STATUS_LABELS[st] ?: st.name) },
-                                    onClick = {
-                                        onSetWatchStatus(st)
-                                        statusMenuExpanded = false
-                                    },
+                        Box {
+                            IconButton(onClick = { statusMenuExpanded = true }) {
+                                Icon(
+                                    imageVector = if (state.libraryEntry != null) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                    contentDescription = "В списки",
+                                    tint = if (state.libraryEntry != null) MaterialTheme.colorScheme.primary else Color.White,
                                 )
                             }
-                            if (state.libraryEntry != null) {
-                                DropdownMenuItem(
-                                    text = { Text("Убрать из списков", color = AniNyaTokens.ErrorRed) },
-                                    onClick = {
-                                        onSetWatchStatus(null)
-                                        statusMenuExpanded = false
-                                    },
-                                )
+                            DropdownMenu(
+                                expanded = statusMenuExpanded,
+                                onDismissRequest = { statusMenuExpanded = false },
+                            ) {
+                                WatchStatus.entries.forEach { st ->
+                                    DropdownMenuItem(
+                                        text = { Text(WATCH_STATUS_LABELS[st] ?: st.name) },
+                                        onClick = {
+                                            onSetWatchStatus(st)
+                                            statusMenuExpanded = false
+                                        },
+                                    )
+                                }
+                                if (state.libraryEntry != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Убрать из списков", color = AniNyaTokens.ErrorRed) },
+                                        onClick = {
+                                            onSetWatchStatus(null)
+                                            statusMenuExpanded = false
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -376,6 +415,15 @@ private fun DetailsContent(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
+
+                LibraryRatingQuickBar(
+                    anime = anime,
+                    entry = state.libraryEntry,
+                    nextEpisodeCountdown = remember(state.richExtras.nextEpisodeAtIso) {
+                        formatNextEpisodeCountdown(state.richExtras.nextEpisodeAtIso)
+                    },
+                    onOpenRatingDialog = { ratingDialogOpen = true },
+                )
 
                 // Матрица «Источник × Озвучка»
                 if (state.availableProviders.size > 1) {
@@ -513,51 +561,46 @@ private fun DetailsContent(
                         )
                     }
                 } else {
-                    items(state.episodes, key = { it.number }) { ep ->
-                        EpisodeRowCard(
-                            episode = ep,
-                            progress = state.progressByEpisode[ep.number],
-                            downloadStatus = state.downloadStatusByEpisode[ep.number],
-                            onClick = { onWatchEpisode(ep.number) },
-                            onDownload = { onDownloadEpisode(ep.number) },
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp),
+                    val displayedEpisodes = if (episodesDescending) state.episodes.reversed() else state.episodes
+                    item(key = "episodes_toolbar") {
+                        EpisodesToolbar(
+                            totalCount = state.episodes.size,
+                            isGridMode = episodesGridMode,
+                            isDescending = episodesDescending,
+                            onToggleGridMode = { episodesGridMode = !episodesGridMode },
+                            onToggleSort = { episodesDescending = !episodesDescending },
                         )
+                    }
+                    if (episodesGridMode) {
+                        item(key = "episodes_grid") {
+                            CompactEpisodesGrid(
+                                episodes = displayedEpisodes,
+                                progressByEpisode = state.progressByEpisode,
+                                onWatchEpisode = onWatchEpisode,
+                            )
+                        }
+                    } else {
+                        items(displayedEpisodes, key = { it.number }) { ep ->
+                            EpisodeRowCard(
+                                episode = ep,
+                                progress = state.progressByEpisode[ep.number],
+                                downloadStatus = state.downloadStatusByEpisode[ep.number],
+                                onClick = { onWatchEpisode(ep.number) },
+                                onDownload = { onDownloadEpisode(ep.number) },
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp),
+                            )
+                        }
                     }
                 }
             }
             DetailsTab.OVERVIEW -> {
                 item(key = "overview") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        if (anime.genres.isNotEmpty()) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                anime.genres.forEach { genre ->
-                                    Surface(
-                                        shape = RoundedCornerShape(999.dp),
-                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    ) {
-                                        Text(
-                                            text = genre,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        Text(
-                            text = anime.description?.ifBlank { "Описание отсутствует." } ?: "Описание отсутствует.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    RichOverviewSection(
+                        anime = anime,
+                        extras = state.richExtras,
+                        onOpenAnime = onOpenAnime,
+                        onOpenTrailer = { url -> openExternalUrl(context, url) },
+                    )
                 }
             }
             DetailsTab.REVIEWS -> {
