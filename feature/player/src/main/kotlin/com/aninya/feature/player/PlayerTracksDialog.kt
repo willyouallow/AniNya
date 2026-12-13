@@ -1,0 +1,196 @@
+package com.aninya.feature.player
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import com.aninya.core.player.PlayerState
+import java.util.Locale
+
+private val SUB_SCALE_PRESETS = listOf(0.75f, 0.9f, 1.0f, 1.2f, 1.4f)
+private val SUB_DELAY_DELTAS = listOf(-0.5, -0.2, 0.0, 0.2, 0.5)
+
+/**
+ * Компактное полупрозрачное окно выбора аудиодорожек, ASS-субтитров,
+ * масштаба/задержки субтитров и автопропуска OP/ED прямо поверх видео.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PlayerTracksDialog(
+    playerState: PlayerState,
+    autoSkipOpening: Boolean,
+    autoSkipEnding: Boolean,
+    onSelectAudio: (Int) -> Unit,
+    onSelectSubtitle: (Int?) -> Unit,
+    onSetSubtitleScale: (Float) -> Unit,
+    onAdjustSubtitleDelay: (Double) -> Unit,
+    onResetSubtitleDelay: () -> Unit,
+    onToggleAutoSkipOpening: (Boolean) -> Unit,
+    onToggleAutoSkipEnding: (Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = Color(0xEB12121A),
+            contentColor = Color.White,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 460.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(18.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Дорожки, субтитры и пропуск",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White,
+                    )
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Закрыть", tint = Color.White)
+                    }
+                }
+
+                // Аудиодорожки
+                Text("Аудиодорожка", style = MaterialTheme.typography.labelLarge, color = Color(0xCCFFFFFF))
+                if (playerState.audioTracks.isEmpty()) {
+                    Text(
+                        text = "В потоке одна встроенная аудиодорожка",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0x88FFFFFF),
+                    )
+                } else {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        playerState.audioTracks.forEach { track ->
+                            FilterChip(
+                                selected = track.id == playerState.selectedAudioId || track.isSelected,
+                                onClick = { onSelectAudio(track.id) },
+                                label = { Text(track.displayLabel) },
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = Color(0x22FFFFFF))
+
+                // Субтитры (ASS / SRT / VTT)
+                Text("Субтитры (ASS / внешние)", style = MaterialTheme.typography.labelLarge, color = Color(0xCCFFFFFF))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    FilterChip(
+                        selected = playerState.selectedSubtitleId == null,
+                        onClick = { onSelectSubtitle(null) },
+                        label = { Text("Выкл") },
+                    )
+                    playerState.subtitleTracks.forEach { track ->
+                        FilterChip(
+                            selected = track.id == playerState.selectedSubtitleId,
+                            onClick = { onSelectSubtitle(track.id) },
+                            label = { Text(track.displayLabel) },
+                        )
+                    }
+                }
+
+                if (playerState.subtitleTracks.isNotEmpty()) {
+                    Text(
+                        text = String.format(Locale.US, "Масштаб субтитров: %.2fx", playerState.subtitleScale),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color(0xBBFFFFFF),
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        SUB_SCALE_PRESETS.forEach { scale ->
+                            FilterChip(
+                                selected = kotlin.math.abs(playerState.subtitleScale - scale) < 0.04f,
+                                onClick = { onSetSubtitleScale(scale) },
+                                label = { Text("${scale}x") },
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = String.format(Locale.US, "Задержка субтитров: %+.1f сек", playerState.subtitleDelaySec),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color(0xBBFFFFFF),
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        SUB_DELAY_DELTAS.forEach { delta ->
+                            FilterChip(
+                                selected = delta == 0.0 && kotlin.math.abs(playerState.subtitleDelaySec) < 0.05,
+                                onClick = {
+                                    if (delta == 0.0) onResetSubtitleDelay()
+                                    else onAdjustSubtitleDelay(delta)
+                                },
+                                label = {
+                                    Text(if (delta == 0.0) "Сброс" else String.format(Locale.US, "%+.1fs", delta))
+                                },
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = Color(0x22FFFFFF))
+
+                // Настройки автопропуска OP/ED
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Автопропуск опенинга", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                    Switch(checked = autoSkipOpening, onCheckedChange = onToggleAutoSkipOpening)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Автопропуск эндинга", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                    Switch(checked = autoSkipEnding, onCheckedChange = onToggleAutoSkipEnding)
+                }
+            }
+        }
+    }
+}

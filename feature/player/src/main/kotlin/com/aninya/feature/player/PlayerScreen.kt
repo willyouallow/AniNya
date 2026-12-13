@@ -4,13 +4,17 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
+import android.media.AudioManager
+import android.os.Build
+import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,19 +30,30 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BrightnessHigh
+import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay5
 import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -49,8 +64,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,6 +77,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -69,23 +88,42 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aninya.core.designsystem.theme.AniNyaTokens
+import com.aninya.core.model.Anime4kPreset
 import com.aninya.core.player.AniNyaMpvSurface
+import com.aninya.core.player.ExternalPlayerLauncher
 import com.aninya.core.player.MpvPlayerEngine
+import com.aninya.core.player.PlayerMediaSessionController
+import com.aninya.data.skip.SkipSegment
+import com.aninya.data.skip.SkipSegmentType
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
-private val SPEED_PRESETS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+private val SPEED_PRESETS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+
+private enum class GestureAxis { NONE, BRIGHTNESS, VOLUME, SEEK }
+
+private data class DoubleTapHud(val label: String, val isLeft: Boolean)
+
+private data class AutoSkipUndoState(val label: String, val restorePositionMs: Long)
 
 @Composable
 fun PlayerScreen(
     animeId: String,
     episodeNumber: Int,
     onBack: () -> Unit,
+    isInPictureInPicture: Boolean = false,
+    onRegisterUserLeaveHint: ((() -> Unit)?) -> Unit = {},
     viewModel: PlayerViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
+    val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val engine = remember(context) { MpvPlayerEngine(context) }
+    val coroutineScope = rememberCoroutineScope()
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val playerState by engine.state.collectAsStateWithLifecycle()
@@ -94,17 +132,163 @@ fun PlayerScreen(
     var isLocked by remember { mutableStateOf(false) }
     var qualityMenuExpanded by remember { mutableStateOf(false) }
     var speedMenuExpanded by remember { mutableStateOf(false) }
+    var anime4kMenuExpanded by remember { mutableStateOf(false) }
+    var tracksDialogVisible by remember { mutableStateOf(false) }
     var isSeeking by remember { mutableStateOf(false) }
     var seekFraction by remember { mutableFloatStateOf(0f) }
+
+    // Жесты и HUD-индикаторы
+    var isBoost2x by remember { mutableStateOf(false) }
+    var speedBeforeBoost by remember { mutableFloatStateOf(1.0f) }
+    var brightnessHud by remember { mutableStateOf<Float?>(null) }
+    var volumeHud by remember { mutableStateOf<Float?>(null) }
+    var horizontalSeekTargetMs by remember { mutableStateOf<Long?>(null) }
+    var horizontalSeekDeltaMs by remember { mutableLongStateOf(0L) }
+    var doubleTapHud by remember { mutableStateOf<DoubleTapHud?>(null) }
+
+    // Кнопка «−5 сек + временные субтитры»
+    var tempSubBannerVisible by remember { mutableStateOf(false) }
+    var tempSubJob by remember { mutableStateOf<Job?>(null) }
+
+    // Автопропуск OP/ED (запоминаем пропущенные сегменты на серию, чтобы не зацикливаться)
+    var autoSkippedKeys by remember(uiState.currentEpisode?.number) { mutableStateOf(emptySet<String>()) }
+    var autoSkipUndo by remember(uiState.currentEpisode?.number) { mutableStateOf<AutoSkipUndoState?>(null) }
+
+    val latestHasNext by rememberUpdatedState(uiState.hasNextEpisode)
+    val latestHasPrev by rememberUpdatedState(uiState.hasPreviousEpisode)
+    val latestPlaying by rememberUpdatedState(playerState.isPlaying)
+    val latestVideoWidth by rememberUpdatedState(playerState.videoWidth)
+    val latestVideoHeight by rememberUpdatedState(playerState.videoHeight)
 
     LaunchedEffect(animeId, episodeNumber) {
         viewModel.load(animeId, episodeNumber)
     }
 
-    // Применяем альбомную ориентацию и полноэкранный immersive-режим на время просмотра.
+    // Синхронизируем сохранённый пресет Anime4K с движком libmpv.
+    LaunchedEffect(uiState.preferredAnime4kPreset) {
+        if (playerState.anime4kPreset != uiState.preferredAnime4kPreset) {
+            engine.setAnime4kPreset(uiState.preferredAnime4kPreset)
+        }
+    }
+
+    // Как только известна длительность серии — дообогащаем AniSkip таймкодами (если нужно).
+    LaunchedEffect(uiState.currentEpisode?.number, playerState.durationMs) {
+        if (playerState.durationMs > 0L) {
+            viewModel.refreshSkipTimesWithDuration(playerState.durationMs)
+        }
+    }
+
+    // MediaSession + AudioFocus + автопауза при отключении наушников.
+    val mediaSessionController = remember(context, engine) {
+        PlayerMediaSessionController(
+            context = context,
+            onPlay = { engine.setPaused(false) },
+            onPause = { engine.setPaused(true) },
+            onSeekTo = { pos -> engine.seekTo(pos) },
+            onNext = {
+                if (latestHasNext) {
+                    viewModel.saveProgress(engine.state.value.positionMs, engine.state.value.durationMs)
+                    viewModel.playNextEpisode()
+                }
+            },
+            onPrevious = {
+                if (latestHasPrev) {
+                    viewModel.saveProgress(engine.state.value.positionMs, engine.state.value.durationMs)
+                    viewModel.playPreviousEpisode()
+                } else {
+                    engine.seekTo(0L)
+                }
+            },
+        )
+    }
+
+    LaunchedEffect(uiState.anime?.titleRu, uiState.currentEpisode?.number, playerState.durationMs) {
+        val title = uiState.anime?.titleRu ?: "AniNya"
+        val ep = uiState.currentEpisode?.number?.let { "Серия $it" } ?: ""
+        mediaSessionController.updateMetadata(title, ep, playerState.durationMs)
+    }
+
+    LaunchedEffect(
+        playerState.isPlaying,
+        playerState.isBuffering,
+        playerState.positionMs / 1000L,
+        playerState.playbackSpeed,
+        uiState.hasNextEpisode,
+    ) {
+        if (playerState.isPlaying) {
+            mediaSessionController.requestAudioFocus()
+        }
+        mediaSessionController.updatePlaybackState(
+            isPlaying = playerState.isPlaying,
+            isBuffering = playerState.isBuffering,
+            positionMs = playerState.positionMs,
+            speed = playerState.playbackSpeed,
+            hasNext = uiState.hasNextEpisode,
+        )
+    }
+
+    // Обновляем PiP-параметры и RemoteAction-кнопки (и autoEnter на Android 12+).
+    LaunchedEffect(
+        activity,
+        playerState.videoWidth,
+        playerState.videoHeight,
+        playerState.isPlaying,
+        uiState.hasNextEpisode,
+    ) {
+        PlayerPipHelper.updateParams(
+            activity = activity,
+            videoWidth = playerState.videoWidth,
+            videoHeight = playerState.videoHeight,
+            isPlaying = playerState.isPlaying,
+            hasNextEpisode = uiState.hasNextEpisode,
+            autoEnterEnabled = playerState.isPlaying,
+        )
+    }
+
+    // Авто-вход в PiP по нажатию Home на Android 8–11 + приёмник кнопок PiP.
+    DisposableEffect(context, activity) {
+        val pipReceiver = PlayerPipHelper.registerActionReceiver(
+            context = context,
+            onTogglePlay = { engine.togglePlayPause() },
+            onNextEpisode = {
+                if (latestHasNext) {
+                    viewModel.saveProgress(engine.state.value.positionMs, engine.state.value.durationMs)
+                    viewModel.playNextEpisode()
+                }
+            },
+        )
+        onRegisterUserLeaveHint {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && latestPlaying) {
+                PlayerPipHelper.enterPip(
+                    activity = activity,
+                    videoWidth = latestVideoWidth,
+                    videoHeight = latestVideoHeight,
+                    isPlaying = true,
+                    hasNextEpisode = latestHasNext,
+                )
+            }
+        }
+        onDispose {
+            onRegisterUserLeaveHint(null)
+            runCatching { context.unregisterReceiver(pipReceiver) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PlayerPipHelper.updateParams(
+                    activity = activity,
+                    videoWidth = 16,
+                    videoHeight = 9,
+                    isPlaying = false,
+                    hasNextEpisode = false,
+                    autoEnterEnabled = false,
+                )
+            }
+        }
+    }
+
+    // Альбомная ориентация и полноэкранный immersive-режим на время просмотра.
     DisposableEffect(activity) {
         val window = activity?.window
         val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        val prevBrightness = window?.attributes?.screenBrightness ?: -1f
         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         if (window != null) {
             val controller = WindowCompat.getInsetsController(window, window.decorView)
@@ -112,10 +296,15 @@ fun PlayerScreen(
             controller.hide(WindowInsetsCompat.Type.systemBars())
         }
         onDispose {
+            tempSubJob?.cancel()
             viewModel.saveProgress(engine.state.value.positionMs, engine.state.value.durationMs)
+            mediaSessionController.release()
             engine.release()
             activity?.requestedOrientation = prevOrientation
             if (window != null) {
+                val lp = window.attributes
+                lp.screenBrightness = prevBrightness
+                window.attributes = lp
                 WindowCompat.getInsetsController(window, window.decorView)
                     .show(WindowInsetsCompat.Type.systemBars())
             }
@@ -128,44 +317,247 @@ fun PlayerScreen(
         engine.loadStream(stream, startPositionMs = uiState.resumePositionMs)
     }
 
-    // Периодически сохраняем прогресс просмотра в Room каждые 5 секунд.
+    // Периодически сохраняем прогресс просмотра в Room каждые 5 секунд + при завершении серии.
     LaunchedEffect(uiState.currentEpisode?.number, playerState.isPlaying) {
         while (playerState.isPlaying) {
             delay(5_000L)
             viewModel.saveProgress(engine.state.value.positionMs, engine.state.value.durationMs)
         }
     }
+    LaunchedEffect(playerState.isEnded) {
+        if (playerState.isEnded) {
+            viewModel.saveProgress(playerState.durationMs, playerState.durationMs)
+        }
+    }
 
     // Автоскрытие контролов через 4 секунды во время воспроизведения.
-    LaunchedEffect(controlsVisible, playerState.isPlaying, isSeeking, qualityMenuExpanded, speedMenuExpanded) {
-        if (controlsVisible && playerState.isPlaying && !isSeeking && !qualityMenuExpanded && !speedMenuExpanded) {
+    LaunchedEffect(
+        controlsVisible,
+        playerState.isPlaying,
+        isSeeking,
+        qualityMenuExpanded,
+        speedMenuExpanded,
+        anime4kMenuExpanded,
+        tracksDialogVisible,
+    ) {
+        if (
+            controlsVisible &&
+            playerState.isPlaying &&
+            !isSeeking &&
+            !qualityMenuExpanded &&
+            !speedMenuExpanded &&
+            !anime4kMenuExpanded &&
+            !tracksDialogVisible
+        ) {
             delay(4_000L)
             controlsVisible = false
         }
     }
 
-    val currentPosSec = (playerState.positionMs / 1000L).toInt()
-    val openingStart = uiState.currentEpisode?.openingStartSec
-    val openingEnd = uiState.currentEpisode?.openingEndSec
-    val inOpening = openingStart != null && openingEnd != null &&
-        openingEnd > openingStart && currentPosSec in openingStart until openingEnd
+    // Автоскрытие плашек double-tap, отмены автопропуска и предупреждения GPU-фоллбэка.
+    LaunchedEffect(doubleTapHud) {
+        if (doubleTapHud != null) {
+            delay(650L)
+            doubleTapHud = null
+        }
+    }
+    LaunchedEffect(autoSkipUndo) {
+        if (autoSkipUndo != null) {
+            delay(5_000L)
+            autoSkipUndo = null
+        }
+    }
+    LaunchedEffect(playerState.shaderFallbackMessage) {
+        if (playerState.shaderFallbackMessage != null) {
+            delay(5_000L)
+            engine.clearShaderFallbackMessage()
+        }
+    }
+
+    // Определяем активный сегмент OP/ED/Recap и применяем автопропуск при включённой настройке.
+    val currentPosSec = playerState.positionMs / 1000.0
+    val activeSkipSegment: SkipSegment? = uiState.skipTimes.activeSegmentAt(currentPosSec)
+
+    LaunchedEffect(
+        activeSkipSegment?.type,
+        activeSkipSegment?.startSec,
+        uiState.autoSkipOpening,
+        uiState.autoSkipEnding,
+        playerState.isPlaying,
+    ) {
+        val seg = activeSkipSegment ?: return@LaunchedEffect
+        if (!playerState.isPlaying) return@LaunchedEffect
+        val shouldAutoSkip = when (seg.type) {
+            SkipSegmentType.OPENING -> uiState.autoSkipOpening
+            SkipSegmentType.ENDING -> uiState.autoSkipEnding
+            SkipSegmentType.RECAP -> false
+        }
+        val key = "${seg.type}:${seg.startSec.toInt()}"
+        if (shouldAutoSkip && key !in autoSkippedKeys) {
+            val restoreMs = playerState.positionMs
+            autoSkippedKeys = autoSkippedKeys + key
+            engine.seekTo((seg.endSec * 1000.0).toLong())
+            autoSkipUndo = AutoSkipUndoState("${seg.type.labelRu} пропущен", restoreMs)
+        }
+    }
+
+    // Кнопка «−5 сек + временные субтитры на 8 сек»
+    fun triggerReplay5WithSubtitles() {
+        engine.seekBy(-5_000L)
+        val subs = engine.state.value.subtitleTracks
+        val previousSid = engine.state.value.selectedSubtitleId
+        if (subs.isNotEmpty() && previousSid == null) {
+            val preferredSub = subs.firstOrNull { track ->
+                val lang = track.lang?.lowercase().orEmpty()
+                val title = track.title?.lowercase().orEmpty()
+                lang.startsWith("ru") || title.contains("рус") || title.contains("rus")
+            } ?: subs.first()
+            engine.selectSubtitleTrack(preferredSub.id)
+            tempSubBannerVisible = true
+            tempSubJob?.cancel()
+            tempSubJob = coroutineScope.launch {
+                delay(8_000L)
+                engine.selectSubtitleTrack(null)
+                tempSubBannerVisible = false
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) {
-                controlsVisible = !controlsVisible
-            },
+            .background(Color.Black),
     ) {
         AniNyaMpvSurface(
             engine = engine,
             modifier = Modifier.fillMaxSize(),
         )
 
+        // Слой жестов (отключается в PiP-режиме; при блокировке оставляет только тап для показа замка).
+        if (!isInPictureInPicture) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(isLocked) {
+                        detectTapGestures(
+                            onTap = { controlsVisible = !controlsVisible },
+                            onDoubleTap = { offset ->
+                                if (isLocked) return@detectTapGestures
+                                val w = size.width.toFloat().coerceAtLeast(1f)
+                                when {
+                                    offset.x < w * 0.35f -> {
+                                        engine.seekBy(-10_000L)
+                                        doubleTapHud = DoubleTapHud("−10 сек", isLeft = true)
+                                    }
+                                    offset.x > w * 0.65f -> {
+                                        engine.seekBy(10_000L)
+                                        doubleTapHud = DoubleTapHud("+10 сек", isLeft = false)
+                                    }
+                                    else -> engine.togglePlayPause()
+                                }
+                            },
+                            onPress = {
+                                try {
+                                    tryAwaitRelease()
+                                } finally {
+                                    if (isBoost2x) {
+                                        isBoost2x = false
+                                        engine.setSpeed(speedBeforeBoost)
+                                    }
+                                }
+                            },
+                            onLongPress = {
+                                if (!isLocked) {
+                                    speedBeforeBoost = engine.state.value.playbackSpeed
+                                    isBoost2x = true
+                                    engine.setSpeed(2.0f)
+                                }
+                            },
+                        )
+                    }
+                    .pointerInput(isLocked, activity) {
+                        if (isLocked) return@pointerInput
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            var axis = GestureAxis.NONE
+                            var totalDx = 0f
+                            var totalDy = 0f
+                            val slop = viewConfiguration.touchSlop
+                            val viewWidth = size.width.toFloat().coerceAtLeast(1f)
+                            val viewHeight = size.height.toFloat().coerceAtLeast(1f)
+
+                            var startBrightness = currentWindowBrightness(activity, context)
+                            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                            var currentVolFraction = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVol
+                            val startSeekPosMs = engine.state.value.positionMs
+                            val totalDurationMs = engine.state.value.durationMs
+
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    if (axis == GestureAxis.SEEK && horizontalSeekTargetMs != null) {
+                                        engine.seekTo(horizontalSeekTargetMs!!)
+                                    }
+                                    brightnessHud = null
+                                    volumeHud = null
+                                    horizontalSeekTargetMs = null
+                                    break
+                                }
+                                if (isBoost2x) continue
+
+                                val delta = change.position - change.previousPosition
+                                totalDx += delta.x
+                                totalDy += delta.y
+
+                                if (axis == GestureAxis.NONE) {
+                                    if (abs(totalDx) > slop && abs(totalDx) > abs(totalDy) * 1.25f) {
+                                        if (totalDurationMs > 0L) {
+                                            axis = GestureAxis.SEEK
+                                        }
+                                    } else if (abs(totalDy) > slop && abs(totalDy) > abs(totalDx) * 1.25f) {
+                                        axis = if (down.position.x < viewWidth * 0.5f) {
+                                            GestureAxis.BRIGHTNESS
+                                        } else {
+                                            GestureAxis.VOLUME
+                                        }
+                                    }
+                                }
+
+                                when (axis) {
+                                    GestureAxis.BRIGHTNESS -> {
+                                        change.consume()
+                                        startBrightness = (startBrightness - delta.y / (viewHeight * 0.65f)).coerceIn(0.02f, 1f)
+                                        activity?.window?.let { win ->
+                                            val lp = win.attributes
+                                            lp.screenBrightness = startBrightness
+                                            win.attributes = lp
+                                        }
+                                        brightnessHud = startBrightness
+                                    }
+                                    GestureAxis.VOLUME -> {
+                                        change.consume()
+                                        currentVolFraction = (currentVolFraction - delta.y / (viewHeight * 0.65f)).coerceIn(0f, 1f)
+                                        val targetVol = (currentVolFraction * maxVol).roundToInt().coerceIn(0, maxVol)
+                                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                                        volumeHud = currentVolFraction
+                                    }
+                                    GestureAxis.SEEK -> {
+                                        change.consume()
+                                        val deltaMs = ((totalDx / viewWidth) * 90_000f).toLong()
+                                        val targetMs = (startSeekPosMs + deltaMs).coerceIn(0L, totalDurationMs)
+                                        horizontalSeekDeltaMs = targetMs - startSeekPosMs
+                                        horizontalSeekTargetMs = targetMs
+                                    }
+                                    GestureAxis.NONE -> Unit
+                                }
+                            }
+                        }
+                    },
+            )
+        }
+
+        // Индикатор буферизации
         if (uiState.isLoading || playerState.isBuffering) {
             CircularProgressIndicator(
                 color = MaterialTheme.colorScheme.primary,
@@ -173,6 +565,141 @@ fun PlayerScreen(
             )
         }
 
+        // В PiP-режиме показываем чистое видео без оверлеев.
+        if (isInPictureInPicture) return@Box
+
+        // Верхняя плашка 2.0x при длинном удержании
+        AnimatedVisibility(
+            visible = isBoost2x,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 20.dp),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = Color(0xCC09090D),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FastForward,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "2.0x ускорение",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+        }
+
+        // Индикатор свайпа яркости / громкости
+        brightnessHud?.let { level ->
+            GestureLevelHud(
+                icon = Icons.Rounded.BrightnessHigh,
+                percent = (level * 100).roundToInt(),
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 36.dp),
+            )
+        }
+        volumeHud?.let { level ->
+            GestureLevelHud(
+                icon = if (level <= 0.01f) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                percent = (level * 100).roundToInt(),
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 36.dp),
+            )
+        }
+
+        // Превью горизонтальной перемотки
+        horizontalSeekTargetMs?.let { targetMs ->
+            val sign = if (horizontalSeekDeltaMs >= 0L) "+" else "−"
+            val deltaLabel = "$sign${formatTime(abs(horizontalSeekDeltaMs))}"
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color(0xCC09090D),
+                modifier = Modifier.align(Alignment.Center),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = "${formatTime(targetMs)} / ${formatTime(playerState.durationMs)}",
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    )
+                    Text(
+                        text = deltaLabel,
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+        }
+
+        // Индикатор двойного тапа ±10 сек
+        doubleTapHud?.let { hud ->
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = Color(0xB309090D),
+                modifier = Modifier
+                    .align(if (hud.isLeft) Alignment.CenterStart else Alignment.CenterEnd)
+                    .padding(horizontal = 42.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = if (hud.isLeft) Icons.Rounded.FastRewind else Icons.Rounded.FastForward,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(hud.label, color = Color.White, style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+
+        // Баннер временных субтитров / GPU-фоллбэка
+        val statusBanner = playerState.shaderFallbackMessage
+            ?: if (tempSubBannerVisible) "Субтитры включены на 8 сек" else null
+        AnimatedVisibility(
+            visible = statusBanner != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = if (controlsVisible) 66.dp else 18.dp),
+        ) {
+            statusBanner?.let { msg ->
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color(0xCC1A1A26),
+                ) {
+                    Text(
+                        text = msg,
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    )
+                }
+            }
+        }
+
+        // Ошибка загрузки/плеера
         val err = uiState.error ?: playerState.error
         if (err != null) {
             Surface(
@@ -195,44 +722,76 @@ fun PlayerScreen(
             }
         }
 
-        // Плавающая кнопка пропуска опенинга по таймкодам AniLiberty.
+        // Плавающая кнопка пропуска OP/ED/Recap (AniLiberty + AniSkip)
         AnimatedVisibility(
-            visible = inOpening && !isLocked,
+            visible = activeSkipSegment != null && !isLocked,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 20.dp, bottom = if (controlsVisible) 92.dp else 28.dp),
+                .padding(end = 20.dp, bottom = if (controlsVisible) 96.dp else 28.dp),
         ) {
-            Surface(
-                onClick = {
-                    if (openingEnd != null) {
-                        engine.seekTo(openingEnd * 1000L)
-                    }
-                },
-                shape = RoundedCornerShape(999.dp),
-                color = Color(0xCC1A1A26),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+            activeSkipSegment?.let { seg ->
+                val accentTint = when (seg.type) {
+                    SkipSegmentType.OPENING -> AniNyaTokens.OpeningAmber
+                    SkipSegmentType.ENDING -> Color(0xFF7DD3FC)
+                    SkipSegmentType.RECAP -> Color(0xFFFDE047)
+                }
+                Surface(
+                    onClick = { engine.seekTo((seg.endSec * 1000.0).toLong()) },
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color(0xD91A1A26),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.SkipNext,
-                        contentDescription = null,
-                        tint = AniNyaTokens.OpeningAmber,
-                        modifier = Modifier.size(18.dp),
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = null,
+                            tint = accentTint,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "${seg.type.skipActionRu} • ${seg.source.displayName}",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Плашка отмены автопропуска OP/ED
+        AnimatedVisibility(
+            visible = autoSkipUndo != null && activeSkipSegment == null && !isLocked,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 20.dp, bottom = if (controlsVisible) 96.dp else 28.dp),
+        ) {
+            autoSkipUndo?.let { undo ->
+                Surface(
+                    onClick = {
+                        engine.seekTo(undo.restorePositionMs)
+                        autoSkipUndo = null
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color(0xD91A1A26),
+                ) {
                     Text(
-                        text = "Пропустить опенинг",
+                        text = "${undo.label} • Вернуть",
                         color = Color.White,
                         style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                     )
                 }
             }
         }
 
+        // Основной стеклянный оверлей контролов
         AnimatedVisibility(
             visible = controlsVisible,
             enter = fadeIn(),
@@ -265,9 +824,9 @@ fun PlayerScreen(
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
                             .background(
-                                Brush.verticalGradient(listOf(Color(0xCC09090D), Color.Transparent)),
+                                Brush.verticalGradient(listOf(Color(0xD909090D), Color.Transparent)),
                             )
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
@@ -283,25 +842,64 @@ fun PlayerScreen(
                             ) {
                                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Назад", tint = Color.White)
                             }
-                            Text(
-                                text = buildString {
-                                    append(uiState.anime?.titleRu ?: "AniNya")
-                                    uiState.currentEpisode?.let { append(" • Серия ${it.number}") }
-                                },
-                                color = Color.White,
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = buildString {
+                                        append(uiState.anime?.titleRu ?: "AniNya")
+                                        uiState.currentEpisode?.let { append(" • Серия ${it.number}") }
+                                    },
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                uiState.activeStream?.voiceover?.let { studio ->
+                                    Text(
+                                        text = studio,
+                                        color = Color(0xB3FFFFFF),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
                         }
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            uiState.activeStream?.voiceover?.let { studio ->
-                                GlassBadge(text = studio)
+                            // Переключатель Anime4K v4 на лету
+                            Box {
+                                GlassBadge(
+                                    text = playerState.anime4kPreset.badge,
+                                    accent = playerState.anime4kPreset != Anime4kPreset.OFF,
+                                    onClick = { anime4kMenuExpanded = true },
+                                )
+                                DropdownMenu(
+                                    expanded = anime4kMenuExpanded,
+                                    onDismissRequest = { anime4kMenuExpanded = false },
+                                ) {
+                                    Anime4kPreset.entries.forEach { preset ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = if (preset == playerState.anime4kPreset) "✓ ${preset.displayName}" else preset.displayName,
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            },
+                                            onClick = {
+                                                anime4kMenuExpanded = false
+                                                engine.setAnime4kPreset(preset)
+                                                viewModel.selectAnime4kPreset(preset)
+                                            },
+                                        )
+                                    }
+                                }
                             }
+
+                            // Выбор качества
                             Box {
                                 GlassBadge(
                                     text = uiState.activeStream?.quality ?: "Auto",
@@ -322,31 +920,101 @@ fun PlayerScreen(
                                     }
                                 }
                             }
+
+                            // Дорожки / Субтитры / Автопропуск
+                            IconButton(
+                                onClick = {
+                                    engine.refreshTracks()
+                                    tracksDialogVisible = true
+                                },
+                            ) {
+                                Icon(Icons.Rounded.Tune, contentDescription = "Дорожки и субтитры", tint = Color.White)
+                            }
+
+                            // Внешний плеер (MPV / VLC / MX Player)
+                            IconButton(
+                                onClick = {
+                                    val stream = uiState.activeStream ?: return@IconButton
+                                    engine.setPaused(true)
+                                    viewModel.saveProgress(playerState.positionMs, playerState.durationMs)
+                                    val title = buildString {
+                                        append(uiState.anime?.titleRu ?: "AniNya")
+                                        uiState.currentEpisode?.let { append(" - Серия ${it.number}") }
+                                    }
+                                    ExternalPlayerLauncher.openStream(
+                                        context = context,
+                                        stream = stream,
+                                        title = title,
+                                        positionMs = playerState.positionMs,
+                                    )
+                                },
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Rounded.OpenInNew,
+                                    contentDescription = "Внешний плеер",
+                                    tint = Color.White,
+                                )
+                            }
+
+                            // Кнопка PiP
+                            if (PlayerPipHelper.isSupported(activity)) {
+                                IconButton(
+                                    onClick = {
+                                        PlayerPipHelper.enterPip(
+                                            activity = activity,
+                                            videoWidth = playerState.videoWidth,
+                                            videoHeight = playerState.videoHeight,
+                                            isPlaying = playerState.isPlaying,
+                                            hasNextEpisode = uiState.hasNextEpisode,
+                                        )
+                                    },
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.PictureInPictureAlt,
+                                        contentDescription = "Картинка в картинке",
+                                        tint = Color.White,
+                                    )
+                                }
+                            }
+
+                            // Блокировка экрана
                             IconButton(onClick = { isLocked = true }) {
                                 Icon(Icons.Rounded.LockOpen, contentDescription = "Заблокировать", tint = Color.White)
                             }
                         }
                     }
 
-                    // Центральные кнопки Play/Pause и перемотки
+                    // Центральные кнопки: «−5с + сабы», Play/Pause, «+10с»
                     Row(
                         modifier = Modifier.align(Alignment.Center),
-                        horizontalArrangement = Arrangement.spacedBy(28.dp),
+                        horizontalArrangement = Arrangement.spacedBy(26.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Surface(
-                            onClick = { engine.seekBy(-5_000L) },
-                            shape = CircleShape,
-                            color = Color(0x8809090D),
+                            onClick = { triggerReplay5WithSubtitles() },
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0x9909090D),
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Replay5,
-                                contentDescription = "-5 сек",
-                                tint = Color.White,
-                                modifier = Modifier
-                                    .padding(12.dp)
-                                    .size(28.dp),
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Replay5,
+                                    contentDescription = "-5 сек + субтитры",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                                if (playerState.subtitleTracks.isNotEmpty()) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Subtitles,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
                         }
                         Surface(
                             onClick = {
@@ -368,7 +1036,7 @@ fun PlayerScreen(
                         Surface(
                             onClick = { engine.seekBy(10_000L) },
                             shape = CircleShape,
-                            color = Color(0x8809090D),
+                            color = Color(0x9909090D),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Forward10,
@@ -381,13 +1049,13 @@ fun PlayerScreen(
                         }
                     }
 
-                    // Нижняя панель таймлайна с янтарной зоной опенинга
+                    // Нижняя панель таймлайна с зонами OP/ED/Recap
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
                             .background(
-                                Brush.verticalGradient(listOf(Color.Transparent, Color(0xDD09090D))),
+                                Brush.verticalGradient(listOf(Color.Transparent, Color(0xE609090D))),
                             )
                             .padding(horizontal = 20.dp, vertical = 12.dp),
                     ) {
@@ -404,22 +1072,29 @@ fun PlayerScreen(
                                 .height(32.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (openingStart != null && openingEnd != null && playerState.durationMs > 0L) {
+                            if (uiState.skipTimes.segments.isNotEmpty() && playerState.durationMs > 0L) {
                                 val totalSec = (playerState.durationMs / 1000f).coerceAtLeast(1f)
-                                val startFrac = (openingStart / totalSec).coerceIn(0f, 1f)
-                                val endFrac = (openingEnd / totalSec).coerceIn(startFrac, 1f)
                                 Canvas(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(4.dp)
                                         .padding(horizontal = 10.dp),
                                 ) {
-                                    drawRoundRect(
-                                        color = AniNyaTokens.OpeningAmber.copy(alpha = 0.75f),
-                                        topLeft = Offset(size.width * startFrac, 0f),
-                                        size = Size(size.width * (endFrac - startFrac), size.height),
-                                        cornerRadius = CornerRadius(4f, 4f),
-                                    )
+                                    uiState.skipTimes.segments.forEach { seg ->
+                                        val startFrac = (seg.startSec.toFloat() / totalSec).coerceIn(0f, 1f)
+                                        val endFrac = (seg.endSec.toFloat() / totalSec).coerceIn(startFrac, 1f)
+                                        val segColor = when (seg.type) {
+                                            SkipSegmentType.OPENING -> AniNyaTokens.OpeningAmber
+                                            SkipSegmentType.ENDING -> Color(0xFF7DD3FC)
+                                            SkipSegmentType.RECAP -> Color(0xFFFDE047)
+                                        }
+                                        drawRoundRect(
+                                            color = segColor.copy(alpha = 0.8f),
+                                            topLeft = Offset(size.width * startFrac, 0f),
+                                            size = Size(size.width * (endFrac - startFrac), size.height),
+                                            cornerRadius = CornerRadius(4f, 4f),
+                                        )
+                                    }
                                 }
                             }
                             Slider(
@@ -454,7 +1129,7 @@ fun PlayerScreen(
 
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Box {
                                     GlassBadge(
@@ -492,6 +1167,59 @@ fun PlayerScreen(
                 }
             }
         }
+
+        // Модальное окно дорожек, субтитров и автопропуска
+        if (tracksDialogVisible) {
+            PlayerTracksDialog(
+                playerState = playerState,
+                autoSkipOpening = uiState.autoSkipOpening,
+                autoSkipEnding = uiState.autoSkipEnding,
+                onSelectAudio = { engine.selectAudioTrack(it) },
+                onSelectSubtitle = { engine.selectSubtitleTrack(it) },
+                onSetSubtitleScale = { engine.setSubtitleScale(it) },
+                onAdjustSubtitleDelay = { delta -> engine.setSubtitleDelay(playerState.subtitleDelaySec + delta) },
+                onResetSubtitleDelay = { engine.setSubtitleDelay(0.0) },
+                onToggleAutoSkipOpening = viewModel::toggleAutoSkipOpening,
+                onToggleAutoSkipEnding = viewModel::toggleAutoSkipEnding,
+                onDismiss = { tracksDialogVisible = false },
+            )
+        }
+    }
+}
+
+@Composable
+private fun GestureLevelHud(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    percent: Int,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = Color(0xCC09090D),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier
+                .width(120.dp)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+            LinearProgressIndicator(
+                progress = { (percent / 100f).coerceIn(0f, 1f) },
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = Color(0x44FFFFFF),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp),
+            )
+            Text(
+                text = "$percent%",
+                color = Color.White,
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
     }
 }
 
@@ -516,6 +1244,15 @@ private fun GlassBadge(
             modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
         )
     }
+}
+
+private fun currentWindowBrightness(activity: Activity?, context: Context): Float {
+    val winBrightness = activity?.window?.attributes?.screenBrightness ?: -1f
+    if (winBrightness in 0f..1f) return winBrightness
+    val sys = runCatching {
+        Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS)
+    }.getOrDefault(128)
+    return (sys / 255f).coerceIn(0.05f, 1f)
 }
 
 private fun formatTime(ms: Long): String {

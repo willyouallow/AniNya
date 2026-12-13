@@ -40,6 +40,7 @@ include(":provider:api")
 include(":provider:aniliberty")
 
 include(":data:catalog")
+include(":data:skip")
 
 include(":feature:home")
 include(":feature:catalog")

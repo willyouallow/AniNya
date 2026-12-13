@@ -87,6 +87,18 @@ class AppShellViewModel @Inject constructor(
         }
     }
 
+    fun toggleAutoSkipOpening(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setAutoSkipOpening(enabled)
+        }
+    }
+
+    fun toggleAutoSkipEnding(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setAutoSkipEnding(enabled)
+        }
+    }
+
     fun probeMirrors() {
         if (probingState.value) return
         viewModelScope.launch {

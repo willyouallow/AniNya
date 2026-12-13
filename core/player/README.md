@@ -2,8 +2,10 @@
 
 Движок воспроизведения видео **AniNya** поверх нативного **`libmpv`** (`io.github.secozzi:mpv-android-lib`):
 
-- `PlayerEngine` / `PlayerState` — чистая абстракция поверх плеера с реактивным `StateFlow`.
-- `MpvPlayerEngine` — конфигурация `libmpv` (`hwdec=auto-safe`, `vo=gpu`, кэш 64 MiB, проброс HTTP-заголовков, раздельных аудиодорожек и ASS-субтитров).
+- `PlayerEngine` / `PlayerState` — чистая абстракция поверх плеера с реактивным `StateFlow` (позиция, длительность, дорожки аудио/субтитров, масштаб/задержка субтитров, пресет Anime4K, разрешение кадра для PiP).
+- `MpvPlayerEngine` — конфигурация `libmpv` (`hwdec=auto-safe`, `vo=gpu` при создании `Surface`, кэш 64 MiB, проброс HTTP-заголовков, выбор аудио/ASS-субтитров, переключение GLSL-шейдеров на лету и авто-фоллбэк при ошибках GPU).
+- `Anime4kShaderManager` — распаковка и сборка цепочек официальных GLSL-шейдеров **Anime4K v4** (MIT, `assets/shaders/`) для пресетов `OFF`, `FAST`, `BALANCED` (Mode A) и `HIGH` (Mode A+A).
+- `PlayerMediaSessionController` — интеграция с системной `MediaSession`, `AudioFocusRequest` и автопауза при отключении наушников (`ACTION_AUDIO_BECOMING_NOISY`).
+- `ExternalPlayerLauncher` — запуск потока во внешнем плеере (MPV / VLC / MX Player) с пробросом `headers`, названия и позиции.
 - `AniNyaMpvSurface` — Jetpack Compose обёртка (`AndroidView` вокруг `BaseMPVView`).
 - **Нативные зависимости:** `libmpv.so` / `libplayer.so` динамически линкуются с библиотеками FFmpeg (`libavcodec.so`, `libavformat.so`, `libavutil.so` и др.), поэтому модуль подключает `com.github.jmir1:ffmpeg-kit` и `com.arthenica:smart-exception-java` (в `:app` добавлен `pickFirsts` для `libc++_shared.so`).
-

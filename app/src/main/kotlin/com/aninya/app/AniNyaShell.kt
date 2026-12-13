@@ -103,12 +103,16 @@ private val STATUS_TITLES = mapOf(
 @Composable
 fun AniNyaShell(
     state: AppShellUiState,
+    isInPictureInPicture: Boolean,
+    onRegisterUserLeaveHint: ((() -> Unit)?) -> Unit,
     libraryItemsFlow: (WatchStatus) -> kotlinx.coroutines.flow.Flow<List<Pair<LibraryEntry, Anime?>>>,
     onSelectDoh: (DohProvider, String) -> Unit,
     onSaveProxy: (ProxyConfig) -> Unit,
     onToggleOled: (Boolean) -> Unit,
     onToggleDynamicPoster: (Boolean) -> Unit,
     onSelectAnime4k: (Anime4kPreset) -> Unit,
+    onToggleAutoSkipOpening: (Boolean) -> Unit,
+    onToggleAutoSkipEnding: (Boolean) -> Unit,
     onProbeMirrors: () -> Unit,
 ) {
     val navController = rememberNavController()
@@ -126,6 +130,8 @@ fun AniNyaShell(
                 onToggleOled = onToggleOled,
                 onToggleDynamicPoster = onToggleDynamicPoster,
                 onSelectAnime4k = onSelectAnime4k,
+                onToggleAutoSkipOpening = onToggleAutoSkipOpening,
+                onToggleAutoSkipEnding = onToggleAutoSkipEnding,
                 onProbeMirrors = onProbeMirrors,
                 onOpenDetails = { animeId -> navController.navigate(DetailsRoute(animeId)) },
                 onOpenPlayer = { animeId, ep -> navController.navigate(PlayerRoute(animeId, ep)) },
@@ -145,6 +151,8 @@ fun AniNyaShell(
                 animeId = route.animeId,
                 episodeNumber = route.episodeNumber,
                 onBack = { navController.popBackStack() },
+                isInPictureInPicture = isInPictureInPicture,
+                onRegisterUserLeaveHint = onRegisterUserLeaveHint,
             )
         }
     }
@@ -159,6 +167,8 @@ private fun MainTabsScaffold(
     onToggleOled: (Boolean) -> Unit,
     onToggleDynamicPoster: (Boolean) -> Unit,
     onSelectAnime4k: (Anime4kPreset) -> Unit,
+    onToggleAutoSkipOpening: (Boolean) -> Unit,
+    onToggleAutoSkipEnding: (Boolean) -> Unit,
     onProbeMirrors: () -> Unit,
     onOpenDetails: (String) -> Unit,
     onOpenPlayer: (String, Int) -> Unit,
@@ -228,6 +238,8 @@ private fun MainTabsScaffold(
                     onToggleOled = onToggleOled,
                     onToggleDynamicPoster = onToggleDynamicPoster,
                     onSelectAnime4k = onSelectAnime4k,
+                    onToggleAutoSkipOpening = onToggleAutoSkipOpening,
+                    onToggleAutoSkipEnding = onToggleAutoSkipEnding,
                     onProbeMirrors = onProbeMirrors,
                 )
             }
@@ -328,6 +340,8 @@ private fun MoreNetworkSettingsTab(
     onToggleOled: (Boolean) -> Unit,
     onToggleDynamicPoster: (Boolean) -> Unit,
     onSelectAnime4k: (Anime4kPreset) -> Unit,
+    onToggleAutoSkipOpening: (Boolean) -> Unit,
+    onToggleAutoSkipEnding: (Boolean) -> Unit,
     onProbeMirrors: () -> Unit,
 ) {
     val net = state.networkSettings
@@ -551,6 +565,22 @@ private fun MoreNetworkSettingsTab(
                                 label = { Text(preset.badge) },
                             )
                         }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Автопропуск опенингов (OP)", style = MaterialTheme.typography.bodyMedium)
+                        Switch(checked = prefs.autoSkipOpening, onCheckedChange = onToggleAutoSkipOpening)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Автопропуск эндингов (ED)", style = MaterialTheme.typography.bodyMedium)
+                        Switch(checked = prefs.autoSkipEnding, onCheckedChange = onToggleAutoSkipEnding)
                     }
                 }
             }

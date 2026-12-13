@@ -2,6 +2,7 @@ package com.aninya.core.player
 
 import android.content.Context
 import android.util.Log
+import com.aninya.core.model.Anime4kPreset
 import com.aninya.core.model.VideoStream
 import `is`.xyz.mpv.BaseMPVView
 import `is`.xyz.mpv.MPV
@@ -13,11 +14,15 @@ import kotlinx.coroutines.flow.update
 
 /**
  * Реализация PlayerEngine поверх нативного libmpv (io.github.secozzi:mpv-android-lib).
- * Инициализирует аппаратное декодирование (hwdec=auto-safe), GPU-рендер и буфер кэша 64 MiB.
+ * Поддерживает аппаратное декодирование (hwdec=auto-safe), GPU-рендер, выбор аудио/ASS-субтитров,
+ * live-переключение GLSL-шейдеров Anime4K v4 и авто-фоллбэк при ошибках GPU.
  */
 class MpvPlayerEngine(
     context: Context,
 ) : PlayerEngine {
+
+    private val appContext = context.applicationContext
+    private val shaderManager = Anime4kShaderManager(appContext)
 
     private val _state = MutableStateFlow(PlayerState())
     override val state: StateFlow<PlayerState> = _state.asStateFlow()
@@ -26,12 +31,17 @@ class MpvPlayerEngine(
     private var pendingSeekSec: Double? = null
 
     @Volatile
+    private var pendingPreset: Anime4kPreset = Anime4kPreset.OFF
+
+    @Volatile
     private var released = false
 
     val mpv: MPV = MPV(
-        context = context.applicationContext,
+        context = appContext,
         preInit = { instance ->
-            instance.setOptionString("vo", "gpu")
+            // Стартуем с vo=null, чтобы BaseMPVView.surfaceCreated безопасно переключил на vo=gpu
+            // только после создания реального Surface.
+            instance.setOptionString("vo", "null")
             instance.setOptionString("gpu-context", "android")
             instance.setOptionString("opengl-es", "yes")
             instance.setOptionString("hwdec", "auto-safe")
@@ -43,14 +53,52 @@ class MpvPlayerEngine(
             instance.setOptionString("save-position-on-quit", "no")
             instance.setOptionString("keep-open", "yes")
             instance.setOptionString("sub-auto", "fuzzy")
+            instance.setOptionString("embeddedfonts", "yes")
+            instance.setOptionString("sub-ass-override", "no")
             instance.setOptionString("ytdl", "no")
         },
     )
 
+    private val logObserver = object : MPV.LogObserver {
+        override fun logMessage(prefix: String, level: Int, text: String) {
+            if (released) return
+            if (level <= MPV.mpvLogLevel.MPV_LOG_LEVEL_ERROR) {
+                Log.w(TAG, "[$prefix] $text")
+                val activePreset = _state.value.anime4kPreset
+                val lowerPrefix = prefix.lowercase()
+                val lowerText = text.lowercase()
+                val isShaderOrGpuFailure = activePreset != Anime4kPreset.OFF && (
+                    lowerPrefix.contains("vo") ||
+                        lowerPrefix.contains("gpu") ||
+                        lowerText.contains("shader") ||
+                        lowerText.contains("glsl") ||
+                        lowerText.contains("compile failed")
+                    )
+                if (isShaderOrGpuFailure) {
+                    Log.e(TAG, "GPU shader failure detected for $activePreset, reverting Anime4K to OFF")
+                    runCatching { mpv.command("change-list", "glsl-shaders", "clr", "") }
+                    pendingPreset = Anime4kPreset.OFF
+                    _state.update {
+                        it.copy(
+                            anime4kPreset = Anime4kPreset.OFF,
+                            shaderFallbackMessage = "GPU не поддержал пресет ${activePreset.displayName} — Anime4K отключён",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     private val observer = object : MPV.EventObserver {
         override fun eventProperty(property: String) = Unit
 
-        override fun eventProperty(property: String, value: Long) = Unit
+        override fun eventProperty(property: String, value: Long) {
+            when (property) {
+                "track-list/count" -> refreshTracks()
+                "dwidth" -> _state.update { it.copy(videoWidth = value.toInt().coerceAtLeast(0)) }
+                "dheight" -> _state.update { it.copy(videoHeight = value.toInt().coerceAtLeast(0)) }
+            }
+        }
 
         override fun eventProperty(property: String, value: Boolean) {
             when (property) {
@@ -60,13 +108,19 @@ class MpvPlayerEngine(
             }
         }
 
-        override fun eventProperty(property: String, value: String) = Unit
+        override fun eventProperty(property: String, value: String) {
+            when (property) {
+                "aid", "sid" -> refreshTracks()
+            }
+        }
 
         override fun eventProperty(property: String, value: Double) {
             when (property) {
                 "time-pos" -> _state.update { it.copy(positionMs = (value * 1000.0).toLong().coerceAtLeast(0L)) }
                 "duration" -> _state.update { it.copy(durationMs = (value * 1000.0).toLong().coerceAtLeast(0L)) }
                 "speed" -> _state.update { it.copy(playbackSpeed = value.toFloat()) }
+                "sub-scale" -> _state.update { it.copy(subtitleScale = value.toFloat()) }
+                "sub-delay" -> _state.update { it.copy(subtitleDelaySec = value) }
             }
         }
 
@@ -84,10 +138,14 @@ class MpvPlayerEngine(
                         runCatching { mpv.setPropertyDouble("time-pos", seekTarget) }
                     }
                     runCatching { mpv.setPropertyBoolean("pause", false) }
+                    applyAnime4kShadersInternal(pendingPreset)
+                    refreshTracks()
+                    refreshVideoDimensions()
                     _state.update { it.copy(isReady = true, isBuffering = false, isPlaying = true, error = null) }
                 }
                 MPV.mpvEvent.MPV_EVENT_PLAYBACK_RESTART -> {
                     _state.update { it.copy(isBuffering = false) }
+                    refreshVideoDimensions()
                 }
                 MPV.mpvEvent.MPV_EVENT_END_FILE -> {
                     Log.d(TAG, "MPV_EVENT_END_FILE")
@@ -98,17 +156,24 @@ class MpvPlayerEngine(
 
     init {
         mpv.addObserver(observer)
+        mpv.addLogObserver(logObserver)
         mpv.observeProperty("time-pos", MPV.mpvFormat.MPV_FORMAT_DOUBLE)
         mpv.observeProperty("duration", MPV.mpvFormat.MPV_FORMAT_DOUBLE)
         mpv.observeProperty("pause", MPV.mpvFormat.MPV_FORMAT_FLAG)
         mpv.observeProperty("paused-for-cache", MPV.mpvFormat.MPV_FORMAT_FLAG)
         mpv.observeProperty("eof-reached", MPV.mpvFormat.MPV_FORMAT_FLAG)
         mpv.observeProperty("speed", MPV.mpvFormat.MPV_FORMAT_DOUBLE)
+        mpv.observeProperty("track-list/count", MPV.mpvFormat.MPV_FORMAT_INT64)
+        mpv.observeProperty("aid", MPV.mpvFormat.MPV_FORMAT_STRING)
+        mpv.observeProperty("sid", MPV.mpvFormat.MPV_FORMAT_STRING)
+        mpv.observeProperty("dwidth", MPV.mpvFormat.MPV_FORMAT_INT64)
+        mpv.observeProperty("dheight", MPV.mpvFormat.MPV_FORMAT_INT64)
+        mpv.observeProperty("sub-scale", MPV.mpvFormat.MPV_FORMAT_DOUBLE)
+        mpv.observeProperty("sub-delay", MPV.mpvFormat.MPV_FORMAT_DOUBLE)
     }
 
     fun attachToView(view: BaseMPVView) {
         view.mpv = mpv
-        view.setVo("gpu")
     }
 
     override fun loadStream(stream: VideoStream, startPositionMs: Long) {
@@ -166,12 +231,126 @@ class MpvPlayerEngine(
         _state.update { it.copy(playbackSpeed = clamped) }
     }
 
+    override fun selectAudioTrack(trackId: Int) {
+        if (released || !mpv.isInitialized) return
+        runCatching {
+            mpv.setPropertyString("aid", trackId.toString())
+            refreshTracks()
+        }
+    }
+
+    override fun selectSubtitleTrack(trackId: Int?) {
+        if (released || !mpv.isInitialized) return
+        runCatching {
+            mpv.setPropertyString("sid", trackId?.toString() ?: "no")
+            refreshTracks()
+        }
+    }
+
+    override fun setSubtitleScale(scale: Float) {
+        if (released || !mpv.isInitialized) return
+        val clamped = scale.coerceIn(0.5f, 2.0f)
+        runCatching { mpv.setPropertyDouble("sub-scale", clamped.toDouble()) }
+        _state.update { it.copy(subtitleScale = clamped) }
+    }
+
+    override fun setSubtitleDelay(delaySec: Double) {
+        if (released || !mpv.isInitialized) return
+        val clamped = delaySec.coerceIn(-10.0, 10.0)
+        runCatching { mpv.setPropertyDouble("sub-delay", clamped) }
+        _state.update { it.copy(subtitleDelaySec = clamped) }
+    }
+
+    override fun setAnime4kPreset(preset: Anime4kPreset) {
+        pendingPreset = preset
+        _state.update { it.copy(anime4kPreset = preset, shaderFallbackMessage = null) }
+        if (released || !mpv.isInitialized) return
+        applyAnime4kShadersInternal(preset)
+    }
+
+    override fun clearShaderFallbackMessage() {
+        _state.update { it.copy(shaderFallbackMessage = null) }
+    }
+
+    override fun refreshTracks() {
+        if (released || !mpv.isInitialized) return
+        runCatching {
+            val count = mpv.getPropertyInt("track-list/count") ?: 0
+            val audio = mutableListOf<MediaTrack>()
+            val subs = mutableListOf<MediaTrack>()
+            var selectedAid: Int? = null
+            var selectedSid: Int? = null
+
+            for (i in 0 until count) {
+                val typeRaw = mpv.getPropertyString("track-list/$i/type") ?: continue
+                val id = mpv.getPropertyInt("track-list/$i/id") ?: continue
+                val title = mpv.getPropertyString("track-list/$i/title")
+                val lang = mpv.getPropertyString("track-list/$i/lang")
+                val selected = mpv.getPropertyBoolean("track-list/$i/selected") == true
+                val external = mpv.getPropertyBoolean("track-list/$i/external") == true
+
+                when (typeRaw) {
+                    "audio" -> {
+                        if (selected) selectedAid = id
+                        audio += MediaTrack(id, TrackType.AUDIO, title, lang, selected, external)
+                    }
+                    "sub" -> {
+                        if (selected) selectedSid = id
+                        subs += MediaTrack(id, TrackType.SUBTITLE, title, lang, selected, external)
+                    }
+                }
+            }
+
+            _state.update {
+                it.copy(
+                    audioTracks = audio,
+                    subtitleTracks = subs,
+                    selectedAudioId = selectedAid,
+                    selectedSubtitleId = selectedSid,
+                )
+            }
+        }
+    }
+
     override fun release() {
         if (released) return
         released = true
         runCatching {
+            mpv.removeLogObserver(logObserver)
             mpv.removeObserver(observer)
             mpv.close()
+        }
+    }
+
+    private fun applyAnime4kShadersInternal(preset: Anime4kPreset) {
+        runCatching {
+            if (preset == Anime4kPreset.OFF) {
+                mpv.command("change-list", "glsl-shaders", "clr", "")
+            } else {
+                val chain = shaderManager.shaderChainArgument(preset)
+                if (chain.isNotBlank()) {
+                    mpv.command("change-list", "glsl-shaders", "set", chain)
+                }
+            }
+        }.onFailure { err ->
+            Log.e(TAG, "Failed to apply Anime4K preset $preset", err)
+            pendingPreset = Anime4kPreset.OFF
+            _state.update {
+                it.copy(
+                    anime4kPreset = Anime4kPreset.OFF,
+                    shaderFallbackMessage = "Не удалось включить Anime4K — шейдеры отключены",
+                )
+            }
+        }
+    }
+
+    private fun refreshVideoDimensions() {
+        runCatching {
+            val w = mpv.getPropertyInt("dwidth") ?: 0
+            val h = mpv.getPropertyInt("dheight") ?: 0
+            if (w > 0 && h > 0) {
+                _state.update { it.copy(videoWidth = w, videoHeight = h) }
+            }
         }
     }
 

@@ -1,7 +1,33 @@
 package com.aninya.core.player
 
+import com.aninya.core.model.Anime4kPreset
 import com.aninya.core.model.VideoStream
 import kotlinx.coroutines.flow.StateFlow
+
+enum class TrackType {
+    AUDIO,
+    SUBTITLE,
+}
+
+data class MediaTrack(
+    val id: Int,
+    val type: TrackType,
+    val title: String?,
+    val lang: String?,
+    val isSelected: Boolean = false,
+    val isExternal: Boolean = false,
+) {
+    val displayLabel: String
+        get() = buildString {
+            val main = title?.takeIf { it.isNotBlank() }
+                ?: lang?.uppercase()?.takeIf { it.isNotBlank() }
+                ?: if (type == TrackType.AUDIO) "Дорожка #$id" else "Субтитры #$id"
+            append(main)
+            if (!title.isNullOrBlank() && !lang.isNullOrBlank() && !title.contains(lang, ignoreCase = true)) {
+                append(" (${lang.uppercase()})")
+            }
+        }
+}
 
 data class PlayerState(
     val isReady: Boolean = false,
@@ -12,6 +38,16 @@ data class PlayerState(
     val playbackSpeed: Float = 1.0f,
     val isEnded: Boolean = false,
     val error: String? = null,
+    val audioTracks: List<MediaTrack> = emptyList(),
+    val subtitleTracks: List<MediaTrack> = emptyList(),
+    val selectedAudioId: Int? = null,
+    val selectedSubtitleId: Int? = null,
+    val subtitleScale: Float = 1.0f,
+    val subtitleDelaySec: Double = 0.0,
+    val anime4kPreset: Anime4kPreset = Anime4kPreset.OFF,
+    val shaderFallbackMessage: String? = null,
+    val videoWidth: Int = 0,
+    val videoHeight: Int = 0,
 )
 
 /**
@@ -26,5 +62,12 @@ interface PlayerEngine {
     fun seekTo(positionMs: Long)
     fun seekBy(deltaMs: Long)
     fun setSpeed(speed: Float)
+    fun selectAudioTrack(trackId: Int)
+    fun selectSubtitleTrack(trackId: Int?)
+    fun setSubtitleScale(scale: Float)
+    fun setSubtitleDelay(delaySec: Double)
+    fun setAnime4kPreset(preset: Anime4kPreset)
+    fun clearShaderFallbackMessage()
+    fun refreshTracks()
     fun release()
 }
