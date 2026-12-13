@@ -1,5 +1,11 @@
 package com.aninya.feature.extensions
 
+import android.content.ClipboardManager
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,16 +29,20 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,18 +53,21 @@ import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -67,14 +80,23 @@ import coil3.compose.AsyncImage
 import com.aninya.core.designsystem.theme.AniNyaTokens
 import com.aninya.provider.api.AvailableExtension
 import com.aninya.provider.api.InstalledExtension
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
 
 @Composable
 fun ExtensionsScreen(
     onBack: () -> Unit,
+    pendingRepoUrl: String? = null,
+    onConsumePendingRepoUrl: () -> Unit = {},
     viewModel: ExtensionsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     // Пересканируем установленные APK каждый раз при возврате из системного установщика.
     DisposableEffect(lifecycleOwner) {
@@ -91,6 +113,62 @@ fun ExtensionsScreen(
     var repoInput by rememberSaveable { mutableStateOf("") }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var langFilter by rememberSaveable { mutableStateOf("ru") }
+
+    // Установка локального .apk расширения с телефона
+    val localApkPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val apkFile = withContext(Dispatchers.IO) { copyPickedApkToCache(context, uri) }
+                if (apkFile != null) {
+                    viewModel.installLocalApk(apkFile)
+                }
+            }
+        }
+    }
+
+    // 1-кликовое подтверждение диплинка aniyomi://add-repo?url=...
+    if (!pendingRepoUrl.isNullOrBlank() && state.isSupported) {
+        AlertDialog(
+            onDismissRequest = onConsumePendingRepoUrl,
+            title = { Text("Добавить репозиторий расширений?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Источник:",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = pendingRepoUrl,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        text = "Добавляйте только те репозитории, которым доверяете.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.addRepo(pendingRepoUrl)
+                        onConsumePendingRepoUrl()
+                        selectedTab = 0
+                    },
+                ) {
+                    Text("Добавить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onConsumePendingRepoUrl) {
+                    Text("Отмена")
+                }
+            },
+        )
+    }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -174,14 +252,25 @@ fun ExtensionsScreen(
                     state = state,
                     repoInput = repoInput,
                     onRepoInputChange = { repoInput = it },
+                    onPasteClipboard = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        val pasted = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+                        if (pasted.isNotBlank()) repoInput = pasted
+                    },
                     onAddRepo = { url ->
                         viewModel.addRepo(url)
                         repoInput = ""
+                        selectedTab = 0
+                    },
+                    onPickLocalApk = {
+                        localApkPicker.launch(arrayOf("application/vnd.android.package-archive", "*/*"))
                     },
                     onRemoveRepo = viewModel::removeRepo,
                 )
-                2 -> VoiceoverPriorityTab(
+                else -> VoiceoverPriorityTab(
                     studios = state.voiceoverPriority,
+                    onAddStudio = viewModel::addCustomVoiceoverStudio,
+                    onRemoveStudio = viewModel::removeVoiceoverStudio,
                     onMoveUp = viewModel::moveVoiceoverUp,
                     onMoveDown = viewModel::moveVoiceoverDown,
                 )
@@ -503,7 +592,9 @@ private fun ReposTab(
     state: ExtensionsUiState,
     repoInput: String,
     onRepoInputChange: (String) -> Unit,
+    onPasteClipboard: () -> Unit,
     onAddRepo: (String) -> Unit,
+    onPickLocalApk: () -> Unit,
     onRemoveRepo: (String) -> Unit,
 ) {
     LazyColumn(
@@ -511,6 +602,30 @@ private fun ReposTab(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
+        item(key = "quick_guide_card") {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "Как добавить любые озвучки за 30 секунд",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    )
+                    Text(
+                        text = "1. Найди любой сторонний репозиторий Aniyomi (index.min.json) и нажми на сайте «Add to Aniyomi» — AniNya перехватит ссылку автоматически.\n" +
+                            "2. Либо вставь URL ниже или выбери скачанный .apk расширения с телефона.\n" +
+                            "3. Установи нужное расширение и нажми «Доверять» — все его озвучки появятся прямо в карточках аниме.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
         item(key = "add_repo_card") {
             Card(
                 shape = RoundedCornerShape(18.dp),
@@ -528,10 +643,18 @@ private fun ReposTab(
                         value = repoInput,
                         onValueChange = onRepoInputChange,
                         label = { Text("URL файла index.min.json") },
+                        trailingIcon = {
+                            IconButton(onClick = onPasteClipboard) {
+                                Icon(Icons.Rounded.ContentPaste, contentDescription = "Вставить")
+                            }
+                        },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Button(
                             onClick = { onAddRepo(repoInput) },
                             enabled = repoInput.isNotBlank() && !state.isRefreshing,
@@ -540,6 +663,16 @@ private fun ReposTab(
                             Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.size(4.dp))
                             Text("Добавить")
+                        }
+                        if (state.isSupported) {
+                            FilledTonalButton(
+                                onClick = onPickLocalApk,
+                                shape = RoundedCornerShape(999.dp),
+                            ) {
+                                Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.size(6.dp))
+                                Text("Из .apk")
+                            }
                         }
                     }
                     Text(
@@ -585,9 +718,13 @@ private fun ReposTab(
 @Composable
 private fun VoiceoverPriorityTab(
     studios: List<String>,
+    onAddStudio: (String) -> Unit,
+    onRemoveStudio: (String) -> Unit,
     onMoveUp: (Int) -> Unit,
     onMoveDown: (Int) -> Unit,
 ) {
+    var customStudio by rememberSaveable { mutableStateOf("") }
+
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -595,10 +732,36 @@ private fun VoiceoverPriorityTab(
     ) {
         item(key = "vp_info") {
             Text(
-                text = "AniNya автоматически выбирает озвучку и отправляет уведомления по этому рейтингу студий сверху вниз:",
+                text = "AniNya автоматически выбирает лучшую доступную озвучку со всех источников и шлёт уведомления строго по этому списку сверху вниз:",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+        item(key = "vp_add") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = customStudio,
+                    onValueChange = { customStudio = it },
+                    placeholder = { Text("Добавить студию (напр. Dream Cast)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f),
+                )
+                Button(
+                    onClick = {
+                        onAddStudio(customStudio)
+                        customStudio = ""
+                    },
+                    enabled = customStudio.isNotBlank(),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = "Добавить")
+                }
+            }
         }
         itemsIndexed(studios, key = { _, name -> name }) { index, studio ->
             Card(
@@ -608,13 +771,14 @@ private fun VoiceoverPriorityTab(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
                         text = "${index + 1}. $studio",
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        modifier = Modifier.weight(1f),
                     )
                     Row {
                         IconButton(onClick = { onMoveUp(index) }, enabled = index > 0) {
@@ -623,9 +787,38 @@ private fun VoiceoverPriorityTab(
                         IconButton(onClick = { onMoveDown(index) }, enabled = index < studios.lastIndex) {
                             Icon(Icons.Rounded.ArrowDownward, contentDescription = "Ниже")
                         }
+                        if (studios.size > 1) {
+                            IconButton(onClick = { onRemoveStudio(studio) }) {
+                                Icon(
+                                    Icons.Rounded.Delete,
+                                    contentDescription = "Удалить",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
     }
 }
+
+private fun copyPickedApkToCache(context: Context, uri: Uri): File? = runCatching {
+    val resolver = context.contentResolver
+    var fileName = "extension.apk"
+    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) {
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0) {
+                cursor.getString(idx)?.takeIf { it.isNotBlank() }?.let { fileName = it }
+            }
+        }
+    }
+    val safeName = fileName.replace(Regex("""[^a-zA-Z0-9._-]"""), "_")
+    val dir = File(context.cacheDir, "extensions").apply { mkdirs() }
+    val outFile = File(dir, if (safeName.endsWith(".apk", ignoreCase = true)) safeName else "$safeName.apk")
+    resolver.openInputStream(uri)?.use { input ->
+        FileOutputStream(outFile).use { output -> input.copyTo(output) }
+    } ?: return null
+    outFile
+}.getOrNull()

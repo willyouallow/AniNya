@@ -297,6 +297,25 @@ fun PlayerScreen(
         }
     }
 
+    // Выбор внешнего файла озвучки (.mka / .m4a / .mp3 / .aac / .ogg)
+    val externalAudioLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                val copied = withContext(Dispatchers.IO) { copyExternalAudioToCache(context, uri) }
+                if (copied != null) {
+                    engine.addExternalAudio(copied.first, copied.second)
+                    playerToastText = "Подключена озвучка: ${copied.second}"
+                    lastScreenshotUri = null
+                } else {
+                    playerToastText = "Не удалось прочитать аудиофайл"
+                    lastScreenshotUri = null
+                }
+            }
+        }
+    }
+
     fun captureCleanFrame(includeSubtitles: Boolean) {
         coroutineScope.launch {
             val outDir = File(context.cacheDir, "screenshots").apply { mkdirs() }
@@ -1548,6 +1567,10 @@ fun PlayerScreen(
                 autoSkipOpening = uiState.autoSkipOpening,
                 autoSkipEnding = uiState.autoSkipEnding,
                 onSelectAudio = { engine.selectAudioTrack(it) },
+                onPickExternalAudio = {
+                    tracksDialogVisible = false
+                    externalAudioLauncher.launch(arrayOf("audio/*", "*/*"))
+                },
                 onSelectSubtitle = { engine.selectSubtitleTrack(it) },
                 onPickExternalSubtitle = {
                     tracksDialogVisible = false

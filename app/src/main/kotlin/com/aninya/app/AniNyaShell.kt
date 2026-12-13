@@ -142,6 +142,8 @@ fun AniNyaShell(
     onConsumeWatchLink: () -> Unit = {},
     pendingShareImageUri: String? = null,
     onConsumeShareImageUri: () -> Unit = {},
+    pendingRepoUrl: String? = null,
+    onConsumeRepoUrl: () -> Unit = {},
     onRegisterUserLeaveHint: ((() -> Unit)?) -> Unit,
     onSelectDoh: (DohProvider, String) -> Unit,
     onSaveProxy: (ProxyConfig) -> Unit,
@@ -208,6 +210,14 @@ fun AniNyaShell(
         }
     }
 
+    LaunchedEffect(pendingRepoUrl) {
+        if (!pendingRepoUrl.isNullOrBlank()) {
+            navController.navigate(ExtensionsRoute) {
+                launchSingleTop = true
+            }
+        }
+    }
+
     NavHost(
         navController = navController,
         startDestination = MainTabsRoute,
@@ -251,6 +261,9 @@ fun AniNyaShell(
                 onOpenAnime = { nextAnimeId ->
                     navController.navigate(DetailsRoute(nextAnimeId))
                 },
+                onOpenExtensions = if (BuildConfig.HAS_EXTENSIONS) {
+                    { navController.navigate(ExtensionsRoute) }
+                } else null,
             )
         }
         composable<PlayerRoute>(
@@ -287,7 +300,11 @@ fun AniNyaShell(
             )
         }
         composable<ExtensionsRoute> {
-            ExtensionsScreen(onBack = { navController.popBackStack() })
+            ExtensionsScreen(
+                onBack = { navController.popBackStack() },
+                pendingRepoUrl = pendingRepoUrl,
+                onConsumePendingRepoUrl = onConsumeRepoUrl,
+            )
         }
         composable<SyncBackupRoute> {
             SyncAndBackupScreen(

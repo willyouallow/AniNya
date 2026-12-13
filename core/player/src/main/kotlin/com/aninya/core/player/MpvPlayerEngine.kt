@@ -247,6 +247,17 @@ class MpvPlayerEngine(
         }
     }
 
+    override fun addExternalAudio(filePath: String, title: String?) {
+        if (released || !mpv.isInitialized || filePath.isBlank()) return
+        runCatching {
+            val label = title?.takeIf { it.isNotBlank() } ?: "Внешняя озвучка"
+            mpv.command("audio-add", filePath, "select", label)
+            refreshTracks()
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to add external audio: $filePath", err)
+        }
+    }
+
     override fun addExternalSubtitle(filePath: String, title: String?) {
         if (released || !mpv.isInitialized || filePath.isBlank()) return
         runCatching {

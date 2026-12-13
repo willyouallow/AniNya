@@ -337,3 +337,23 @@ internal fun copyExternalSubtitleToCache(context: Context, uri: Uri): Pair<Strin
     } ?: return null
     outFile.absolutePath to fileName
 }.getOrNull()
+
+internal fun copyExternalAudioToCache(context: Context, uri: Uri): Pair<String, String>? = runCatching {
+    val resolver = context.contentResolver
+    var fileName = "external_audio.mka"
+    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) {
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0) {
+                cursor.getString(idx)?.takeIf { it.isNotBlank() }?.let { fileName = it }
+            }
+        }
+    }
+    val safeName = fileName.replace(Regex("""[^a-zA-Z0-9._-]"""), "_")
+    val dir = File(context.cacheDir, "audio_tracks").apply { mkdirs() }
+    val outFile = File(dir, "${System.currentTimeMillis()}_$safeName")
+    resolver.openInputStream(uri)?.use { input ->
+        FileOutputStream(outFile).use { output -> input.copyTo(output) }
+    } ?: return null
+    outFile.absolutePath to fileName
+}.getOrNull()

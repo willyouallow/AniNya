@@ -143,8 +143,38 @@ class ExtensionsViewModel @Inject constructor(
         }
     }
 
+    fun installLocalApk(apkFile: java.io.File) {
+        val launched = extensionManager.triggerInstallApk(apkFile)
+        statusMessage.value = if (launched) {
+            "Открыт установщик для ${apkFile.name}. После установки вернись в AniNya и нажми «Доверять»."
+        } else {
+            "Не удалось открыть системный установщик APK"
+        }
+    }
+
     fun uninstallExtension(pkg: String) {
         extensionManager.triggerUninstallPackage(pkg)
+    }
+
+    fun addCustomVoiceoverStudio(name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        val current = uiState.value.voiceoverPriority.toMutableList()
+        if (current.any { it.equals(trimmed, ignoreCase = true) }) {
+            statusMessage.value = "Студия «$trimmed» уже есть в списке"
+            return
+        }
+        current.add(0, trimmed)
+        viewModelScope.launch {
+            settingsRepository.setVoiceoverPriority(current)
+            statusMessage.value = "⭐ «$trimmed» добавлена на 1-е место приоритета"
+        }
+    }
+
+    fun removeVoiceoverStudio(name: String) {
+        val current = uiState.value.voiceoverPriority.filterNot { it.equals(name, ignoreCase = true) }
+        if (current.isEmpty()) return
+        viewModelScope.launch { settingsRepository.setVoiceoverPriority(current) }
     }
 
     fun moveVoiceoverUp(index: Int) {

@@ -39,6 +39,7 @@ class MainActivity : ComponentActivity() {
     private var pendingTrackerAuth by mutableStateOf<PendingTrackerAuth?>(null)
     private var pendingWatchLink by mutableStateOf<PendingWatchDeepLink?>(null)
     private var pendingShareImageUri by mutableStateOf<String?>(null)
+    private var pendingRepoUrl by mutableStateOf<String?>(null)
     private var userLeaveHintAction: (() -> Unit)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -62,6 +63,8 @@ class MainActivity : ComponentActivity() {
                     onConsumeWatchLink = { pendingWatchLink = null },
                     pendingShareImageUri = pendingShareImageUri,
                     onConsumeShareImageUri = { pendingShareImageUri = null },
+                    pendingRepoUrl = pendingRepoUrl,
+                    onConsumeRepoUrl = { pendingRepoUrl = null },
                     onRegisterUserLeaveHint = { callback -> userLeaveHintAction = callback },
                     onSelectDoh = viewModel::selectDoh,
                     onSaveProxy = viewModel::saveProxy,
@@ -109,7 +112,17 @@ class MainActivity : ComponentActivity() {
             }
         }
         val uri = intent.data ?: return
-        if (uri.scheme != "aninya") return
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        if ((scheme == "aniyomi" || scheme == "tachiyomi" || scheme == "aninya") && uri.host == "add-repo") {
+            if (BuildConfig.HAS_EXTENSIONS) {
+                val repoUrl = uri.getQueryParameter("url")?.trim()
+                if (!repoUrl.isNullOrBlank()) {
+                    pendingRepoUrl = repoUrl
+                }
+            }
+            return
+        }
+        if (scheme != "aninya") return
         when (uri.host) {
             "auth" -> {
                 val path = uri.path.orEmpty().lowercase()

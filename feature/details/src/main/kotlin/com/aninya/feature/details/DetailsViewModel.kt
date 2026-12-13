@@ -26,12 +26,17 @@ import com.aninya.data.tracker.ShikimoriSyncRepository
 import com.aninya.provider.api.ProviderSearchHit
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 
 enum class DetailsTab(val title: String) {
@@ -40,9 +45,18 @@ enum class DetailsTab(val title: String) {
     REVIEWS("Комментарии"),
 }
 
+data class UnifiedVoiceoverChoice(
+    val providerId: String,
+    val providerName: String,
+    val studioName: String,
+    val episodesCount: Int = 0,
+    val isBuiltIn: Boolean = providerId == "aniliberty",
+)
+
 data class DetailsUiState(
     val isLoading: Boolean = true,
     val isSwitchingSource: Boolean = false,
+    val isScanningVoiceovers: Boolean = false,
     val error: String? = null,
     val sourceError: String? = null,
     val actionMessage: String? = null,
@@ -50,6 +64,8 @@ data class DetailsUiState(
     val richExtras: AnimeRichExtras = AnimeRichExtras(),
     val isLoadingExtras: Boolean = false,
     val availableProviders: List<ProviderSummary> = emptyList(),
+    val unifiedVoiceovers: List<UnifiedVoiceoverChoice> = emptyList(),
+    val favoriteStudio: String? = null,
     val selectedProviderId: String = "aniliberty",
     val matchedRemoteTitle: String? = null,
     val isManualMapping: Boolean = false,
@@ -100,6 +116,9 @@ data class DetailsUiState(
 
     val isExternalProviderSelected: Boolean
         get() = selectedProviderId != "aniliberty"
+
+    val hasExternalExtensions: Boolean
+        get() = availableProviders.any { !it.isBuiltIn }
 }
 
 @HiltViewModel
@@ -119,10 +138,14 @@ class DetailsViewModel @Inject constructor(
     private var loadedAnimeId: String? = null
     private var observeJob: Job? = null
     private var sourceJob: Job? = null
+    private var scanVoiceoversJob: Job? = null
+    private var userManuallyPickedVoiceover: Boolean = false
+    private var voiceoverPriorityOrder: List<String> = emptyList()
 
     fun load(animeId: String) {
         if (loadedAnimeId == animeId && _uiState.value.anime != null) return
         loadedAnimeId = animeId
+        userManuallyPickedVoiceover = false
 
         observeJob?.cancel()
         observeJob = viewModelScope.launch {
@@ -139,6 +162,7 @@ class DetailsViewModel @Inject constructor(
                     dynamicPoster = prefs.dynamicPosterTheme,
                     oled = prefs.oledDarkMode,
                     antiSpoiler = prefs.antiSpoilerMode,
+                    voiceoverPriority = prefs.voiceoverPriority,
                     providers = providers,
                     isSignedIn = account != null,
                 )
@@ -156,15 +180,18 @@ class DetailsViewModel @Inject constructor(
             ) { obs, downloads, colsPair ->
                 Triple(obs, downloads.mapValues { it.value.status }, colsPair)
             }.collect { (obs, dlMap, colsPair) ->
-                _uiState.update {
-                    it.copy(
+                voiceoverPriorityOrder = obs.voiceoverPriority
+                _uiState.update { st ->
+                    st.copy(
                         progressByEpisode = obs.progress,
                         downloadStatusByEpisode = dlMap,
                         libraryEntry = obs.libEntry,
                         dynamicPosterThemeEnabled = obs.dynamicPoster,
                         oledDarkMode = obs.oled,
                         antiSpoilerMode = obs.antiSpoiler,
+                        favoriteStudio = obs.voiceoverPriority.firstOrNull(),
                         availableProviders = obs.providers,
+                        unifiedVoiceovers = sortUnifiedVoiceovers(st.unifiedVoiceovers, obs.voiceoverPriority),
                         isShikimoriSignedIn = obs.isSignedIn,
                         collections = colsPair.first,
                         animeCollectionIds = colsPair.second,
@@ -179,9 +206,21 @@ class DetailsViewModel @Inject constructor(
                 is AppResult.Success -> {
                     val bundle = res.data
                     val noBuiltInEpisodes = bundle.episodes.isEmpty()
-                    val fallbackExternal = if (noBuiltInEpisodes) {
-                        _uiState.value.availableProviders.firstOrNull { !it.isBuiltIn }
-                    } else null
+                    val currentProviders = catalogRepository.observeAvailableProviders().first()
+                    val externalProviders = currentProviders.filter { !it.isBuiltIn }
+                    val builtInChoices = if (bundle.episodes.isNotEmpty()) {
+                        bundle.voiceovers.map { vo ->
+                            UnifiedVoiceoverChoice(
+                                providerId = "aniliberty",
+                                providerName = "AniLiberty",
+                                studioName = vo.studioName,
+                                episodesCount = bundle.episodes.size,
+                                isBuiltIn = true,
+                            )
+                        }
+                    } else {
+                        emptyList()
+                    }
                     _uiState.update {
                         it.copy(
                             isLoading = false,
@@ -191,15 +230,21 @@ class DetailsViewModel @Inject constructor(
                             isManualMapping = false,
                             episodes = bundle.episodes,
                             voiceovers = bundle.voiceovers,
+                            unifiedVoiceovers = builtInChoices,
                             selectedVoiceover = bundle.voiceovers.firstOrNull()?.studioName ?: "AniLiberty",
                             seedColorArgb = bundle.anime.seedColorArgb ?: it.seedColorArgb,
-                            sourceError = if (noBuiltInEpisodes && fallbackExternal == null) {
-                                "В AniLiberty этого релиза нет. Выберите установленное расширение Aniyomi (Ещё → Расширения), чтобы смотреть серии, либо используйте карточку для списков и комментариев Shikimori."
+                            sourceError = if (noBuiltInEpisodes && externalProviders.isEmpty()) {
+                                "В AniLiberty этого релиза нет. Нажми «+ Ещё озвучки», чтобы подключить расширение Aniyomi с другими студиями."
                             } else null,
                         )
                     }
-                    if (fallbackExternal != null) {
-                        selectProvider(fallbackExternal.id)
+                    if (externalProviders.isNotEmpty()) {
+                        scanAllExternalVoiceovers(
+                            anime = bundle.anime,
+                            externalProviders = externalProviders,
+                            builtInChoices = builtInChoices,
+                            autoSwitchIfNeeded = true,
+                        )
                     }
                     loadRichExtras(bundle.anime)
                 }
@@ -208,6 +253,96 @@ class DetailsViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    private fun scanAllExternalVoiceovers(
+        anime: Anime,
+        externalProviders: List<ProviderSummary>,
+        builtInChoices: List<UnifiedVoiceoverChoice>,
+        autoSwitchIfNeeded: Boolean,
+    ) {
+        scanVoiceoversJob?.cancel()
+        scanVoiceoversJob = viewModelScope.launch {
+            _uiState.update { it.copy(isScanningVoiceovers = true) }
+            val discovered = coroutineScope {
+                externalProviders.map { provider ->
+                    async {
+                        val res = withTimeoutOrNull(8_000L) {
+                            catalogRepository.loadProviderSource(anime, provider.id)
+                        }
+                        if (res is AppResult.Success && res.data.episodes.isNotEmpty()) {
+                            val src = res.data
+                            val studios = src.voiceovers.ifEmpty {
+                                listOf(
+                                    VoiceoverOption(
+                                        studioName = src.providerName,
+                                        providerId = provider.id,
+                                        rawLabel = src.providerName,
+                                    ),
+                                )
+                            }
+                            studios.map { vo ->
+                                UnifiedVoiceoverChoice(
+                                    providerId = provider.id,
+                                    providerName = provider.displayName,
+                                    studioName = vo.studioName,
+                                    episodesCount = src.episodes.size,
+                                    isBuiltIn = false,
+                                )
+                            }
+                        } else {
+                            emptyList()
+                        }
+                    }
+                }.awaitAll().flatten()
+            }
+
+            val priority = settingsRepository.userPreferences.first().voiceoverPriority
+            val merged = sortUnifiedVoiceovers(
+                (builtInChoices + discovered).distinctBy { "${it.providerId}|${it.studioName.lowercase()}" },
+                priority,
+            )
+            _uiState.update {
+                it.copy(
+                    isScanningVoiceovers = false,
+                    unifiedVoiceovers = merged,
+                )
+            }
+
+            if (autoSwitchIfNeeded && !userManuallyPickedVoiceover && merged.isNotEmpty()) {
+                val savedStudio = _uiState.value.libraryEntry?.preferredVoiceover
+                val preferred = savedStudio?.let { saved ->
+                    merged.firstOrNull { it.studioName.equals(saved, ignoreCase = true) }
+                } ?: merged.first()
+                val cur = _uiState.value
+                val shouldSwitch = cur.episodes.isEmpty() ||
+                    preferred.providerId != cur.selectedProviderId ||
+                    !preferred.studioName.equals(cur.selectedVoiceover, ignoreCase = true)
+                if (shouldSwitch) {
+                    selectUnifiedVoiceover(preferred, isAuto = true)
+                }
+            }
+        }
+    }
+
+    private fun sortUnifiedVoiceovers(
+        list: List<UnifiedVoiceoverChoice>,
+        priority: List<String>,
+    ): List<UnifiedVoiceoverChoice> {
+        if (list.size <= 1) return list
+        fun rank(studio: String): Int {
+            val norm = studio.lowercase().replace(" ", "")
+            val idx = priority.indexOfFirst { pref ->
+                val p = pref.lowercase().replace(" ", "")
+                p.isNotBlank() && (norm.contains(p) || p.contains(norm))
+            }
+            return if (idx >= 0) idx else Int.MAX_VALUE
+        }
+        return list.sortedWith(
+            compareBy<UnifiedVoiceoverChoice> { rank(it.studioName) }
+                .thenByDescending { it.episodesCount }
+                .thenByDescending { it.isBuiltIn },
+        )
     }
 
     private fun loadRichExtras(anime: Anime) {
@@ -400,7 +535,72 @@ class DetailsViewModel @Inject constructor(
         }
     }
 
+    fun selectUnifiedVoiceover(
+        choice: UnifiedVoiceoverChoice,
+        isAuto: Boolean = false,
+    ) {
+        if (!isAuto) userManuallyPickedVoiceover = true
+        val st = _uiState.value
+        val anime = st.anime ?: return
+        if (choice.providerId == st.selectedProviderId && st.sourceError == null && st.episodes.isNotEmpty()) {
+            selectVoiceover(choice.studioName)
+            return
+        }
+        sourceJob?.cancel()
+        sourceJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    selectedProviderId = choice.providerId,
+                    selectedVoiceover = choice.studioName,
+                    isSwitchingSource = true,
+                    sourceError = null,
+                )
+            }
+            when (val res = catalogRepository.loadProviderSource(anime, choice.providerId, preferredVoiceover = choice.studioName)) {
+                is AppResult.Success -> {
+                    val src = res.data
+                    _uiState.update {
+                        it.copy(
+                            isSwitchingSource = false,
+                            sourceError = null,
+                            matchedRemoteTitle = src.matchedRemoteTitle,
+                            isManualMapping = src.isManualMapping,
+                            episodes = src.episodes,
+                            voiceovers = src.voiceovers,
+                            selectedVoiceover = choice.studioName,
+                        )
+                    }
+                }
+                is AppResult.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            isSwitchingSource = false,
+                            sourceError = res.error.message,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun pinFavoriteStudio(studioName: String) {
+        val trimmed = studioName.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            val current = settingsRepository.userPreferences.first().voiceoverPriority
+            val updated = buildList {
+                add(trimmed)
+                addAll(current.filterNot { it.equals(trimmed, ignoreCase = true) })
+            }
+            settingsRepository.setVoiceoverPriority(updated)
+            _uiState.update {
+                it.copy(actionMessage = "⭐ «$trimmed» выбрана любимой озвучкой по умолчанию")
+            }
+        }
+    }
+
     fun selectProvider(providerId: String) {
+        userManuallyPickedVoiceover = true
         val anime = _uiState.value.anime ?: return
         if (providerId == _uiState.value.selectedProviderId && _uiState.value.sourceError == null) return
 
@@ -444,6 +644,7 @@ class DetailsViewModel @Inject constructor(
     }
 
     fun selectVoiceover(studio: String) {
+        userManuallyPickedVoiceover = true
         val st = _uiState.value
         val anime = st.anime ?: return
         _uiState.update { it.copy(selectedVoiceover = studio) }
@@ -564,6 +765,7 @@ class DetailsViewModel @Inject constructor(
         val dynamicPoster: Boolean,
         val oled: Boolean,
         val antiSpoiler: Boolean,
+        val voiceoverPriority: List<String>,
         val providers: List<ProviderSummary>,
         val isSignedIn: Boolean,
     )

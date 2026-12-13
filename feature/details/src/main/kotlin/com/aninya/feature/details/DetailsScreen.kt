@@ -108,6 +108,7 @@ fun DetailsScreen(
     onBack: () -> Unit,
     onWatchEpisode: (animeId: String, episodeNumber: Int, providerId: String, voiceover: String) -> Unit,
     onOpenAnime: (String) -> Unit = {},
+    onOpenExtensions: (() -> Unit)? = null,
     viewModel: DetailsViewModel = hiltViewModel(),
 ) {
     LaunchedEffect(animeId) {
@@ -154,6 +155,7 @@ fun DetailsScreen(
                             onWatchEpisode(anime.id, epNum, state.selectedProviderId, state.selectedVoiceover)
                         },
                         onOpenAnime = onOpenAnime,
+                        onOpenExtensions = onOpenExtensions,
                         onDownloadEpisode = viewModel::downloadEpisode,
                         onDownloadAll = viewModel::downloadAllRemainingEpisodes,
                         onMarkWatchedUpTo = viewModel::markWatchedUpTo,
@@ -164,6 +166,8 @@ fun DetailsScreen(
                         onSelectTab = viewModel::selectTab,
                         onSelectProvider = viewModel::selectProvider,
                         onSelectVoiceover = viewModel::selectVoiceover,
+                        onSelectUnifiedVoiceover = viewModel::selectUnifiedVoiceover,
+                        onPinFavoriteStudio = viewModel::pinFavoriteStudio,
                         onSearchManualBind = viewModel::searchManualBind,
                         onBindManualMatch = viewModel::bindManualMatch,
                         onSetWatchStatus = viewModel::setWatchStatus,
@@ -187,6 +191,7 @@ private fun DetailsContent(
     onBack: () -> Unit,
     onWatchEpisode: (Int) -> Unit,
     onOpenAnime: (String) -> Unit,
+    onOpenExtensions: (() -> Unit)?,
     onDownloadEpisode: (Int) -> Unit,
     onDownloadAll: () -> Unit,
     onMarkWatchedUpTo: (Int) -> Unit,
@@ -197,6 +202,8 @@ private fun DetailsContent(
     onSelectTab: (DetailsTab) -> Unit,
     onSelectProvider: (String) -> Unit,
     onSelectVoiceover: (String) -> Unit,
+    onSelectUnifiedVoiceover: (UnifiedVoiceoverChoice) -> Unit,
+    onPinFavoriteStudio: (String) -> Unit,
     onSearchManualBind: (String) -> Unit,
     onBindManualMatch: (ProviderSearchHit) -> Unit,
     onSetWatchStatus: (WatchStatus?) -> Unit,
@@ -473,18 +480,44 @@ private fun DetailsContent(
                     }
                 }
 
-                // Матрица «Источник × Озвучка»
-                if (state.availableProviders.size > 1) {
+                // Единая панель озвучек со всех подключённых источников
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = "Источник",
+                            text = "Озвучка",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (state.isScanningVoiceovers) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            Text(
+                                text = "ищем студии…",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val isPinnedFavorite = state.favoriteStudio?.equals(state.selectedVoiceover, ignoreCase = true) == true
+                        if (state.episodes.isNotEmpty() && !isPinnedFavorite) {
+                            OutlinedButton(
+                                onClick = { onPinFavoriteStudio(state.selectedVoiceover) },
+                                shape = RoundedCornerShape(999.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            ) {
+                                Text("⭐ Любимая", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
                         if (state.isExternalProviderSelected) {
                             OutlinedButton(
                                 onClick = {
@@ -492,23 +525,77 @@ private fun DetailsContent(
                                     onSearchManualBind(anime.titleRu)
                                 },
                                 shape = RoundedCornerShape(999.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                             ) {
-                                Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(14.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Привязать вручную", style = MaterialTheme.typography.labelSmall)
+                                Text("Привязать", style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }
+                }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (state.unifiedVoiceovers.isNotEmpty()) {
+                        state.unifiedVoiceovers.forEach { choice ->
+                            val selected = choice.providerId == state.selectedProviderId &&
+                                choice.studioName.equals(state.selectedVoiceover, ignoreCase = true)
+                            val isFav = state.favoriteStudio?.equals(choice.studioName, ignoreCase = true) == true
+                            val labelText = buildString {
+                                if (isFav) append("⭐ ")
+                                append(choice.studioName)
+                                if (!choice.isBuiltIn && !choice.studioName.equals(choice.providerName, ignoreCase = true)) {
+                                    append(" · ${choice.providerName}")
+                                }
+                            }
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onSelectUnifiedVoiceover(choice) },
+                                label = { Text(labelText, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            )
+                        }
+                    } else if (state.voiceovers.isNotEmpty()) {
+                        state.voiceovers.forEach { vo ->
+                            FilterChip(
+                                selected = state.selectedVoiceover == vo.studioName,
+                                onClick = { onSelectVoiceover(vo.studioName) },
+                                label = { Text(vo.studioName) },
+                            )
+                        }
+                    }
+
+                    // 1-кликовый переход к подключению дополнительных расширений с озвучками (только full flavor)
+                    if (onOpenExtensions != null) {
+                        FilterChip(
+                            selected = false,
+                            onClick = onOpenExtensions,
+                            label = {
+                                Text(
+                                    if (state.hasExternalExtensions) "+ Источники" else "+ Ещё озвучки",
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            },
+                        )
+                    }
+                }
+
+                // Если подключены внешние расширения, которые ещё не сматчились автоматически — позволяем выбрать источник напрямую для ручной привязки
+                val unmatchedExternal = state.availableProviders.filter { p ->
+                    !p.isBuiltIn && state.unifiedVoiceovers.none { it.providerId == p.id }
+                }
+                if (unmatchedExternal.isNotEmpty() && !state.isScanningVoiceovers) {
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        state.availableProviders.forEach { provider ->
+                        unmatchedExternal.forEach { provider ->
                             FilterChip(
                                 selected = state.selectedProviderId == provider.id,
                                 onClick = { onSelectProvider(provider.id) },
-                                label = { Text(provider.displayName) },
+                                label = { Text("${provider.displayName} (найти)", style = MaterialTheme.typography.labelSmall) },
                             )
                         }
                     }
@@ -516,7 +603,7 @@ private fun DetailsContent(
 
                 if (state.isExternalProviderSelected && state.matchedRemoteTitle != null) {
                     Text(
-                        text = (if (state.isManualMapping) "Привязано вручную: " else "Автосовпадение: ") + state.matchedRemoteTitle,
+                        text = (if (state.isManualMapping) "Привязано вручную: " else "Найдено в источнике: ") + state.matchedRemoteTitle,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -529,7 +616,7 @@ private fun DetailsContent(
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                         Text(
-                            text = "Загружаем серии из источника…",
+                            text = "Загружаем серии выбранной озвучки…",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -550,32 +637,26 @@ private fun DetailsContent(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = AniNyaTokens.OpeningAmber,
                             )
-                            if (state.isExternalProviderSelected) {
-                                Button(
-                                    onClick = {
-                                        manualBindDialogOpen = true
-                                        onSearchManualBind(anime.titleRu)
-                                    },
-                                    shape = RoundedCornerShape(999.dp),
-                                ) {
-                                    Text("Найти и привязать вручную")
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (state.isExternalProviderSelected) {
+                                    Button(
+                                        onClick = {
+                                            manualBindDialogOpen = true
+                                            onSearchManualBind(anime.titleRu)
+                                        },
+                                        shape = RoundedCornerShape(999.dp),
+                                    ) {
+                                        Text("Найти вручную")
+                                    }
+                                } else if (onOpenExtensions != null) {
+                                    Button(
+                                        onClick = onOpenExtensions,
+                                        shape = RoundedCornerShape(999.dp),
+                                    ) {
+                                        Text("Подключить озвучки")
+                                    }
                                 }
                             }
-                        }
-                    }
-                }
-
-                if (state.voiceovers.isNotEmpty()) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        state.voiceovers.forEach { vo ->
-                            FilterChip(
-                                selected = state.selectedVoiceover == vo.studioName,
-                                onClick = { onSelectVoiceover(vo.studioName) },
-                                label = { Text(vo.studioName) },
-                            )
                         }
                     }
                 }

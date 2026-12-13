@@ -75,6 +75,7 @@ interface PlayerEngine {
     fun setSpeed(speed: Float)
     fun selectAudioTrack(trackId: Int)
     fun selectSubtitleTrack(trackId: Int?)
+    fun addExternalAudio(filePath: String, title: String? = null)
     fun addExternalSubtitle(filePath: String, title: String? = null)
     fun setSubtitleScale(scale: Float)
     fun setSubtitleDelay(delaySec: Double)

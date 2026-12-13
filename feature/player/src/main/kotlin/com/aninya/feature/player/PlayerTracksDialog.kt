@@ -48,6 +48,7 @@ internal fun PlayerTracksDialog(
     autoSkipOpening: Boolean,
     autoSkipEnding: Boolean,
     onSelectAudio: (Int) -> Unit,
+    onPickExternalAudio: () -> Unit,
     onSelectSubtitle: (Int?) -> Unit,
     onPickExternalSubtitle: () -> Unit,
     onSetSubtitleScale: (Float) -> Unit,
@@ -105,8 +106,8 @@ internal fun PlayerTracksDialog(
 
                 HorizontalDivider(color = Color(0x22FFFFFF))
 
-                // Аудиодорожки
-                Text("Аудиодорожка", style = MaterialTheme.typography.labelLarge, color = Color(0xCCFFFFFF))
+                // Аудиодорожки + подключение внешней озвучки
+                Text("Аудиодорожка (озвучка)", style = MaterialTheme.typography.labelLarge, color = Color(0xCCFFFFFF))
                 if (playerState.audioTracks.isEmpty()) {
                     Text(
                         text = "В потоке одна встроенная аудиодорожка",
@@ -126,6 +127,14 @@ internal fun PlayerTracksDialog(
                             )
                         }
                     }
+                }
+                FilledTonalButton(
+                    onClick = onPickExternalAudio,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null)
+                    Text("Подключить внешнюю озвучку (.mka / .m4a / .mp3)")
                 }
 
                 HorizontalDivider(color = Color(0x22FFFFFF))
