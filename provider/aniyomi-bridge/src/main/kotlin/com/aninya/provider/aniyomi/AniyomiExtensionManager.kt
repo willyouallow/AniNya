@@ -480,7 +480,7 @@ class AniyomiExtensionManager @Inject constructor(
         nativeLibDir: String?,
         extClassRaw: String,
     ): Result<List<AnimeCatalogueSource>> = runCatching {
-        val loader = PathClassLoader(apkPath, nativeLibDir, context.classLoader)
+        val loader = ChildFirstPathClassLoader(apkPath, nativeLibDir, context.classLoader)
         val classNames = extClassRaw.split(';').map { it.trim() }.filter { it.isNotEmpty() }
         val result = mutableListOf<AnimeCatalogueSource>()
 
@@ -496,6 +496,53 @@ class AniyomiExtensionManager @Inject constructor(
             }
         }
         result
+    }
+
+    /**
+     * Child-first ClassLoader для расширений Aniyomi (как в Mihon/Aniyomi):
+     * общие системные и хост-API (`eu.kanade.tachiyomi.animesource.*`, `Injekt`, `OkHttp`, `Jsoup`, `Kotlin`)
+     * делегируются родительскому ClassLoader хоста, а все собственные и R8-обфусцированные классы
+     * расширения (включая корневой пакет `a`, `i`, `m`, ...) загружаются сначала из APK расширения,
+     * что полностью исключает коллизии имён с R8-сборкой хост-приложения.
+     */
+    private class ChildFirstPathClassLoader(
+        dexPath: String,
+        librarySearchPath: String?,
+        parent: ClassLoader,
+    ) : PathClassLoader(dexPath, librarySearchPath, parent) {
+
+        override fun loadClass(name: String, resolve: Boolean): Class<*> {
+            findLoadedClass(name)?.let { return it }
+            if (isParentFirstPackage(name)) {
+                return super.loadClass(name, resolve)
+            }
+            return try {
+                findClass(name)
+            } catch (_: ClassNotFoundException) {
+                super.loadClass(name, resolve)
+            }
+        }
+
+        private fun isParentFirstPackage(name: String): Boolean =
+            name.startsWith("java.") ||
+                name.startsWith("javax.") ||
+                name.startsWith("android.") ||
+                name.startsWith("androidx.") ||
+                name.startsWith("dalvik.") ||
+                name.startsWith("org.xml.") ||
+                name.startsWith("org.w3c.") ||
+                name.startsWith("org.json.") ||
+                name.startsWith("kotlin.") ||
+                name.startsWith("kotlinx.") ||
+                name.startsWith("eu.kanade.tachiyomi.animesource.") ||
+                name.startsWith("eu.kanade.tachiyomi.network.") ||
+                name.startsWith("eu.kanade.tachiyomi.util.") ||
+                name == "eu.kanade.tachiyomi.AppInfo" ||
+                name.startsWith("uy.kohesive.injekt.") ||
+                name.startsWith("okhttp3.") ||
+                name.startsWith("okio.") ||
+                name.startsWith("org.jsoup.") ||
+                name.startsWith("rx.")
     }
 
     private suspend fun fetchRepoIndex(repo: ExtensionRepo): AppResult<List<AvailableExtension>> = withContext(ioDispatcher) {
