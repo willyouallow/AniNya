@@ -48,8 +48,8 @@ android {
 
     defaultConfig {
         applicationId = "com.aninya.app"
-        versionCode = 6
-        versionName = "0.4.2"
+        versionCode = 7
+        versionName = "0.4.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GITHUB_UPDATE_REPO", "\"$githubUpdateRepo\"")
         buildConfigField("String", "SHIKIMORI_CLIENT_ID", "\"$shikimoriClientId\"")
