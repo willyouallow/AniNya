@@ -27,6 +27,16 @@ class WatchTogetherTest {
         val link = WatchTogetherClient.buildInviteLink("nya-9912", "shiki:52991", 3)
         assertEquals("aninya://room/NYA-9912?animeId=shiki:52991&ep=3", link)
 
+        val fullLink = WatchTogetherClient.buildInviteLink(
+            roomCode = "nya-9912",
+            animeId = "shiki:52991",
+            episodeNumber = 3,
+            providerId = "aniyomi:ru.kodik",
+            voiceover = "Dream Cast",
+        )
+        assertTrue(fullLink.contains("provider=aniyomi:ru.kodik"))
+        assertTrue(fullLink.contains("voice=Dream+Cast"))
+
         assertFalse(WatchTogetherClient.shouldCorrectDrift(10_000L, 11_200L))
         assertTrue(WatchTogetherClient.shouldCorrectDrift(10_000L, 12_500L))
     }

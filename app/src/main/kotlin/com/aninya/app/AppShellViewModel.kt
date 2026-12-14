@@ -14,6 +14,7 @@ import com.aninya.core.model.NetworkSettings
 import com.aninya.core.model.ProxyConfig
 import com.aninya.core.model.UserPreferences
 import com.aninya.core.network.MirrorConfigManager
+import com.aninya.data.tracker.MultiTrackerSyncCoordinator
 import com.aninya.data.tracker.ShikimoriAccount
 import com.aninya.data.tracker.ShikimoriSyncRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -36,6 +37,10 @@ data class UpdateUiState(
 
 data class ProfileSummaryUi(
     val account: ShikimoriAccount? = null,
+    val displayName: String? = null,
+    val avatarUrl: String? = null,
+    val connectedTrackersSummary: String? = null,
+    val connectedTrackersCount: Int = 0,
     val totalTitles: Int = 0,
     val totalEpisodes: Int = 0,
 )
@@ -55,7 +60,7 @@ data class AppShellUiState(
             isPreferencesLoaded &&
                 !userPreferences.onboardingCompleted &&
                 profileSummary.totalTitles == 0 &&
-                profileSummary.account == null
+                profileSummary.connectedTrackersCount == 0
             )
 }
 
@@ -65,6 +70,7 @@ class AppShellViewModel @Inject constructor(
     private val mirrorConfigManager: MirrorConfigManager,
     private val appUpdater: AppUpdater,
     private val shikimoriSyncRepository: ShikimoriSyncRepository,
+    private val multiTrackerSyncCoordinator: MultiTrackerSyncCoordinator,
     private val libraryDao: LibraryDao,
 ) : ViewModel() {
 
@@ -75,10 +81,21 @@ class AppShellViewModel @Inject constructor(
 
     private val profileSummaryFlow = combine(
         shikimoriSyncRepository.account,
+        multiTrackerSyncCoordinator.aniListAccount,
+        multiTrackerSyncCoordinator.malAccount,
         libraryDao.observeAll(),
-    ) { account, entries ->
+    ) { shiki, al, mal, entries ->
+        val connected = buildList {
+            if (shiki != null) add("Shikimori (${shiki.nickname})")
+            if (al != null) add("AniList (${al.username})")
+            if (mal != null) add("MAL (${mal.username})")
+        }
         ProfileSummaryUi(
-            account = account,
+            account = shiki,
+            displayName = shiki?.nickname ?: al?.username ?: mal?.username,
+            avatarUrl = shiki?.avatarUrl ?: al?.avatarUrl ?: mal?.avatarUrl,
+            connectedTrackersSummary = connected.takeIf { it.isNotEmpty() }?.joinToString(", "),
+            connectedTrackersCount = connected.size,
             totalTitles = entries.size,
             totalEpisodes = entries.sumOf { it.watchedEpisodesCount.coerceAtLeast(0) },
         )
@@ -165,6 +182,18 @@ class AppShellViewModel @Inject constructor(
     fun toggleAutoSkipEnding(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepository.setAutoSkipEnding(enabled)
+        }
+    }
+
+    fun toggleAntiSpoiler(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setAntiSpoilerMode(enabled)
+        }
+    }
+
+    fun setWatchedThreshold(percent: Int) {
+        viewModelScope.launch {
+            settingsRepository.setMarkWatchedThresholdPercent(percent)
         }
     }
 

@@ -13,7 +13,16 @@ abstract class FullTypeReference<T> : TypeReference<T> {
 
 interface InjektFactory {
     fun <T : Any> getInstance(forType: Type): T
+    fun <T : Any> getInstanceOrElse(forType: Type, default: T): T =
+        runCatching { getInstance<T>(forType) }.getOrDefault(default)
+    fun <T : Any> getInstanceOrElse(forType: Type, default: () -> T): T =
+        runCatching { getInstance<T>(forType) }.getOrElse { default() }
     fun <T : Any> getKeyedInstance(forType: Type, key: Any): T
+    fun <T : Any> getKeyedInstanceOrElse(forType: Type, key: Any, default: T): T =
+        runCatching { getKeyedInstance<T>(forType, key) }.getOrDefault(default)
+    fun <T : Any> getKeyedInstanceOrElse(forType: Type, key: Any, default: () -> T): T =
+        runCatching { getKeyedInstance<T>(forType, key) }.getOrElse { default() }
+    fun <T : Any> getFactory(forType: Type): () -> T = { getInstance(forType) }
 
     fun <T : Any> get(forType: TypeReference<T>): T = getInstance(forType.type)
     fun <T : Any> get(forType: TypeReference<T>, key: Any): T = getKeyedInstance(forType.type, key)
@@ -22,10 +31,18 @@ interface InjektFactory {
 interface InjektRegistrar {
     fun <T : Any> addSingleton(forType: TypeReference<T>, singleInstance: T)
     fun <T : Any> addSingletonFactory(forType: TypeReference<T>, factoryCalledOnce: () -> T)
+    fun <T : Any> addFactory(forType: TypeReference<T>, factoryCalledEveryTime: () -> T)
     fun <T : Any> addPerKeyFactory(forType: TypeReference<T>, factoryCalledPerKey: (Any) -> T)
 }
 
 interface InjektScope : InjektFactory, InjektRegistrar
+
+abstract class InjektMain {
+    init {
+        uy.kohesive.injekt.Injekt.registerInjectables()
+    }
+    abstract fun InjektRegistrar.registerInjectables()
+}
 
 inline fun <reified T : Any> InjektFactory.get(): T = get(object : FullTypeReference<T>() {})
 
@@ -37,4 +54,13 @@ inline fun <reified T : Any> InjektRegistrar.addSingleton(singleInstance: T) {
 
 inline fun <reified T : Any> InjektRegistrar.addSingletonFactory(noinline factoryCalledOnce: () -> T) {
     addSingletonFactory(object : FullTypeReference<T>() {}, factoryCalledOnce)
+}
+
+inline fun <reified T : Any> InjektRegistrar.addFactory(noinline factoryCalledEveryTime: () -> T) {
+    addFactory(object : FullTypeReference<T>() {}, factoryCalledEveryTime)
+}
+
+inline fun <reified T : Any, K : Any> InjektRegistrar.addPerKeyFactory(noinline factoryCalledPerKey: (K) -> T) {
+    @Suppress("UNCHECKED_CAST")
+    addPerKeyFactory(object : FullTypeReference<T>() {}) { key -> factoryCalledPerKey(key as K) }
 }

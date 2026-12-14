@@ -6,6 +6,7 @@ import com.aninya.core.common.IoDispatcher
 import com.aninya.core.datastore.SecureTokenStore
 import com.aninya.core.network.MirrorConfigManager
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
@@ -95,7 +96,7 @@ class ShikimoriClient @Inject constructor(
             .add("redirect_uri", redirectUri)
             .build()
 
-        val tokenRes = executeAcrossMirrors { base ->
+        val tokenRes = executeAcrossMirrors(allowMirrorFailoverOnHttpError = false) { base ->
             Request.Builder()
                 .url("$base/oauth/token")
                 .header("User-Agent", USER_AGENT)
@@ -122,9 +123,7 @@ class ShikimoriClient @Inject constructor(
     }
 
     internal suspend fun fetchUserRates(userId: Long): AppResult<List<ShikimoriUserRateDto>> = withContext(ioDispatcher) {
-        val token = ensureValidAccessToken()
-            ?: return@withContext AppResult.Error(AppError.Unauthorized("Войдите в Shikimori для синхронизации"))
-        val res = executeAcrossMirrors { base ->
+        val res = executeAuthenticatedAcrossMirrors { base, token ->
             Request.Builder()
                 .url("$base/api/v2/user_rates?user_id=$userId&target_type=Anime")
                 .header("User-Agent", USER_AGENT)
@@ -144,8 +143,6 @@ class ShikimoriClient @Inject constructor(
         userId: Long,
         payload: SyncRatePayload,
     ): AppResult<Unit> = withContext(ioDispatcher) {
-        val token = ensureValidAccessToken()
-            ?: return@withContext AppResult.Error(AppError.Unauthorized("Войдите в Shikimori"))
         val jsonBody = buildJsonObject {
             putJsonObject("user_rate") {
                 put("user_id", userId)
@@ -153,13 +150,11 @@ class ShikimoriClient @Inject constructor(
                 put("target_type", "Anime")
                 put("status", payload.status.toShikimoriStatus())
                 put("episodes", payload.episodes.coerceAtLeast(0))
-                if (payload.score in 1..10) {
-                    put("score", payload.score)
-                }
+                put("score", payload.score.coerceIn(0, 10))
             }
         }.toString()
 
-        val res = executeAcrossMirrors { base ->
+        val res = executeAuthenticatedAcrossMirrors(allowMirrorFailoverOnHttpError = false) { base, token ->
             Request.Builder()
                 .url("$base/api/v2/user_rates")
                 .header("User-Agent", USER_AGENT)
@@ -237,8 +232,6 @@ class ShikimoriClient @Inject constructor(
         topicId: Long,
         body: String,
     ): AppResult<Unit> = withContext(ioDispatcher) {
-        val token = ensureValidAccessToken()
-            ?: return@withContext AppResult.Error(AppError.Unauthorized("Войдите в Shikimori, чтобы оставить комментарий"))
         val payload = buildJsonObject {
             putJsonObject("comment") {
                 put("commentable_id", topicId)
@@ -247,7 +240,7 @@ class ShikimoriClient @Inject constructor(
             }
         }.toString()
 
-        val res = executeAcrossMirrors { base ->
+        val res = executeAuthenticatedAcrossMirrors(allowMirrorFailoverOnHttpError = false) { base, token ->
             Request.Builder()
                 .url("$base/api/comments")
                 .header("User-Agent", USER_AGENT)
@@ -285,14 +278,39 @@ class ShikimoriClient @Inject constructor(
         }
     }
 
-    private suspend fun ensureValidAccessToken(): String? {
-        val current = secureTokenStore.getSecret(KEY_ACCESS_TOKEN) ?: return null
-        val expiresAt = secureTokenStore.getSecret(KEY_EXPIRES_AT)?.toLongOrNull() ?: 0L
-        if (System.currentTimeMillis() < expiresAt - 60_000L) return current
+    private val refreshMutex = kotlinx.coroutines.sync.Mutex()
 
-        val refresh = secureTokenStore.getSecret(KEY_REFRESH_TOKEN) ?: return current
+    private suspend fun executeAuthenticatedAcrossMirrors(
+        allowMirrorFailoverOnHttpError: Boolean = true,
+        buildRequest: (baseUrl: String, accessToken: String) -> Request,
+    ): AppResult<String> {
+        val token = ensureValidAccessToken(forceRefresh = false)
+            ?: return AppResult.Error(AppError.Unauthorized("Войдите в Shikimori"))
+        val firstRes = executeAcrossMirrors(allowMirrorFailoverOnHttpError) { base ->
+            buildRequest(base, token)
+        }
+        if (firstRes is AppResult.Error && firstRes.error is AppError.Unauthorized) {
+            val refreshed = ensureValidAccessToken(forceRefresh = true) ?: return firstRes
+            if (refreshed != token) {
+                return executeAcrossMirrors(allowMirrorFailoverOnHttpError) { base ->
+                    buildRequest(base, refreshed)
+                }
+            }
+        }
+        return firstRes
+    }
+
+    private suspend fun ensureValidAccessToken(forceRefresh: Boolean = false): String? = refreshMutex.withLock {
+        val current = secureTokenStore.getSecret(KEY_ACCESS_TOKEN) ?: return@withLock null
+        val expiresAt = secureTokenStore.getSecret(KEY_EXPIRES_AT)?.toLongOrNull() ?: 0L
+        val now = System.currentTimeMillis()
+        if (!forceRefresh && now < expiresAt - 60_000L) return@withLock current
+
+        val refresh = secureTokenStore.getSecret(KEY_REFRESH_TOKEN)
         val (clientId, clientSecret) = getClientCredentials()
-        if (clientId.isBlank() || clientSecret.isBlank()) return current
+        if (refresh.isNullOrBlank() || clientId.isBlank() || clientSecret.isBlank()) {
+            return@withLock if (!forceRefresh && now < expiresAt) current else null
+        }
 
         val form = FormBody.Builder()
             .add("grant_type", "refresh_token")
@@ -301,7 +319,8 @@ class ShikimoriClient @Inject constructor(
             .add("refresh_token", refresh)
             .build()
 
-        val res = executeAcrossMirrors { base ->
+        // Одноразовый refresh_token не ретраим по зеркалам при HTTP-ответе (только при сетевой ошибке).
+        val res = executeAcrossMirrors(allowMirrorFailoverOnHttpError = false) { base ->
             Request.Builder()
                 .url("$base/oauth/token")
                 .header("User-Agent", USER_AGENT)
@@ -312,11 +331,11 @@ class ShikimoriClient @Inject constructor(
             runCatching { json.decodeFromString<ShikimoriTokenDto>(res.data) }.getOrNull()?.let { dto ->
                 if (dto.accessToken.isNotBlank()) {
                     saveTokens(dto)
-                    return dto.accessToken
+                    return@withLock dto.accessToken
                 }
             }
         }
-        return current
+        if (!forceRefresh && now < expiresAt) current else null
     }
 
     private fun saveTokens(dto: ShikimoriTokenDto) {
@@ -333,6 +352,7 @@ class ShikimoriClient @Inject constructor(
             .ifEmpty { listOf("https://shikimori.one", "https://shikimori.io", "https://shikimori.rip") }
 
     private suspend fun executeAcrossMirrors(
+        allowMirrorFailoverOnHttpError: Boolean = true,
         buildRequest: (baseUrl: String) -> Request,
     ): AppResult<String> {
         val mirrors = getMirrors()
@@ -340,27 +360,49 @@ class ShikimoriClient @Inject constructor(
 
         for (mirror in mirrors) {
             val cleanBase = mirror.trimEnd('/')
-            val request = buildRequest(cleanBase)
-            try {
-                okHttpClient.newCall(request).execute().use { response ->
-                    val body = response.body.string()
-                    when {
-                        response.isSuccessful -> return AppResult.Success(body)
-                        response.code == 401 -> return AppResult.Error(AppError.Unauthorized("Сессия Shikimori истекла (HTTP 401)"))
-                        response.code == 451 || response.code >= 500 -> {
-                            lastError = AppError.BlockedOrMirrorRequired(cleanBase)
-                        }
-                        else -> {
-                            lastError = AppError.Network("Shikimori HTTP ${response.code}")
+            var attempt = 0
+            while (attempt < 2) {
+                attempt++
+                val request = buildRequest(cleanBase)
+                try {
+                    val outcome = okHttpClient.newCall(request).execute().use { response ->
+                        val body = response.body.string()
+                        when {
+                            response.isSuccessful -> return AppResult.Success(body)
+                            response.code == 401 -> return AppResult.Error(AppError.Unauthorized("Сессия Shikimori истекла (HTTP 401)"))
+                            response.code == 429 && attempt == 1 -> {
+                                val waitSec = response.header("Retry-After")?.toLongOrNull()?.coerceIn(1L, 5L) ?: 2L
+                                waitSec * 1000L
+                            }
+                            response.code == 451 || response.code >= 500 -> {
+                                lastError = AppError.BlockedOrMirrorRequired(cleanBase)
+                                if (!allowMirrorFailoverOnHttpError) return AppResult.Error(lastError!!)
+                                -1L
+                            }
+                            else -> {
+                                lastError = AppError.Network("Shikimori HTTP ${response.code}")
+                                if (!allowMirrorFailoverOnHttpError || response.code in 400..499) {
+                                    return AppResult.Error(lastError!!)
+                                }
+                                -1L
+                            }
                         }
                     }
+                    if (outcome > 0L) {
+                        kotlinx.coroutines.delay(outcome)
+                        continue
+                    }
+                    break
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    lastError = AppError.BlockedOrMirrorRequired(
+                        host = cleanBase,
+                        message = e.message ?: "Ошибка соединения с $cleanBase",
+                        cause = e,
+                    )
+                    break
                 }
-            } catch (t: Throwable) {
-                lastError = AppError.BlockedOrMirrorRequired(
-                    host = cleanBase,
-                    message = "Не удалось подключиться к $cleanBase (${t.javaClass.simpleName}). Проверь зеркала или DoH/прокси.",
-                    cause = t,
-                )
             }
         }
         return AppResult.Error(lastError ?: AppError.Network("Все зеркала Shikimori недоступны"))

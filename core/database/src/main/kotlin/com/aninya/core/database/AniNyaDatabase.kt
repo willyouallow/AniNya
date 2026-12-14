@@ -61,7 +61,7 @@ class AniNyaTypeConverters {
         UserCollectionEntity::class,
         CollectionAnimeCrossRef::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 @TypeConverters(AniNyaTypeConverters::class)
@@ -102,6 +102,28 @@ abstract class AniNyaDatabase : RoomDatabase() {
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_collection_anime_cross_ref_animeId` ON `collection_anime_cross_ref` (`animeId`)")
             }
         }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Пересоздаём FTS4-таблицу с unicode61 для регистронезависимого поиска на русском языке.
+                db.execSQL("DROP TRIGGER IF EXISTS room_fts_content_sync_anime_fts_BEFORE_UPDATE")
+                db.execSQL("DROP TRIGGER IF EXISTS room_fts_content_sync_anime_fts_BEFORE_DELETE")
+                db.execSQL("DROP TRIGGER IF EXISTS room_fts_content_sync_anime_fts_AFTER_UPDATE")
+                db.execSQL("DROP TRIGGER IF EXISTS room_fts_content_sync_anime_fts_AFTER_INSERT")
+                db.execSQL("DROP TABLE IF EXISTS `anime_fts`")
+                db.execSQL(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS `anime_fts` USING FTS4(" +
+                        "`titleRu` TEXT NOT NULL, `titleEn` TEXT, `titleRomaji` TEXT, `synonymsJson` TEXT NOT NULL, " +
+                        "tokenize=unicode61, content=`anime_cache`)",
+                )
+                db.execSQL("CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_anime_fts_BEFORE_UPDATE BEFORE UPDATE ON `anime_cache` BEGIN DELETE FROM `anime_fts` WHERE `docid`=OLD.`rowid`; END")
+                db.execSQL("CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_anime_fts_BEFORE_DELETE BEFORE DELETE ON `anime_cache` BEGIN DELETE FROM `anime_fts` WHERE `docid`=OLD.`rowid`; END")
+                db.execSQL("CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_anime_fts_AFTER_UPDATE AFTER UPDATE ON `anime_cache` BEGIN INSERT INTO `anime_fts`(`docid`, `titleRu`, `titleEn`, `titleRomaji`, `synonymsJson`) VALUES (NEW.`rowid`, NEW.`titleRu`, NEW.`titleEn`, NEW.`titleRomaji`, NEW.`synonymsJson`); END")
+                db.execSQL("CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_anime_fts_AFTER_INSERT AFTER INSERT ON `anime_cache` BEGIN INSERT INTO `anime_fts`(`docid`, `titleRu`, `titleEn`, `titleRomaji`, `synonymsJson`) VALUES (NEW.`rowid`, NEW.`titleRu`, NEW.`titleEn`, NEW.`titleRomaji`, NEW.`synonymsJson`); END")
+                db.execSQL("INSERT INTO `anime_fts`(`anime_fts`) VALUES('rebuild')")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_episode_progress_animeId_watchedAt` ON `episode_progress` (`animeId`, `watchedAt`)")
+            }
+        }
     }
 }
 
@@ -113,7 +135,7 @@ object DatabaseModule {
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): AniNyaDatabase =
         Room.databaseBuilder(context, AniNyaDatabase::class.java, "aninya.db")
-            .addMigrations(AniNyaDatabase.MIGRATION_1_2)
+            .addMigrations(AniNyaDatabase.MIGRATION_1_2, AniNyaDatabase.MIGRATION_2_3)
             .fallbackToDestructiveMigration(dropAllTables = false)
             .build()
 

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -87,7 +88,8 @@ fun ProfileStatsScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding(),
+                .statusBarsPadding()
+                .navigationBarsPadding(),
         ) {
             Row(
                 modifier = Modifier
@@ -109,7 +111,7 @@ fun ProfileStatsScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                // Карточка профиля Shikimori + Архетип + Аниме-паспорт 9:16
+                // Карточка профиля (Shikimori / AniList / MAL) + Архетип + Аниме-паспорт 9:16
                 item(key = "profile_header") {
                     Card(
                         shape = RoundedCornerShape(22.dp),
@@ -126,7 +128,6 @@ fun ProfileStatsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
-                                val acc = state.account
                                 Box(
                                     modifier = Modifier
                                         .size(58.dp)
@@ -134,17 +135,17 @@ fun ProfileStatsScreen(
                                         .background(MaterialTheme.colorScheme.primaryContainer),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    val avatarUrl = acc?.avatarUrl
+                                    val avatarUrl = state.avatarUrl
                                     if (!avatarUrl.isNullOrBlank()) {
                                         AsyncImage(
                                             model = avatarUrl,
-                                            contentDescription = acc.nickname,
+                                            contentDescription = state.displayName,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize(),
                                         )
                                     } else {
                                         Text(
-                                            text = (acc?.nickname?.firstOrNull() ?: 'A').uppercaseChar().toString(),
+                                            text = (state.displayName.firstOrNull() ?: 'A').uppercaseChar().toString(),
                                             style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                                         )
@@ -155,7 +156,7 @@ fun ProfileStatsScreen(
                                     verticalArrangement = Arrangement.spacedBy(3.dp),
                                 ) {
                                     Text(
-                                        text = acc?.nickname ?: "Локальный профиль",
+                                        text = state.displayName,
                                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     )
                                     Text(
@@ -164,8 +165,8 @@ fun ProfileStatsScreen(
                                         color = MaterialTheme.colorScheme.primary,
                                     )
                                     Text(
-                                        text = if (acc != null) {
-                                            "Shikimori ID ${acc.userId}" +
+                                        text = if (state.connectedTrackersLabel != null) {
+                                            state.connectedTrackersLabel +
                                                 if (state.pendingSyncCount > 0) " · в очереди: ${state.pendingSyncCount}" else ""
                                         } else {
                                             state.archetype.subtitle
@@ -175,7 +176,7 @@ fun ProfileStatsScreen(
                                     )
                                 }
                                 Button(
-                                    onClick = { if (acc != null) viewModel.syncNow() else onOpenSyncAndBackup() },
+                                    onClick = { if (state.hasAnyConnectedTracker) viewModel.syncNow() else onOpenSyncAndBackup() },
                                     enabled = !state.isSyncing,
                                     shape = RoundedCornerShape(999.dp),
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
@@ -189,7 +190,7 @@ fun ProfileStatsScreen(
                                     } else {
                                         Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text(if (acc != null) "Синк" else "Войти")
+                                        Text(if (state.hasAnyConnectedTracker) "Синк" else "Войти")
                                     }
                                 }
                             }

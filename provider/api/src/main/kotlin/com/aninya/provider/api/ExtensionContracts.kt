@@ -36,8 +36,50 @@ data class InstalledExtension(
     val signatureSha256: String,
     val isTrusted: Boolean,
     val sourceNames: List<String> = emptyList(),
+    val isConfigurable: Boolean = false,
     val loadError: String? = null,
 )
+
+sealed interface ExtensionPrefItem {
+    val sourceId: Long
+    val key: String
+    val title: String
+    val summary: String?
+
+    data class SwitchPref(
+        override val sourceId: Long,
+        override val key: String,
+        override val title: String,
+        override val summary: String?,
+        val checked: Boolean,
+    ) : ExtensionPrefItem
+
+    data class TextPref(
+        override val sourceId: Long,
+        override val key: String,
+        override val title: String,
+        override val summary: String?,
+        val value: String,
+    ) : ExtensionPrefItem
+
+    data class ListPref(
+        override val sourceId: Long,
+        override val key: String,
+        override val title: String,
+        override val summary: String?,
+        val selectedValue: String,
+        val entries: List<Pair<String, String>>,
+    ) : ExtensionPrefItem
+
+    data class MultiSelectPref(
+        override val sourceId: Long,
+        override val key: String,
+        override val title: String,
+        override val summary: String?,
+        val selectedValues: Set<String>,
+        val entries: List<Pair<String, String>>,
+    ) : ExtensionPrefItem
+}
 
 /**
  * Контракт менеджера APK-расширений Aniyomi.
@@ -60,6 +102,8 @@ interface ExtensionManager {
     suspend fun downloadExtensionApk(ext: AvailableExtension): AppResult<File>
     fun triggerInstallApk(apkFile: File): Boolean
     fun triggerUninstallPackage(pkg: String): Boolean
+    suspend fun getExtensionPreferences(pkg: String): List<ExtensionPrefItem> = emptyList()
+    suspend fun updateExtensionPreference(pkg: String, sourceId: Long, key: String, value: Any?) = Unit
 }
 
 /**

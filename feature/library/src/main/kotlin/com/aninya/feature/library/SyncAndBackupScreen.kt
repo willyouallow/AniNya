@@ -1,5 +1,6 @@
 package com.aninya.feature.library
 
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -10,6 +11,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -23,6 +26,7 @@ import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -84,6 +88,8 @@ fun SyncAndBackupScreen(
     var webDavUser by rememberSaveable(state.webDavConfig.username) { mutableStateOf(state.webDavConfig.username) }
     var webDavPass by rememberSaveable(state.webDavConfig.password) { mutableStateOf(state.webDavConfig.password) }
     var syncImportedToShikimori by remember { mutableStateOf(true) }
+    var pendingLocalRestoreUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingWebDavRestore by remember { mutableStateOf(false) }
 
     // Автоматически подхватываем OAuth-ответы из диплинков aninya://auth/{shikimori|anilist|mal}
     LaunchedEffect(pendingTrackerAuth) {
@@ -127,7 +133,57 @@ fun SyncAndBackupScreen(
         if (uri != null) viewModel.exportBackupToUri(context, uri)
     }
     val backupLoadPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) viewModel.importBackupFromUri(context, uri)
+        if (uri != null) pendingLocalRestoreUri = uri
+    }
+
+    pendingLocalRestoreUri?.let { uri ->
+        AlertDialog(
+            onDismissRequest = { pendingLocalRestoreUri = null },
+            title = { Text("Восстановить из бекапа?") },
+            text = {
+                Text("Записи библиотеки, прогресс, коллекции и настройки будут объединены и перезаписаны данными из выбранного файла.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingLocalRestoreUri = null
+                        viewModel.importBackupFromUri(context, uri)
+                    },
+                ) {
+                    Text("Восстановить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingLocalRestoreUri = null }) {
+                    Text("Отмена")
+                }
+            },
+        )
+    }
+
+    if (pendingWebDavRestore) {
+        AlertDialog(
+            onDismissRequest = { pendingWebDavRestore = false },
+            title = { Text("Восстановить из WebDAV?") },
+            text = {
+                Text("Текущая библиотека, прогресс, коллекции и настройки будут перезаписаны облачной копией с WebDAV-сервера.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingWebDavRestore = false
+                        viewModel.downloadWebDav(WebDavConfig(webDavUrl, webDavUser, webDavPass))
+                    },
+                ) {
+                    Text("Скачать и восстановить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingWebDavRestore = false }) {
+                    Text("Отмена")
+                }
+            },
+        )
     }
 
     Surface(
@@ -137,7 +193,9 @@ fun SyncAndBackupScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding(),
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding(),
         ) {
             Row(
                 modifier = Modifier
@@ -686,7 +744,7 @@ fun SyncAndBackupScreen(
                                     Text("Загрузить")
                                 }
                                 OutlinedButton(
-                                    onClick = { viewModel.downloadWebDav(WebDavConfig(webDavUrl, webDavUser, webDavPass)) },
+                                    onClick = { pendingWebDavRestore = true },
                                     enabled = webDavUrl.isNotBlank() && !state.isBusy,
                                     shape = RoundedCornerShape(999.dp),
                                 ) {

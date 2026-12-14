@@ -22,7 +22,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.Add
@@ -70,6 +72,7 @@ import com.aninya.core.model.WatchStatus
 import com.aninya.data.catalog.AnimeRichExtras
 import java.time.Duration
 import java.time.Instant
+import java.time.OffsetDateTime
 import java.util.Locale
 
 private val STATUS_LABELS = mapOf(
@@ -82,7 +85,9 @@ private val STATUS_LABELS = mapOf(
 
 internal fun formatNextEpisodeCountdown(iso: String?): String? {
     if (iso.isNullOrBlank()) return null
-    val target = runCatching { Instant.parse(iso) }.getOrNull() ?: return null
+    val target = runCatching { OffsetDateTime.parse(iso).toInstant() }.getOrNull()
+        ?: runCatching { Instant.parse(iso) }.getOrNull()
+        ?: return null
     val diff = Duration.between(Instant.now(), target)
     if (diff.isNegative || diff.isZero) return null
     val days = diff.toDays()
@@ -184,7 +189,7 @@ internal fun LibraryRatingQuickBar(
                         text = if (entry != null) {
                             "Просмотрено серий: $epCount$epTotal"
                         } else {
-                            "Синхронизируется с Shikimori"
+                            "Синхронизируется с трекерами"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -245,7 +250,9 @@ internal fun RatingAndProgressDialog(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Text(
@@ -411,6 +418,62 @@ internal fun EpisodesToolbar(
 }
 
 @Composable
+internal fun CompactEpisodesGridRow(
+    rowEpisodes: List<Episode>,
+    progressByEpisode: Map<Int, EpisodeProgress>,
+    onWatchEpisode: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        rowEpisodes.forEach { ep ->
+            val progress = progressByEpisode[ep.number]
+            val watched = progress?.isWatched == true
+            val inProgress = (progress?.positionMs ?: 0L) > 0L && !watched
+            Surface(
+                onClick = { onWatchEpisode(ep.number) },
+                shape = RoundedCornerShape(12.dp),
+                color = when {
+                    watched -> MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                    inProgress -> MaterialTheme.colorScheme.tertiaryContainer
+                    else -> MaterialTheme.colorScheme.surfaceContainer
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = ep.number.toString(),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (watched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center,
+                    )
+                    if (watched) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(4.dp)
+                                .size(12.dp),
+                        )
+                    }
+                }
+            }
+        }
+        repeat((5 - rowEpisodes.size).coerceAtLeast(0)) {
+            Spacer(Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
 internal fun CompactEpisodesGrid(
     episodes: List<Episode>,
     progressByEpisode: Map<Int, EpisodeProgress>,
@@ -421,55 +484,14 @@ internal fun CompactEpisodesGrid(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(vertical = 2.dp),
     ) {
         rows.forEach { rowEpisodes ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                rowEpisodes.forEach { ep ->
-                    val progress = progressByEpisode[ep.number]
-                    val watched = progress?.isWatched == true
-                    val inProgress = (progress?.positionMs ?: 0L) > 0L && !watched
-                    Surface(
-                        onClick = { onWatchEpisode(ep.number) },
-                        shape = RoundedCornerShape(12.dp),
-                        color = when {
-                            watched -> MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
-                            inProgress -> MaterialTheme.colorScheme.tertiaryContainer
-                            else -> MaterialTheme.colorScheme.surfaceContainer
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = ep.number.toString(),
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (watched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                textAlign = TextAlign.Center,
-                            )
-                            if (watched) {
-                                Icon(
-                                    imageVector = Icons.Rounded.CheckCircle,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(4.dp)
-                                        .size(12.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-                repeat(5 - rowEpisodes.size) {
-                    Spacer(Modifier.weight(1f))
-                }
-            }
+            CompactEpisodesGridRow(
+                rowEpisodes = rowEpisodes,
+                progressByEpisode = progressByEpisode,
+                onWatchEpisode = onWatchEpisode,
+            )
         }
     }
 }

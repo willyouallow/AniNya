@@ -3,6 +3,7 @@ package com.aninya.core.database.entity
 import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Fts4
+import androidx.room.FtsOptions
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.aninya.core.model.AnimeKind
@@ -43,7 +44,10 @@ data class AnimeEntity(
     val updatedAt: Long,
 )
 
-@Fts4(contentEntity = AnimeEntity::class)
+@Fts4(
+    contentEntity = AnimeEntity::class,
+    tokenizer = FtsOptions.TOKENIZER_UNICODE61,
+)
 @Entity(tableName = "anime_fts")
 data class AnimeFtsEntity(
     @ColumnInfo(name = "titleRu") val titleRu: String,
@@ -71,7 +75,10 @@ data class LibraryEntryEntity(
 @Entity(
     tableName = "episode_progress",
     primaryKeys = ["animeId", "episodeNumber"],
-    indices = [Index(value = ["watchedAt"])],
+    indices = [
+        Index(value = ["watchedAt"]),
+        Index(value = ["animeId", "watchedAt"]),
+    ],
 )
 data class EpisodeProgressEntity(
     val animeId: String,

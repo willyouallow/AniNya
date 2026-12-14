@@ -32,24 +32,34 @@ class Anime4kShaderManager(
     fun shaderChainArgument(preset: Anime4kPreset): String =
         shaderPathsFor(preset).joinToString(separator = File.pathSeparator)
 
-    private fun ensureExtracted() {
-        if (extracted && shaderDir.exists()) return
+    fun ensureExtracted() {
+        val versionFile = File(shaderDir, VERSION_FILE)
+        if (extracted && shaderDir.exists() && versionFile.exists()) return
         synchronized(this) {
-            if (extracted && shaderDir.exists()) return
+            if (extracted && shaderDir.exists() && versionFile.exists()) return
             runCatching {
                 if (!shaderDir.exists()) shaderDir.mkdirs()
+                val installedVersion = runCatching { versionFile.readText().trim().toIntOrNull() }.getOrNull()
+                val forceRefresh = installedVersion != SHADER_BUNDLE_VERSION
                 val assets = appContext.assets.list(ASSETS_DIR).orEmpty()
                 for (name in assets) {
                     if (!name.endsWith(".glsl")) continue
                     val target = File(shaderDir, name)
-                    if (!target.exists() || target.length() == 0L) {
+                    if (forceRefresh || !target.exists() || target.length() == 0L) {
+                        val tmp = File(shaderDir, "$name.tmp")
                         appContext.assets.open("$ASSETS_DIR/$name").use { input ->
-                            target.outputStream().use { output ->
+                            tmp.outputStream().use { output ->
                                 input.copyTo(output)
                             }
                         }
+                        if (target.exists()) target.delete()
+                        if (!tmp.renameTo(target)) {
+                            tmp.copyTo(target, overwrite = true)
+                            tmp.delete()
+                        }
                     }
                 }
+                versionFile.writeText(SHADER_BUNDLE_VERSION.toString())
                 extracted = true
             }.onFailure { err ->
                 Log.e(TAG, "Failed to extract Anime4K GLSL shaders", err)
@@ -60,6 +70,8 @@ class Anime4kShaderManager(
     companion object {
         private const val TAG = "Anime4kShaders"
         private const val ASSETS_DIR = "shaders"
+        private const val VERSION_FILE = ".bundle_version"
+        private const val SHADER_BUNDLE_VERSION = 1
 
         private const val CLAMP = "Anime4K_Clamp_Highlights.glsl"
         private const val RESTORE_S = "Anime4K_Restore_CNN_S.glsl"

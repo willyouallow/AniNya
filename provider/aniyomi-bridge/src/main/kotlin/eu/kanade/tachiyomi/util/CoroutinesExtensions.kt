@@ -2,6 +2,7 @@
 
 package eu.kanade.tachiyomi.util
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -25,3 +26,39 @@ suspend inline fun <A, B> Iterable<A>.parallelFlatMap(crossinline f: suspend (A)
 
 inline fun <A, B> Iterable<A>.parallelFlatMapBlocking(crossinline f: suspend (A) -> Iterable<B>): List<B> =
     runBlocking { parallelFlatMap(f) }
+
+suspend inline fun <A, B> Iterable<A>.parallelCatchingMap(crossinline f: suspend (A) -> B): List<B> =
+    withContext(Dispatchers.IO) {
+        map {
+            async {
+                try {
+                    f(it)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+        }.awaitAll().filterNotNull()
+    }
+
+inline fun <A, B> Iterable<A>.parallelCatchingMapBlocking(crossinline f: suspend (A) -> B): List<B> =
+    runBlocking { parallelCatchingMap(f) }
+
+suspend inline fun <A, B> Iterable<A>.parallelCatchingFlatMap(crossinline f: suspend (A) -> Iterable<B>): List<B> =
+    withContext(Dispatchers.IO) {
+        map {
+            async {
+                try {
+                    f(it)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+            }
+        }.awaitAll().flatten()
+    }
+
+inline fun <A, B> Iterable<A>.parallelCatchingFlatMapBlocking(crossinline f: suspend (A) -> Iterable<B>): List<B> =
+    runBlocking { parallelCatchingFlatMap(f) }

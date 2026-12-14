@@ -49,6 +49,65 @@ fun POST(
     .cacheControl(cache)
     .build()
 
+fun POST(
+    url: HttpUrl,
+    headers: Headers = DEFAULT_HEADERS,
+    body: RequestBody = DEFAULT_BODY,
+    cache: CacheControl = DEFAULT_CACHE_CONTROL,
+): Request = Request.Builder()
+    .url(url)
+    .post(body)
+    .headers(headers)
+    .cacheControl(cache)
+    .build()
+
+fun PUT(
+    url: String,
+    headers: Headers = DEFAULT_HEADERS,
+    body: RequestBody = DEFAULT_BODY,
+    cache: CacheControl = DEFAULT_CACHE_CONTROL,
+): Request = Request.Builder()
+    .url(url)
+    .put(body)
+    .headers(headers)
+    .cacheControl(cache)
+    .build()
+
+fun DELETE(
+    url: String,
+    headers: Headers = DEFAULT_HEADERS,
+    body: RequestBody = DEFAULT_BODY,
+    cache: CacheControl = DEFAULT_CACHE_CONTROL,
+): Request = Request.Builder()
+    .url(url)
+    .delete(body)
+    .headers(headers)
+    .cacheControl(cache)
+    .build()
+
+fun PATCH(
+    url: String,
+    headers: Headers = DEFAULT_HEADERS,
+    body: RequestBody = DEFAULT_BODY,
+    cache: CacheControl = DEFAULT_CACHE_CONTROL,
+): Request = Request.Builder()
+    .url(url)
+    .patch(body)
+    .headers(headers)
+    .cacheControl(cache)
+    .build()
+
+fun HEAD(
+    url: String,
+    headers: Headers = DEFAULT_HEADERS,
+    cache: CacheControl = DEFAULT_CACHE_CONTROL,
+): Request = Request.Builder()
+    .url(url)
+    .head()
+    .headers(headers)
+    .cacheControl(cache)
+    .build()
+
 suspend fun OkHttpClient.get(
     url: String,
     headers: Headers = DEFAULT_HEADERS,
@@ -63,6 +122,13 @@ suspend fun OkHttpClient.get(
 
 suspend fun OkHttpClient.post(
     url: String,
+    headers: Headers = DEFAULT_HEADERS,
+    body: RequestBody = DEFAULT_BODY,
+    cache: CacheControl = DEFAULT_CACHE_CONTROL,
+): Response = newCall(POST(url, headers, body, cache)).awaitSuccess()
+
+suspend fun OkHttpClient.post(
+    url: HttpUrl,
     headers: Headers = DEFAULT_HEADERS,
     body: RequestBody = DEFAULT_BODY,
     cache: CacheControl = DEFAULT_CACHE_CONTROL,

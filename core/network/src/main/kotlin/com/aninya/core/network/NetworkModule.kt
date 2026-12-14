@@ -15,8 +15,12 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import okhttp3.Authenticator
 import okhttp3.Credentials
@@ -48,27 +52,44 @@ object NetworkModule {
         settingsRepository: SettingsRepository,
         @ApplicationScope applicationScope: CoroutineScope,
     ): OkHttpClient {
-        // Реактивно применяем изменения DoH и прокси без пересоздания OkHttpClient.
-        settingsRepository.networkSettings
-            .onEach { settings ->
-                dynamicDns.update(settings)
-                dynamicProxySelector.update(settings.proxy)
-                if (settings.proxy.isActive && settings.proxy.username.isNotBlank()) {
-                    java.net.Authenticator.setDefault(
-                        object : java.net.Authenticator() {
-                            override fun getPasswordAuthentication(): PasswordAuthentication? {
-                                val cfg = dynamicProxySelector.current()
-                                return if (cfg.isActive && cfg.username.isNotBlank()) {
-                                    PasswordAuthentication(cfg.username, cfg.password.toCharArray())
-                                } else {
-                                    null
-                                }
+        fun applyNetworkSettings(settings: com.aninya.core.model.NetworkSettings, client: OkHttpClient?) {
+            dynamicProxySelector.update(settings.proxy)
+            dynamicDns.update(settings)
+            if (settings.proxy.isActive && settings.proxy.username.isNotBlank()) {
+                java.net.Authenticator.setDefault(
+                    object : java.net.Authenticator() {
+                        override fun getPasswordAuthentication(): PasswordAuthentication? {
+                            if (requestorType != RequestorType.PROXY) return null
+                            val cfg = dynamicProxySelector.current()
+                            if (!cfg.isActive || cfg.username.isBlank()) return null
+                            val reqHost = requestingHost?.trim().orEmpty()
+                            val reqPort = requestingPort
+                            val hostMatches = reqHost.equals(cfg.host.trim(), ignoreCase = true) ||
+                                (requestingSite?.hostAddress?.equals(cfg.host.trim(), ignoreCase = true) == true)
+                            val portMatches = reqPort <= 0 || reqPort == cfg.port
+                            return if (hostMatches && portMatches) {
+                                PasswordAuthentication(cfg.username, cfg.password.toCharArray())
+                            } else {
+                                null
                             }
-                        },
-                    )
-                }
+                        }
+                    },
+                )
+            } else {
+                java.net.Authenticator.setDefault(null)
             }
-            .launchIn(applicationScope)
+            client?.connectionPool?.evictAll()
+        }
+
+        // Синхронно прогреваем стартовую конфигурацию DoH/прокси до первых сетевых запросов.
+        val initialSettings = runCatching {
+            runBlocking(Dispatchers.IO) {
+                withTimeoutOrNull(300L) { settingsRepository.networkSettings.first() }
+            }
+        }.getOrNull()
+        if (initialSettings != null) {
+            applyNetworkSettings(initialSettings, client = null)
+        }
 
         val proxyAuthenticator = Authenticator { _, response ->
             val cfg = dynamicProxySelector.current()
@@ -80,7 +101,7 @@ object NetworkModule {
                 .build()
         }
 
-        return OkHttpClient.Builder()
+        val okHttpClient = OkHttpClient.Builder()
             .dns(dynamicDns)
             .proxySelector(dynamicProxySelector)
             .proxyAuthenticator(proxyAuthenticator)
@@ -89,6 +110,13 @@ object NetworkModule {
             .writeTimeout(25, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()
+
+        // Реактивно применяем изменения DoH и прокси без пересоздания OkHttpClient, сбрасывая старый пул соединений.
+        settingsRepository.networkSettings
+            .onEach { settings -> applyNetworkSettings(settings, okHttpClient) }
+            .launchIn(applicationScope)
+
+        return okHttpClient
     }
 
     /**

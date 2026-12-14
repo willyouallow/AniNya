@@ -49,18 +49,23 @@ class MalXmlExporter @Inject constructor(
         output: OutputStream,
         username: String = "AniNyaUser",
     ): AppResult<MalXmlExportSummary> = withContext(ioDispatcher) {
-        runCatching {
+        try {
             val entries = libraryDao.getAll()
-            val xmlEntries = mutableListOf<MalXmlEntry>()
+            val animeById = entries.map { it.animeId }
+                .distinct()
+                .chunked(400)
+                .flatMap { animeDao.getByIds(it) }
+                .associateBy { it.id }
+            val byMalId = LinkedHashMap<Long, MalXmlEntry>()
             var skipped = 0
             for (entry in entries) {
-                val anime = animeDao.getById(entry.animeId)
+                val anime = animeById[entry.animeId]
                 val malId = anime?.malId ?: anime?.shikimoriId
                 if (anime == null || malId == null || malId <= 0L) {
                     skipped++
                     continue
                 }
-                xmlEntries += MalXmlEntry(
+                val candidate = MalXmlEntry(
                     malId = malId,
                     title = anime.titleEn?.takeIf { it.isNotBlank() }
                         ?: anime.titleRomaji?.takeIf { it.isNotBlank() }
@@ -70,19 +75,25 @@ class MalXmlExporter @Inject constructor(
                     score = entry.score.coerceIn(0, 10),
                     status = entry.status,
                 )
+                val prev = byMalId[malId]
+                if (prev == null || candidate.watchedEpisodes > prev.watchedEpisodes) {
+                    byMalId[malId] = candidate
+                }
             }
+            val xmlEntries = byMalId.values.toList()
             val xmlText = generateXml(xmlEntries, username)
             output.write(xmlText.toByteArray(Charsets.UTF_8))
             output.flush()
-            MalXmlExportSummary(exportedCount = xmlEntries.size, skippedWithoutMalId = skipped)
-        }.fold(
-            onSuccess = { AppResult.Success(it) },
-            onFailure = { e -> AppResult.Error(AppError.Unknown("Ошибка экспорта MAL XML: ${e.message}", e)) },
-        )
+            AppResult.Success(MalXmlExportSummary(exportedCount = xmlEntries.size, skippedWithoutMalId = skipped))
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (e: Throwable) {
+            AppResult.Error(AppError.Unknown("Ошибка экспорта MAL XML: ${e.message}", e))
+        }
     }
 
     suspend fun importFromBytes(rawBytes: ByteArray): AppResult<MalXmlImportSummary> = withContext(ioDispatcher) {
-        runCatching {
+        try {
             val xmlText = decodeXmlOrGzip(rawBytes)
             val parsed = parseXml(xmlText)
             if (parsed.isEmpty()) {
@@ -95,22 +106,25 @@ class MalXmlExporter @Inject constructor(
                     ?: animeDao.getByShikimoriId(item.malId)?.id
                     ?: continue
                 val existing = libraryDao.getEntry(localId)
+                // Для уже существующих тайтлов не перетираем более новый локальный статус устаревшим XML,
+                // но сохраняем max(local, xml) по просмотренным сериям и заполняем пустую оценку.
                 val merged = ShikimoriSyncRepository.mergeEntry(
                     animeId = localId,
                     local = existing,
                     remoteStatus = item.status,
                     remoteEpisodes = item.watchedEpisodes,
                     remoteScore = item.score,
-                    remoteUpdatedAtMs = System.currentTimeMillis(),
+                    remoteUpdatedAtMs = if (existing == null) System.currentTimeMillis() else 0L,
                 )
                 libraryDao.upsert(merged)
                 imported++
             }
-            MalXmlImportSummary(totalParsed = parsed.size, importedCount = imported)
-        }.fold(
-            onSuccess = { AppResult.Success(it) },
-            onFailure = { e -> AppResult.Error(AppError.Parsing("Ошибка импорта MAL XML: ${e.message}", e)) },
-        )
+            AppResult.Success(MalXmlImportSummary(totalParsed = parsed.size, importedCount = imported))
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (e: Throwable) {
+            AppResult.Error(AppError.Parsing("Ошибка импорта MAL XML: ${e.message}", e))
+        }
     }
 
     companion object {
@@ -192,7 +206,9 @@ class MalXmlExporter @Inject constructor(
             val regex = Regex("<$tag>(.*?)</$tag>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
             val raw = regex.find(block)?.groupValues?.getOrNull(1)?.trim() ?: return null
             val stripped = if (raw.startsWith("<![CDATA[") && raw.endsWith("]]>")) {
-                raw.removePrefix("<![CDATA[").removeSuffix("]]>")
+                raw.removePrefix("<![CDATA[")
+                    .removeSuffix("]]>")
+                    .replace("]]]]><![CDATA[>", "]]>")
             } else {
                 unescapeXml(raw)
             }

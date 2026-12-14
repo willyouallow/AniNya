@@ -17,6 +17,7 @@ dependencies {
 
     api(libs.androidx.preference.ktx)
     api(libs.jsoup)
+    api(libs.rxjava)
     api(libs.okhttp)
     api(libs.kotlinx.serialization.json)
     api(libs.kotlinx.serialization.json.okio)

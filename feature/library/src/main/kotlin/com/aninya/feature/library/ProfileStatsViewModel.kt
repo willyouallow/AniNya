@@ -7,6 +7,7 @@ import com.aninya.core.database.dao.AnimeDao
 import com.aninya.core.database.dao.EpisodeProgressDao
 import com.aninya.core.database.dao.LibraryDao
 import com.aninya.core.model.WatchStatus
+import com.aninya.data.tracker.MultiTrackerSyncCoordinator
 import com.aninya.data.tracker.ShikimoriAccount
 import com.aninya.data.tracker.ShikimoriSyncRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -40,6 +41,10 @@ data class WatchHistoryItemUi(
 
 data class ProfileStatsUiState(
     val account: ShikimoriAccount? = null,
+    val displayName: String = "Локальный профиль",
+    val avatarUrl: String? = null,
+    val connectedTrackersLabel: String? = null,
+    val hasAnyConnectedTracker: Boolean = false,
     val pendingSyncCount: Int = 0,
     val isSyncing: Boolean = false,
     val isGeneratingPassport: Boolean = false,
@@ -62,6 +67,7 @@ class ProfileStatsViewModel @Inject constructor(
     private val animeDao: AnimeDao,
     private val episodeProgressDao: EpisodeProgressDao,
     private val shikimoriSyncRepository: ShikimoriSyncRepository,
+    private val multiTrackerSyncCoordinator: MultiTrackerSyncCoordinator,
     private val animePassportGenerator: AnimePassportGenerator,
     private val json: Json,
 ) : ViewModel() {
@@ -70,14 +76,35 @@ class ProfileStatsViewModel @Inject constructor(
     private val isGeneratingPassport = MutableStateFlow(false)
     private val statusMessage = MutableStateFlow<String?>(null)
 
-    private val accountFlow = combine(
+    private val trackersFlow = combine(
         shikimoriSyncRepository.account,
+        multiTrackerSyncCoordinator.aniListAccount,
+        multiTrackerSyncCoordinator.malAccount,
+    ) { shiki, al, mal ->
+        val labels = buildList {
+            if (shiki != null) add("Shikimori")
+            if (al != null) add("AniList")
+            if (mal != null) add("MAL")
+        }
+        val name = shiki?.nickname ?: al?.username ?: mal?.username ?: "Локальный профиль"
+        val avatar = shiki?.avatarUrl ?: al?.avatarUrl ?: mal?.avatarUrl
+        TrackerIdentity(
+            shiki = shiki,
+            displayName = name,
+            avatarUrl = avatar,
+            connectedLabel = labels.takeIf { it.isNotEmpty() }?.joinToString(" · "),
+            hasAny = labels.isNotEmpty(),
+        )
+    }
+
+    private val accountFlow = combine(
+        trackersFlow,
         shikimoriSyncRepository.pendingSyncCount,
         isSyncing,
         isGeneratingPassport,
         statusMessage,
-    ) { account, pending, syncing, generating, msg ->
-        AccountMeta(account, pending, syncing, generating, msg)
+    ) { identity, pending, syncing, generating, msg ->
+        AccountMeta(identity, pending, syncing, generating, msg)
     }
 
     val uiState: StateFlow<ProfileStatsUiState> = combine(
@@ -94,10 +121,16 @@ class ProfileStatsViewModel @Inject constructor(
             scored.map { it.score }.average().toFloat()
         } else null
 
+        val animeById = entries.map { it.animeId }
+            .distinct()
+            .chunked(400)
+            .flatMap { animeDao.getByIds(it) }
+            .associateBy { it.id }
+
         val genreFreq = LinkedHashMap<String, Int>()
         val posterCandidates = mutableListOf<Triple<Int, Long, PassportPosterItem>>()
         for (entry in entries) {
-            val cached = animeDao.getById(entry.animeId) ?: continue
+            val cached = animeById[entry.animeId] ?: continue
             val genres = runCatching { json.decodeFromString<List<String>>(cached.genresJson) }.getOrDefault(emptyList())
             for (g in genres) {
                 if (g.isNotBlank()) {
@@ -151,7 +184,11 @@ class ProfileStatsViewModel @Inject constructor(
         }
 
         ProfileStatsUiState(
-            account = accMeta.account,
+            account = accMeta.identity.shiki,
+            displayName = accMeta.identity.displayName,
+            avatarUrl = accMeta.identity.avatarUrl,
+            connectedTrackersLabel = accMeta.identity.connectedLabel,
+            hasAnyConnectedTracker = accMeta.identity.hasAny,
             pendingSyncCount = accMeta.pending,
             isSyncing = accMeta.syncing,
             isGeneratingPassport = accMeta.generating,
@@ -179,12 +216,11 @@ class ProfileStatsViewModel @Inject constructor(
             isSyncing.value = true
             statusMessage.value = null
             try {
-                when (val res = shikimoriSyncRepository.syncTwoWay()) {
-                    is AppResult.Success -> {
-                        val s = res.data
-                        statusMessage.value = "Синхронизировано: ↑${s.pushedCount} ↓${s.pulledCount}"
-                    }
-                    is AppResult.Error -> statusMessage.value = res.error.message
+                val results = multiTrackerSyncCoordinator.syncAllConnected()
+                statusMessage.value = if (results.isEmpty()) {
+                    "Нет подключённых трекеров"
+                } else {
+                    results.joinToString(" · ")
                 }
             } finally {
                 isSyncing.value = false
@@ -200,8 +236,8 @@ class ProfileStatsViewModel @Inject constructor(
             statusMessage.value = null
             try {
                 val uri = animePassportGenerator.generateShareablePng(
-                    nickname = snapshot.account?.nickname ?: "AniNya Отаку",
-                    avatarUrl = snapshot.account?.avatarUrl,
+                    nickname = snapshot.displayName.takeIf { snapshot.hasAnyConnectedTracker } ?: "AniNya Отаку",
+                    avatarUrl = snapshot.avatarUrl,
                     totalTitles = snapshot.totalTitles,
                     totalEpisodes = snapshot.totalEpisodesWatched,
                     estimatedMinutes = snapshot.estimatedMinutesWatched,
@@ -226,8 +262,16 @@ class ProfileStatsViewModel @Inject constructor(
         }
     }
 
+    private data class TrackerIdentity(
+        val shiki: ShikimoriAccount?,
+        val displayName: String,
+        val avatarUrl: String?,
+        val connectedLabel: String?,
+        val hasAny: Boolean,
+    )
+
     private data class AccountMeta(
-        val account: ShikimoriAccount?,
+        val identity: TrackerIdentity,
         val pending: Int,
         val syncing: Boolean,
         val generating: Boolean,

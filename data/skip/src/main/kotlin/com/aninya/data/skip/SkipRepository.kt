@@ -34,7 +34,12 @@ class SkipRepository @Inject constructor(
             val cacheKey = "$malId:${episode.number}"
             remoteCache[cacheKey] ?: aniSkipRemoteSource
                 .fetchSkipSegments(malId, episode.number, episodeLengthSec)
-                .also { remoteCache[cacheKey] = it }
+                .also { fetched ->
+                    // Не кешируем пустые ответы (например до загрузки длительности серии или при обрыве сети).
+                    if (fetched.isNotEmpty()) {
+                        remoteCache[cacheKey] = fetched
+                    }
+                }
         } else {
             emptyList()
         }

@@ -23,17 +23,28 @@ class PlayerMediaSessionController(
     private val onSeekTo: (Long) -> Unit,
     private val onNext: () -> Unit,
     private val onPrevious: () -> Unit,
+    private val onDuckChanged: (Boolean) -> Unit = {},
 ) {
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val mediaSession = MediaSession(appContext, "AniNyaPlayerSession")
 
+    @Volatile
     private var noisyReceiverRegistered = false
+
+    @Volatile
     private var released = false
+
+    @Volatile
+    private var hasAudioFocus = false
+
+    @Volatile
+    private var pausedByTransientLoss = false
 
     private val becomingNoisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                pausedByTransientLoss = false
                 onPause()
             }
         }
@@ -41,10 +52,28 @@ class PlayerMediaSessionController(
 
     private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         when (focusChange) {
-            AudioManager.AUDIOFOCUS_LOSS,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-            -> onPause()
-            AudioManager.AUDIOFOCUS_GAIN -> Unit
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                hasAudioFocus = false
+                pausedByTransientLoss = false
+                onDuckChanged(false)
+                onPause()
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                pausedByTransientLoss = true
+                onDuckChanged(false)
+                onPause()
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                onDuckChanged(true)
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                hasAudioFocus = true
+                onDuckChanged(false)
+                if (pausedByTransientLoss) {
+                    pausedByTransientLoss = false
+                    onPlay()
+                }
+            }
         }
     }
 
@@ -68,6 +97,7 @@ class PlayerMediaSessionController(
                 }
 
                 override fun onPause() {
+                    pausedByTransientLoss = false
                     this@PlayerMediaSessionController.onPause()
                 }
 
@@ -90,7 +120,18 @@ class PlayerMediaSessionController(
 
     fun requestAudioFocus(): Boolean {
         if (released) return false
-        return audioManager.requestAudioFocus(audioFocusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        if (hasAudioFocus) return true
+        val granted = audioManager.requestAudioFocus(audioFocusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        hasAudioFocus = granted
+        return granted
+    }
+
+    fun abandonAudioFocus() {
+        if (!hasAudioFocus) return
+        hasAudioFocus = false
+        pausedByTransientLoss = false
+        onDuckChanged(false)
+        runCatching { audioManager.abandonAudioFocusRequest(audioFocusRequest) }
     }
 
     fun updateMetadata(title: String, subtitle: String, durationMs: Long) {

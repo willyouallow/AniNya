@@ -137,12 +137,14 @@ class AnixartImporter @Inject constructor(
         var imported = 0
         for (item in preview.matched) {
             val existing = libraryDao.getEntry(item.anime.id)
+            val mergedScore = if (item.raw.score > 0) item.raw.score.coerceIn(1, 10) else existing?.score ?: 0
+            val mergedEpisodes = maxOf(existing?.watchedEpisodesCount ?: 0, item.raw.episodesWatched)
             libraryDao.upsert(
                 LibraryEntryEntity(
                     animeId = item.anime.id,
                     status = item.raw.status,
-                    score = if (item.raw.score > 0) item.raw.score.coerceIn(1, 10) else existing?.score ?: 0,
-                    watchedEpisodesCount = maxOf(existing?.watchedEpisodesCount ?: 0, item.raw.episodesWatched),
+                    score = mergedScore,
+                    watchedEpisodesCount = mergedEpisodes,
                     preferredProviderId = existing?.preferredProviderId ?: "aniliberty",
                     preferredVoiceover = existing?.preferredVoiceover ?: "AniLiberty",
                     updatedAt = now,
@@ -153,8 +155,8 @@ class AnixartImporter @Inject constructor(
                     animeId = item.anime.id,
                     shikimoriId = item.anime.shikimoriId ?: item.raw.shikimoriId,
                     status = item.raw.status,
-                    episodes = item.raw.episodesWatched,
-                    score = item.raw.score,
+                    episodes = mergedEpisodes,
+                    score = mergedScore,
                 )
             }
             imported++
@@ -232,10 +234,15 @@ class AnixartImporter @Inject constructor(
                 ?: releaseObj.str("original_title")
                 ?: releaseObj.str("title_en")
                 ?: releaseObj.str("english")
-            val rawStatus = obj.str("status")
-                ?: obj.str("profile_list_status")
-                ?: obj.int("profile_list_status")?.let { anixartStatusCode(it) }
-            val status = rawStatus?.let(::mapStatusString) ?: defaultStatus ?: WatchStatus.PLANNED
+            // Сначала проверяем явные пользовательские статусы списка, а `status` принимаем только если это
+            // известный WatchStatus (игнорируя статусы релиза вроде "released"/"ongoing"/"announced").
+            val explicitListStatus = obj.str("profile_list_status")?.let(::mapStatusStringOrNull)
+                ?: obj.int("profile_list_status")?.let { anixartStatusCodeOrNull(it) }
+                ?: obj.str("list_status")?.let(::mapStatusStringOrNull)
+                ?: obj.str("bookmark_status")?.let(::mapStatusStringOrNull)
+                ?: obj.str("user_status")?.let(::mapStatusStringOrNull)
+                ?: obj.str("status")?.let(::mapStatusStringOrNull)
+            val status = explicitListStatus ?: defaultStatus ?: WatchStatus.PLANNED
             val episodes = obj.int("episodes")
                 ?: obj.int("watched_episodes")
                 ?: obj.int("episodes_watched")
@@ -257,23 +264,26 @@ class AnixartImporter @Inject constructor(
             )
         }
 
-        private fun anixartStatusCode(code: Int): String = when (code) {
-            1 -> "watching"
-            2 -> "planned"
-            3 -> "completed"
-            4 -> "on_hold"
-            5 -> "dropped"
-            else -> "planned"
+        private fun anixartStatusCodeOrNull(code: Int): WatchStatus? = when (code) {
+            1 -> WatchStatus.WATCHING
+            2 -> WatchStatus.PLANNED
+            3 -> WatchStatus.COMPLETED
+            4 -> WatchStatus.ON_HOLD
+            5 -> WatchStatus.DROPPED
+            else -> null
         }
 
-        internal fun mapStatusString(raw: String): WatchStatus = when (raw.lowercase().trim()) {
-            "watching", "смотрю", "rewatching", "1" -> WatchStatus.WATCHING
-            "planned", "plan_to_watch", "в планах", "запланировано", "2" -> WatchStatus.PLANNED
+        internal fun mapStatusStringOrNull(raw: String): WatchStatus? = when (raw.lowercase().trim()) {
+            "watching", "смотрю", "rewatching", "current", "1" -> WatchStatus.WATCHING
+            "planned", "plan_to_watch", "planning", "в планах", "запланировано", "2" -> WatchStatus.PLANNED
             "completed", "просмотрено", "3" -> WatchStatus.COMPLETED
-            "hold_on", "on_hold", "отложено", "4" -> WatchStatus.ON_HOLD
+            "hold_on", "on_hold", "paused", "отложено", "4" -> WatchStatus.ON_HOLD
             "dropped", "брошено", "5" -> WatchStatus.DROPPED
-            else -> WatchStatus.PLANNED
+            else -> null
         }
+
+        internal fun mapStatusString(raw: String): WatchStatus =
+            mapStatusStringOrNull(raw) ?: WatchStatus.PLANNED
 
         private fun JsonObject.str(key: String): String? =
             (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }

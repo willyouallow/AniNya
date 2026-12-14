@@ -69,7 +69,7 @@ import java.util.Locale
 @Composable
 fun HomeScreen(
     onAnimeClick: (String) -> Unit,
-    onContinueClick: (animeId: String, episodeNumber: Int) -> Unit,
+    onContinueClick: (animeId: String, episodeNumber: Int, providerId: String, voiceover: String?) -> Unit,
     onOpenCatalog: () -> Unit,
     onOpenSchedule: () -> Unit = onOpenCatalog,
     onOpenMoodSwiper: () -> Unit = {},
@@ -184,7 +184,14 @@ fun HomeScreen(
                                     ) { item ->
                                         ContinueWatchingCard(
                                             item = item,
-                                            onClick = { onContinueClick(item.anime.id, item.progress.episodeNumber) },
+                                            onClick = {
+                                                onContinueClick(
+                                                    item.anime.id,
+                                                    item.progress.episodeNumber,
+                                                    item.progress.lastProviderId?.takeIf { it.isNotBlank() } ?: "aniliberty",
+                                                    item.progress.lastVoiceover,
+                                                )
+                                            },
                                         )
                                     }
                                 }

@@ -17,6 +17,7 @@ import com.aninya.data.tracker.ShikimoriAccount
 import com.aninya.data.tracker.ShikimoriSyncRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -47,10 +48,13 @@ data class LibraryUiState(
     val countsByStatus: Map<WatchStatus, Int> = emptyMap(),
     val items: List<LibraryItemUi> = emptyList(),
     val shikimoriAccount: ShikimoriAccount? = null,
+    val connectedTrackersCount: Int = 0,
     val pendingSyncCount: Int = 0,
     val isSyncing: Boolean = false,
     val syncMessage: String? = null,
-)
+) {
+    val hasAnyConnectedTracker: Boolean get() = connectedTrackersCount > 0 || shikimoriAccount != null
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
@@ -70,6 +74,7 @@ class LibraryViewModel @Inject constructor(
     private val ftsMatchIds = MutableStateFlow<Set<String>?>(null)
     private val isSyncing = MutableStateFlow(false)
     private val syncMessage = MutableStateFlow<String?>(null)
+    private var ftsSearchJob: Job? = null
 
     private val filterState = combine(
         selectedStatus,
@@ -93,13 +98,21 @@ class LibraryViewModel @Inject constructor(
         cols to colAnimeIds
     }
 
-    private val syncState = combine(
+    private val connectedTrackersFlow = combine(
         shikimoriSyncRepository.account,
+        multiTrackerSyncCoordinator.aniListAccount,
+        multiTrackerSyncCoordinator.malAccount,
+    ) { shiki, al, mal ->
+        shiki to (listOfNotNull(shiki, al, mal).size)
+    }
+
+    private val syncState = combine(
+        connectedTrackersFlow,
         shikimoriSyncRepository.pendingSyncCount,
         isSyncing,
         syncMessage,
-    ) { account, pending, syncing, msg ->
-        SyncBannerState(account, pending, syncing, msg)
+    ) { (account, connectedCount), pending, syncing, msg ->
+        SyncBannerState(account, connectedCount, pending, syncing, msg)
     }
 
     val uiState: StateFlow<LibraryUiState> = combine(
@@ -114,9 +127,10 @@ class LibraryViewModel @Inject constructor(
         val entryByAnimeId = allEntries.associateBy { it.animeId }
 
         val resolved: List<LibraryItemUi> = if (filter.collectionId != null) {
+            val animeById = loadAnimeMap(colAnimeIds)
             colAnimeIds.map { animeId ->
                 val entity = entryByAnimeId[animeId]
-                val animeEntity = animeDao.getById(animeId)
+                val animeEntity = animeById[animeId]
                 LibraryItemUi(
                     entry = if (entity != null) {
                         LibraryEntry(
@@ -138,8 +152,9 @@ class LibraryViewModel @Inject constructor(
             }
         } else {
             val statusEntries = allEntries.filter { it.status == filter.status }
+            val animeById = loadAnimeMap(statusEntries.map { it.animeId })
             statusEntries.map { entity ->
-                val animeEntity = animeDao.getById(entity.animeId)
+                val animeEntity = animeById[entity.animeId]
                 LibraryItemUi(
                     entry = LibraryEntry(
                         animeId = entity.animeId,
@@ -185,6 +200,7 @@ class LibraryViewModel @Inject constructor(
             countsByStatus = counts,
             items = sorted,
             shikimoriAccount = sync.account,
+            connectedTrackersCount = sync.connectedCount,
             pendingSyncCount = sync.pending,
             isSyncing = sync.syncing,
             syncMessage = sync.message,
@@ -194,6 +210,14 @@ class LibraryViewModel @Inject constructor(
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = LibraryUiState(),
     )
+
+    private suspend fun loadAnimeMap(ids: List<String>): Map<String, com.aninya.core.database.entity.AnimeEntity> {
+        if (ids.isEmpty()) return emptyMap()
+        return ids.distinct()
+            .chunked(400)
+            .flatMap { animeDao.getByIds(it) }
+            .associateBy { it.id }
+    }
 
     fun selectStatus(status: WatchStatus) {
         selectedCollectionId.value = null
@@ -232,18 +256,23 @@ class LibraryViewModel @Inject constructor(
 
     fun updateSearchQuery(query: String) {
         searchQuery.value = query
+        ftsSearchJob?.cancel()
         if (query.isBlank()) {
             ftsMatchIds.value = null
             return
         }
-        viewModelScope.launch {
-            val sanitized = query.trim().replace(Regex("[^\\p{L}\\p{N}\\s]"), " ").trim()
-            if (sanitized.isBlank()) {
+        ftsSearchJob = viewModelScope.launch {
+            val tokens = query.trim()
+                .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
+                .trim()
+                .split(Regex("\\s+"))
+                .filter { it.isNotBlank() && it.uppercase() !in FTS_RESERVED_OPERATORS }
+            if (tokens.isEmpty()) {
                 ftsMatchIds.value = null
             } else {
-                val ftsQuery = sanitized.split(Regex("\\s+")).joinToString(" ") { "$it*" }
-                val hits = runCatching { animeDao.searchFts(ftsQuery, limit = 100) }.getOrDefault(emptyList())
-                ftsMatchIds.value = hits.map { it.id }.toSet()
+                val ftsQuery = tokens.joinToString(" ") { "$it*" }
+                val ids = runCatching { animeDao.searchLibraryFtsIds(ftsQuery, limit = 500) }.getOrDefault(emptyList())
+                ftsMatchIds.value = ids.toSet()
             }
         }
     }
@@ -329,8 +358,13 @@ class LibraryViewModel @Inject constructor(
 
     private data class SyncBannerState(
         val account: ShikimoriAccount?,
+        val connectedCount: Int,
         val pending: Int,
         val syncing: Boolean,
         val message: String?,
     )
+
+    companion object {
+        private val FTS_RESERVED_OPERATORS = setOf("AND", "OR", "NOT", "NEAR")
+    }
 }

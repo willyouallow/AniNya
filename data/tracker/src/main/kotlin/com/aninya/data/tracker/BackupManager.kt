@@ -1,22 +1,28 @@
 package com.aninya.data.tracker
 
+import androidx.room.withTransaction
 import com.aninya.core.common.AppError
 import com.aninya.core.common.AppResult
 import com.aninya.core.common.IoDispatcher
+import com.aninya.core.database.AniNyaDatabase
 import com.aninya.core.database.dao.AnimeDao
+import com.aninya.core.database.dao.CollectionDao
 import com.aninya.core.database.dao.EpisodeProgressDao
 import com.aninya.core.database.dao.LibraryDao
 import com.aninya.core.database.dao.SourceMappingDao
 import com.aninya.core.database.entity.AnimeEntity
+import com.aninya.core.database.entity.CollectionAnimeCrossRef
 import com.aninya.core.database.entity.EpisodeProgressEntity
 import com.aninya.core.database.entity.LibraryEntryEntity
 import com.aninya.core.database.entity.SourceTitleMappingEntity
+import com.aninya.core.database.entity.UserCollectionEntity
 import com.aninya.core.datastore.SecureTokenStore
 import com.aninya.core.datastore.SettingsRepository
 import com.aninya.core.model.AnimeKind
 import com.aninya.core.model.AnimeStatus
 import com.aninya.core.model.UserPreferences
 import com.aninya.core.model.WatchStatus
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -39,14 +45,31 @@ import javax.inject.Singleton
 
 @Serializable
 data class AniNyaBackupSnapshot(
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = 2,
     val createdAt: Long = System.currentTimeMillis(),
-    val appVersion: String = "0.1.0",
+    val appVersion: String = "0.4.0",
     val animeCache: List<BackupAnimeDto> = emptyList(),
     val libraryEntries: List<BackupLibraryEntryDto> = emptyList(),
     val episodeProgress: List<BackupEpisodeProgressDto> = emptyList(),
     val sourceMappings: List<BackupSourceMappingDto> = emptyList(),
+    val userCollections: List<BackupCollectionDto> = emptyList(),
+    val collectionRefs: List<BackupCollectionRefDto> = emptyList(),
     val userPreferences: UserPreferences = UserPreferences(),
+)
+
+@Serializable
+data class BackupCollectionDto(
+    val id: Long,
+    val name: String,
+    val emoji: String = "⭐",
+    val createdAt: Long = 0L,
+)
+
+@Serializable
+data class BackupCollectionRefDto(
+    val collectionId: Long,
+    val animeId: String,
+    val addedAt: Long = 0L,
 )
 
 @Serializable
@@ -114,6 +137,7 @@ data class BackupRestoreSummary(
     val libraryCount: Int,
     val progressCount: Int,
     val mappingCount: Int,
+    val collectionCount: Int = 0,
 )
 
 data class WebDavConfig(
@@ -132,10 +156,12 @@ data class WebDavConfig(
  */
 @Singleton
 class BackupManager @Inject constructor(
+    private val database: AniNyaDatabase,
     private val animeDao: AnimeDao,
     private val libraryDao: LibraryDao,
     private val episodeProgressDao: EpisodeProgressDao,
     private val sourceMappingDao: SourceMappingDao,
+    private val collectionDao: CollectionDao,
     private val settingsRepository: SettingsRepository,
     private val secureTokenStore: SecureTokenStore,
     private val okHttpClient: OkHttpClient,
@@ -157,41 +183,54 @@ class BackupManager @Inject constructor(
     suspend fun createSnapshot(): AniNyaBackupSnapshot = withContext(ioDispatcher) {
         val prefs = settingsRepository.userPreferences.first()
         AniNyaBackupSnapshot(
+            schemaVersion = 2,
+            appVersion = "0.4.0",
             animeCache = animeDao.getAll().map { it.toBackupDto() },
             libraryEntries = libraryDao.getAll().map { it.toBackupDto() },
             episodeProgress = episodeProgressDao.getAll().map { it.toBackupDto() },
             sourceMappings = sourceMappingDao.getAll().map { it.toBackupDto() },
+            userCollections = collectionDao.getAllCollections().map {
+                BackupCollectionDto(id = it.id, name = it.name, emoji = it.emoji, createdAt = it.createdAt)
+            },
+            collectionRefs = collectionDao.getAllCrossRefs().map {
+                BackupCollectionRefDto(collectionId = it.collectionId, animeId = it.animeId, addedAt = it.addedAt)
+            },
             userPreferences = prefs,
         )
     }
 
     suspend fun exportToStream(output: OutputStream): AppResult<BackupRestoreSummary> = withContext(ioDispatcher) {
-        runCatching {
+        try {
             val snapshot = createSnapshot()
             val bytes = encodeGzip(json, snapshot)
             output.write(bytes)
             output.flush()
-            BackupRestoreSummary(
-                animeCount = snapshot.animeCache.size,
-                libraryCount = snapshot.libraryEntries.size,
-                progressCount = snapshot.episodeProgress.size,
-                mappingCount = snapshot.sourceMappings.size,
+            AppResult.Success(
+                BackupRestoreSummary(
+                    animeCount = snapshot.animeCache.size,
+                    libraryCount = snapshot.libraryEntries.size,
+                    progressCount = snapshot.episodeProgress.size,
+                    mappingCount = snapshot.sourceMappings.size,
+                    collectionCount = snapshot.userCollections.size,
+                ),
             )
-        }.fold(
-            onSuccess = { AppResult.Success(it) },
-            onFailure = { AppResult.Error(AppError.Unknown("Ошибка сохранения бекапа: ${it.message}", it)) },
-        )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            AppResult.Error(AppError.Unknown("Ошибка сохранения бекапа: ${t.message}", t))
+        }
     }
 
     suspend fun importFromStream(input: InputStream): AppResult<BackupRestoreSummary> = withContext(ioDispatcher) {
-        runCatching {
+        try {
             val bytes = input.readBytes()
             val snapshot = decodeGzip(json, bytes)
-            restoreSnapshot(snapshot)
-        }.fold(
-            onSuccess = { AppResult.Success(it) },
-            onFailure = { AppResult.Error(AppError.Parsing("Не удалось прочитать файл бекапа: ${it.message}", it)) },
-        )
+            AppResult.Success(restoreSnapshot(snapshot))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            AppResult.Error(AppError.Parsing("Не удалось прочитать файл бекапа: ${t.message}", t))
+        }
     }
 
     suspend fun uploadToWebDav(config: WebDavConfig): AppResult<BackupRestoreSummary> = withContext(ioDispatcher) {
@@ -199,14 +238,14 @@ class BackupManager @Inject constructor(
             return@withContext AppResult.Error(AppError.Network("Укажите корректный URL WebDAV-сервера"))
         }
         saveWebDavConfig(config)
-        runCatching {
+        try {
             val snapshot = createSnapshot()
             val bytes = encodeGzip(json, snapshot)
             val targetUrl = "${config.baseUrl.trimEnd('/')}/$DEFAULT_BACKUP_FILENAME"
             val reqBuilder = Request.Builder()
                 .url(targetUrl)
                 .put(bytes.toRequestBody("application/gzip".toMediaType()))
-                .header("User-Agent", "AniNya-Android/0.1")
+                .header("User-Agent", "AniNya-Android/0.4")
             if (config.username.isNotBlank()) {
                 reqBuilder.header("Authorization", Credentials.basic(config.username, config.password))
             }
@@ -215,16 +254,20 @@ class BackupManager @Inject constructor(
                     throw IllegalStateException("WebDAV PUT вернул HTTP ${resp.code}")
                 }
             }
-            BackupRestoreSummary(
-                animeCount = snapshot.animeCache.size,
-                libraryCount = snapshot.libraryEntries.size,
-                progressCount = snapshot.episodeProgress.size,
-                mappingCount = snapshot.sourceMappings.size,
+            AppResult.Success(
+                BackupRestoreSummary(
+                    animeCount = snapshot.animeCache.size,
+                    libraryCount = snapshot.libraryEntries.size,
+                    progressCount = snapshot.episodeProgress.size,
+                    mappingCount = snapshot.sourceMappings.size,
+                    collectionCount = snapshot.userCollections.size,
+                ),
             )
-        }.fold(
-            onSuccess = { AppResult.Success(it) },
-            onFailure = { AppResult.Error(AppError.Network(it.message ?: "Ошибка загрузки на WebDAV", it)) },
-        )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            AppResult.Error(AppError.Network(t.message ?: "Ошибка загрузки на WebDAV", t))
+        }
     }
 
     suspend fun downloadFromWebDav(config: WebDavConfig): AppResult<BackupRestoreSummary> = withContext(ioDispatcher) {
@@ -232,12 +275,12 @@ class BackupManager @Inject constructor(
             return@withContext AppResult.Error(AppError.Network("Укажите корректный URL WebDAV-сервера"))
         }
         saveWebDavConfig(config)
-        runCatching {
+        try {
             val targetUrl = "${config.baseUrl.trimEnd('/')}/$DEFAULT_BACKUP_FILENAME"
             val reqBuilder = Request.Builder()
                 .url(targetUrl)
                 .get()
-                .header("User-Agent", "AniNya-Android/0.1")
+                .header("User-Agent", "AniNya-Android/0.4")
             if (config.username.isNotBlank()) {
                 reqBuilder.header("Authorization", Credentials.basic(config.username, config.password))
             }
@@ -248,25 +291,55 @@ class BackupManager @Inject constructor(
                 resp.body.bytes()
             }
             val snapshot = decodeGzip(json, bytes)
-            restoreSnapshot(snapshot)
-        }.fold(
-            onSuccess = { AppResult.Success(it) },
-            onFailure = { AppResult.Error(AppError.Network(it.message ?: "Ошибка восстановления с WebDAV", it)) },
-        )
+            AppResult.Success(restoreSnapshot(snapshot))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            AppResult.Error(AppError.Network(t.message ?: "Ошибка восстановления с WebDAV", t))
+        }
     }
 
     private suspend fun restoreSnapshot(snapshot: AniNyaBackupSnapshot): BackupRestoreSummary {
-        if (snapshot.animeCache.isNotEmpty()) {
-            animeDao.upsertAll(snapshot.animeCache.map { it.toEntity() })
-        }
-        if (snapshot.libraryEntries.isNotEmpty()) {
-            libraryDao.upsertAll(snapshot.libraryEntries.map { it.toEntity() })
-        }
-        if (snapshot.episodeProgress.isNotEmpty()) {
-            episodeProgressDao.upsertAll(snapshot.episodeProgress.map { it.toEntity() })
-        }
-        if (snapshot.sourceMappings.isNotEmpty()) {
-            sourceMappingDao.upsertAll(snapshot.sourceMappings.map { it.toEntity() })
+        database.withTransaction {
+            if (snapshot.animeCache.isNotEmpty()) {
+                animeDao.upsertAll(snapshot.animeCache.map { it.toEntity() })
+            }
+            if (snapshot.libraryEntries.isNotEmpty()) {
+                libraryDao.upsertAll(snapshot.libraryEntries.map { it.toEntity() })
+            }
+            if (snapshot.episodeProgress.isNotEmpty()) {
+                episodeProgressDao.upsertAll(snapshot.episodeProgress.map { it.toEntity() })
+            }
+            if (snapshot.sourceMappings.isNotEmpty()) {
+                sourceMappingDao.upsertAll(snapshot.sourceMappings.map { it.toEntity() })
+            }
+            if (snapshot.userCollections.isNotEmpty()) {
+                collectionDao.upsertCollections(
+                    snapshot.userCollections.map {
+                        UserCollectionEntity(
+                            id = it.id,
+                            name = it.name,
+                            emoji = it.emoji,
+                            createdAt = it.createdAt,
+                        )
+                    },
+                )
+            }
+            if (snapshot.collectionRefs.isNotEmpty()) {
+                val validCollectionIds = snapshot.userCollections.map { it.id }.toSet()
+                val refsToInsert = snapshot.collectionRefs
+                    .filter { validCollectionIds.isEmpty() || it.collectionId in validCollectionIds }
+                    .map {
+                        CollectionAnimeCrossRef(
+                            collectionId = it.collectionId,
+                            animeId = it.animeId,
+                            addedAt = it.addedAt,
+                        )
+                    }
+                if (refsToInsert.isNotEmpty()) {
+                    collectionDao.addAnimeRefsToCollections(refsToInsert)
+                }
+            }
         }
         settingsRepository.updateUserPreferences { snapshot.userPreferences }
         return BackupRestoreSummary(
@@ -274,6 +347,7 @@ class BackupManager @Inject constructor(
             libraryCount = snapshot.libraryEntries.size,
             progressCount = snapshot.episodeProgress.size,
             mappingCount = snapshot.sourceMappings.size,
+            collectionCount = snapshot.userCollections.size,
         )
     }
 

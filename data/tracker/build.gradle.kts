@@ -17,6 +17,7 @@ dependencies {
     implementation(projects.provider.api)
     implementation(projects.data.catalog)
 
+    implementation(libs.androidx.room.ktx)
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
 

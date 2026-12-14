@@ -16,6 +16,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.addPerKeyFactory
 import uy.kohesive.injekt.api.addSingleton
 import uy.kohesive.injekt.api.get
 
@@ -110,8 +111,26 @@ class AniyomiBridgeTest {
     }
 
     @Test
-    fun `injekt singleton registry resolves registered instance`() {
+    fun `injekt singleton and per-key factory resolve isolated instances`() {
         Injekt.addSingleton<String>("aninya-test-singleton")
         assertTrue(Injekt.get<String>() == "aninya-test-singleton")
+
+        var calls = 0
+        Injekt.addPerKeyFactory<String, Int> { k -> "val_${k}_${++calls}" }
+        val first1 = Injekt.get<String>(101)
+        val second1 = Injekt.get<String>(101)
+        val first2 = Injekt.get<String>(202)
+        assertEquals(first1, second1)
+        assertTrue(first1 != first2)
+    }
+
+    @Test
+    fun `extracts episode numbers without matching resolution or season numbers`() {
+        val ep1 = SEpisode.create().apply { name = "[1080p] Сезон 2, Серия 5"; episode_number = -1f }
+        val ep2 = SEpisode.create().apply { name = "[720p] S02E01 — Pilot"; episode_number = -1f }
+        val ep0 = SEpisode.create().apply { name = "Episode 0"; episode_number = 0f }
+        assertEquals(5, AniyomiExtensionAdapter.extractEpisodeNumber(ep1, 0))
+        assertEquals(1, AniyomiExtensionAdapter.extractEpisodeNumber(ep2, 0))
+        assertEquals(0, AniyomiExtensionAdapter.extractEpisodeNumber(ep0, 1))
     }
 }

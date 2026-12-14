@@ -181,7 +181,7 @@ fun LibraryScreen(
             ) {
                 FilledTonalIconButton(
                     onClick = {
-                        if (state.shikimoriAccount != null) viewModel.syncNow() else onOpenSyncAndBackup()
+                        if (state.hasAnyConnectedTracker) viewModel.syncNow() else onOpenSyncAndBackup()
                     },
                     modifier = Modifier.size(48.dp),
                 ) {
@@ -190,7 +190,7 @@ fun LibraryScreen(
                     } else {
                         Icon(
                             Icons.Rounded.Sync,
-                            contentDescription = if (state.shikimoriAccount != null) "Синхронизировать" else "Подключить трекер",
+                            contentDescription = if (state.hasAnyConnectedTracker) "Синхронизировать" else "Подключить трекер",
                         )
                     }
                 }

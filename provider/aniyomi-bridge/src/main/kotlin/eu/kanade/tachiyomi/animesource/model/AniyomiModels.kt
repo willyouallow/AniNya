@@ -27,6 +27,17 @@ interface SAnime {
     var season_number: Double
     var initialized: Boolean
 
+    fun copyFrom(other: SAnime) {
+        if (other.author != null) author = other.author
+        if (other.artist != null) artist = other.artist
+        if (other.description != null) description = other.description
+        if (other.genre != null) genre = other.genre
+        if (other.thumbnail_url != null) thumbnail_url = other.thumbnail_url
+        if (other.background_url != null) background_url = other.background_url
+        status = other.status
+        if (!initialized) initialized = other.initialized
+    }
+
     companion object {
         const val UNKNOWN = 0
         const val ONGOING = 1
@@ -65,6 +76,17 @@ interface SEpisode {
     var scanlator: String?
     var summary: String?
     var preview_url: String?
+
+    fun copyFrom(other: SEpisode) {
+        name = other.name
+        url = other.url
+        date_upload = other.date_upload
+        episode_number = other.episode_number
+        fillermark = other.fillermark
+        scanlator = other.scanlator
+        summary = other.summary
+        preview_url = other.preview_url
+    }
 
     companion object {
         fun create(): SEpisode = SEpisodeImpl()
@@ -121,11 +143,12 @@ data class Video(
     val ffmpegStreamArgs: List<Pair<String, String>> = emptyList(),
     val ffmpegVideoArgs: List<Pair<String, String>> = emptyList(),
     val internalData: String = "",
-    val initialized: Boolean = false,
+    val initialized: Boolean = videoUrl.isNotBlank(),
+    val pageUrl: String = "",
 ) {
     @Suppress("unused")
     val url: String
-        get() = videoUrl
+        get() = pageUrl.ifBlank { videoUrl }
 
     @Suppress("unused")
     val quality: String
@@ -140,10 +163,12 @@ data class Video(
         audioTracks: List<Track> = emptyList(),
     ) : this(
         videoTitle = quality,
-        videoUrl = videoUrl ?: url,
+        videoUrl = videoUrl.orEmpty(),
         headers = headers,
         subtitleTracks = subtitleTracks,
         audioTracks = audioTracks,
+        initialized = !videoUrl.isNullOrBlank(),
+        pageUrl = url,
     )
 }
 

@@ -15,20 +15,29 @@ import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * Фоновый воркер офлайн-загрузки серий (`WorkManager` + `ForegroundService`, 100% 16 KB page-size safe):
- * - Для прямых MP4/MKV: докачка через HTTP `Range` поверх единого `OkHttpClient` + sidecar субтитры/аудио.
+ * - Для прямых MP4/MKV: докачка через HTTP `Range` + `If-Range` в `.part` файл с проверкой `Content-Length` и атомарным rename.
  * - Для HLS (`.m3u8`):
- *   - Нешифрованный MPEG-TS → скачивание сегментов с возобновлением и быстрая бинарная сборка в `.ts`.
- *   - fMP4 или AES-128 HLS → скачивание init/ключей/сегментов и автономный локальный `playlist.m3u8` для `libmpv`.
+ *   - Нешифрованный MPEG-TS → атомарное скачивание сегментов в `.part` и бинарная сборка в `.ts`.
+ *   - fMP4 или AES-128 HLS → атомарное скачивание init/ключей/сегментов и автономный локальный `playlist.m3u8` для `libmpv`.
  */
 @HiltWorker
 class DownloadEpisodeWorker @AssistedInject constructor(
@@ -142,10 +151,7 @@ class DownloadEpisodeWorker @AssistedInject constructor(
                     },
                 )
                 outputFile = File(downloadsRoot, "$safeBase.$ext")
-                if (outputFile.exists()) outputFile.delete()
-                if (!rawVideoFile.renameTo(outputFile)) {
-                    rawVideoFile.copyTo(outputFile, overwrite = true)
-                }
+                atomicReplaceFile(rawVideoFile, outputFile)
                 val sidecarBytes = downloadCompanionSidecars(
                     targetDir = downloadsRoot,
                     sidecarPrefix = "$safeBase.",
@@ -166,11 +172,18 @@ class DownloadEpisodeWorker @AssistedInject constructor(
             )
             Result.success()
         } catch (ce: CancellationException) {
-            updateDb(DownloadStatus.PAUSED, downloadDao.getEntry(animeId, episodeNumber, voiceover)?.progress ?: 0f)
+            withContext(NonCancellable) {
+                val prev = runCatching { downloadDao.getEntry(animeId, episodeNumber, voiceover) }.getOrNull()
+                if (prev != null && prev.status != DownloadStatus.COMPLETED) {
+                    updateDb(DownloadStatus.PAUSED, prev.progress)
+                }
+            }
             throw ce
         } catch (t: Throwable) {
             Log.e(TAG, "Download failed for $animeId ep $episodeNumber", t)
-            updateDb(DownloadStatus.FAILED, 0f)
+            withContext(NonCancellable) {
+                updateDb(DownloadStatus.FAILED, 0f)
+            }
             Result.failure()
         }
     }
@@ -204,7 +217,8 @@ class DownloadEpisodeWorker @AssistedInject constructor(
         val needsPlaylistBundle = mediaPlaylist.hasEncryptionKey || mediaPlaylist.initSegmentUrl != null
 
         if (needsPlaylistBundle) {
-            // Автономный локальный HLS-пакет (fMP4 или AES-128): libmpv нативно читает локальный playlist.m3u8 + ключи + сегменты.
+            // Автономный локальный HLS-пакет (fMP4 или AES-128): каждый файл пишется через .part -> rename,
+            // поэтому существующий финальный файл гарантированно завершён целиком.
             val bundleDir = File(downloadsRoot, safeBase).apply { mkdirs() }
             var downloadedBytes = 0L
 
@@ -259,13 +273,15 @@ class DownloadEpisodeWorker @AssistedInject constructor(
                 keyUrlToLocalName = keyUrlToLocalName,
                 segmentLocalNames = segmentLocalNames,
             )
+            val tmpPlaylist = File(bundleDir, "playlist.m3u8.part")
             val playlistFile = File(bundleDir, "playlist.m3u8")
-            playlistFile.writeText(offlineM3u8)
+            tmpPlaylist.writeText(offlineM3u8)
+            atomicReplaceFile(tmpPlaylist, playlistFile)
             downloadedBytes += playlistFile.length()
             return playlistFile to downloadedBytes
         }
 
-        // Стандартный нешифрованный MPEG-TS HLS: скачиваем сегменты и склеиваем в единый .ts без перекодирования.
+        // Стандартный нешифрованный MPEG-TS HLS: атомарно скачиваем сегменты и склеиваем в .ts.part -> .ts.
         val segmentsDir = File(workDir, "seg").apply { mkdirs() }
         val localFiles = mutableListOf<File>()
         var downloadedBytes = 0L
@@ -282,8 +298,10 @@ class DownloadEpisodeWorker @AssistedInject constructor(
         }
 
         onAssemblyStart()
+        val tmpOutput = File(downloadsRoot, "$safeBase.ts.part")
         val outputFile = File(downloadsRoot, "$safeBase.ts")
-        concatBinaryFiles(localFiles, outputFile)
+        concatBinaryFiles(localFiles, tmpOutput)
+        atomicReplaceFile(tmpOutput, outputFile)
 
         val sidecarBytes = downloadCompanionSidecars(
             targetDir = downloadsRoot,
@@ -345,36 +363,73 @@ class DownloadEpisodeWorker @AssistedInject constructor(
         }
     }
 
-    private fun fetchText(url: String, headers: Map<String, String>): String {
+    private suspend fun fetchText(url: String, headers: Map<String, String>): String {
         val builder = Request.Builder().url(url).get()
         applyHeaders(builder, headers)
-        okHttpClient.newCall(builder.build()).execute().use { resp ->
+        okHttpClient.newCall(builder.build()).awaitResponse().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code} для $url")
             return resp.body.string()
         }
     }
 
+    /**
+     * Атомарное скачивание в `<name>.part` с безопасным Range + If-Range resume,
+     * обработкой 416 через полный перезапрос и проверкой `written == expectedTotal` перед переименованием.
+     */
     private suspend fun downloadDirectWithResume(
         url: String,
         headers: Map<String, String>,
         targetFile: File,
         onProgress: suspend (fraction: Float, totalBytes: Long) -> Unit,
     ) {
-        val existingBytes = if (targetFile.exists()) targetFile.length() else 0L
+        if (targetFile.exists() && targetFile.length() > 0L) {
+            onProgress(1f, targetFile.length())
+            return
+        }
+        val partFile = File(targetFile.parentFile, "${targetFile.name}.part")
+        val etagFile = File(targetFile.parentFile, "${targetFile.name}.etag")
+
+        downloadIntoPart(url, headers, partFile, etagFile, allowRange = true, onProgress = onProgress)
+        atomicReplaceFile(partFile, targetFile)
+        etagFile.delete()
+    }
+
+    private suspend fun downloadIntoPart(
+        url: String,
+        headers: Map<String, String>,
+        partFile: File,
+        etagFile: File,
+        allowRange: Boolean,
+        onProgress: suspend (fraction: Float, totalBytes: Long) -> Unit,
+    ) {
+        val existingBytes = if (allowRange && partFile.exists()) partFile.length() else 0L
+        val savedValidator = if (existingBytes > 0L && etagFile.exists()) {
+            runCatching { etagFile.readText().trim().takeIf { it.isNotBlank() } }.getOrNull()
+        } else {
+            null
+        }
         val builder = Request.Builder().url(url).get()
         applyHeaders(builder, headers)
         if (existingBytes > 0L) {
             builder.header("Range", "bytes=$existingBytes-")
+            if (savedValidator != null) {
+                builder.header("If-Range", savedValidator)
+            }
         }
 
-        okHttpClient.newCall(builder.build()).execute().use { resp ->
-            if (resp.code == 416) {
-                // Файл уже полностью скачан
-                onProgress(1f, existingBytes)
-                return
+        val retryFull = okHttpClient.newCall(builder.build()).awaitResponse().use { resp ->
+            if (resp.code == 416 && allowRange) {
+                // Диапазон устарел или не совпадает с сервером — НЕ считаем файл готовым, качаем заново.
+                partFile.delete()
+                etagFile.delete()
+                return@use true
             }
             if (!resp.isSuccessful) {
                 throw IllegalStateException("HTTP ${resp.code} при скачивании $url")
+            }
+            val validator = resp.header("ETag") ?: resp.header("Last-Modified")
+            if (!validator.isNullOrBlank()) {
+                runCatching { etagFile.writeText(validator) }
             }
             val isPartial = resp.code == 206 && existingBytes > 0L
             val contentLength = resp.body.contentLength()
@@ -385,10 +440,11 @@ class DownloadEpisodeWorker @AssistedInject constructor(
             }
 
             var written = if (isPartial) existingBytes else 0L
-            FileOutputStream(targetFile, isPartial).use { out ->
+            FileOutputStream(partFile, isPartial).use { out ->
                 val buffer = ByteArray(DEFAULT_BUFFER_SIZE * 4)
                 val input = resp.body.byteStream()
                 while (true) {
+                    kotlin.coroutines.coroutineContext.ensureActive()
                     val read = input.read(buffer)
                     if (read <= 0) break
                     out.write(buffer, 0, read)
@@ -399,13 +455,46 @@ class DownloadEpisodeWorker @AssistedInject constructor(
                 }
                 out.flush()
             }
+            if (expectedTotal > 0L && written != expectedTotal) {
+                throw IOException("Неполная загрузка: получено $written из $expectedTotal байт")
+            }
+            if (written <= 0L) {
+                throw IOException("Сервер вернул пустой файл для $url")
+            }
             onProgress(1f, written)
+            false
         }
+        if (retryFull) {
+            downloadIntoPart(url, headers, partFile, etagFile, allowRange = false, onProgress = onProgress)
+        }
+    }
+
+    private fun atomicReplaceFile(source: File, destination: File) {
+        if (destination.exists()) destination.delete()
+        if (!source.renameTo(destination)) {
+            source.copyTo(destination, overwrite = true)
+            source.delete()
+        }
+    }
+
+    private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation { cancel() }
+        enqueue(
+            object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    if (cont.isActive) cont.resume(response) else response.close()
+                }
+            },
+        )
     }
 
     private fun applyHeaders(builder: Request.Builder, headers: Map<String, String>) {
         if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
-            builder.header("User-Agent", "AniNya-Android/0.1")
+            builder.header("User-Agent", "AniNya-Android/0.4")
         }
         headers.forEach { (k, v) -> builder.header(k, v) }
     }

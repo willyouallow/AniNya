@@ -2,11 +2,14 @@ package com.aninya.core.network
 
 import com.aninya.core.model.DohProvider
 import com.aninya.core.model.NetworkSettings
+import okhttp3.Authenticator
+import okhttp3.Credentials
 import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.dnsoverhttps.DnsOverHttps
 import java.net.InetAddress
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -16,12 +19,31 @@ import javax.inject.Singleton
  * и автоматическим откатом к системному DNS при сбое DoH.
  */
 @Singleton
-class DynamicDns @Inject constructor() : Dns {
+class DynamicDns @Inject constructor(
+    private val dynamicProxySelector: DynamicProxySelector,
+) : Dns {
 
-    private val bootstrapClient = OkHttpClient.Builder().build()
+    private val bootstrapClient = OkHttpClient.Builder()
+        .proxySelector(dynamicProxySelector)
+        .proxyAuthenticator(
+            Authenticator { _, response ->
+                val cfg = dynamicProxySelector.current()
+                if (!cfg.isActive || cfg.username.isBlank()) return@Authenticator null
+                if (response.request.header("Proxy-Authorization") != null) return@Authenticator null
+                response.request.newBuilder()
+                    .header("Proxy-Authorization", Credentials.basic(cfg.username, cfg.password))
+                    .build()
+            },
+        )
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
+        .writeTimeout(5, TimeUnit.SECONDS)
+        .build()
+
     private val activeDoh = AtomicReference<Dns>(Dns.SYSTEM)
 
     fun update(settings: NetworkSettings) {
+        bootstrapClient.connectionPool.evictAll()
         val provider = settings.dohProvider
         if (provider == DohProvider.SYSTEM) {
             activeDoh.set(Dns.SYSTEM)
@@ -41,7 +63,7 @@ class DynamicDns @Inject constructor() : Dns {
         val builder = DnsOverHttps.Builder()
             .client(bootstrapClient)
             .url(parsedUrl)
-            .includeIPv6(false)
+            .includeIPv6(true)
 
         if (provider.bootstrapIps.isNotEmpty()) {
             val bootstrapAddresses = provider.bootstrapIps.mapNotNull { ip ->

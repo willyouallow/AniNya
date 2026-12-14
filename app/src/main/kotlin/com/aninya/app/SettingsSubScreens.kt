@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -42,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.aninya.core.designsystem.theme.AniNyaTokens
 import com.aninya.core.model.Anime4kPreset
@@ -62,7 +65,9 @@ private fun SettingsSubScreenScaffold(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding(),
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding(),
         ) {
             Row(
                 modifier = Modifier
@@ -93,6 +98,8 @@ internal fun AppearancePlayerSettingsScreen(
     onSelectAnime4k: (Anime4kPreset) -> Unit,
     onToggleAutoSkipOpening: (Boolean) -> Unit,
     onToggleAutoSkipEnding: (Boolean) -> Unit,
+    onToggleAntiSpoiler: (Boolean) -> Unit = {},
+    onSetWatchedThreshold: (Int) -> Unit = {},
 ) {
     val prefs = state.userPreferences
     SettingsSubScreenScaffold(title = "Оформление и плеер", onBack = onBack) {
@@ -141,6 +148,21 @@ internal fun AppearancePlayerSettingsScreen(
                             }
                             Switch(checked = prefs.dynamicPosterTheme, onCheckedChange = onToggleDynamicPoster)
                         }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Анти-спойлер режим", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "Скрывать названия и превью ещё не просмотренных серий",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(checked = prefs.antiSpoilerMode, onCheckedChange = onToggleAntiSpoiler)
+                        }
                     }
                 }
             }
@@ -188,6 +210,22 @@ internal fun AppearancePlayerSettingsScreen(
                             Text("Автопропуск эндингов (ED)", style = MaterialTheme.typography.bodyMedium)
                             Switch(checked = prefs.autoSkipEnding, onCheckedChange = onToggleAutoSkipEnding)
                         }
+                        Text(
+                            text = "Порог авто-отметки серии просмотренной: ${prefs.markWatchedThresholdPercent}%",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            listOf(75, 80, 85, 90, 95).forEach { pct ->
+                                FilterChip(
+                                    selected = prefs.markWatchedThresholdPercent == pct,
+                                    onClick = { onSetWatchedThreshold(pct) },
+                                    label = { Text("$pct%") },
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -205,9 +243,12 @@ internal fun NetworkSettingsScreen(
     onProbeMirrors: () -> Unit,
 ) {
     val net = state.networkSettings
+    var customDohUrl by rememberSaveable(net.customDohUrl) { mutableStateOf(net.customDohUrl) }
     var proxyType by rememberSaveable(net.proxy.type) { mutableStateOf(net.proxy.type) }
     var proxyHost by rememberSaveable(net.proxy.host) { mutableStateOf(net.proxy.host) }
     var proxyPort by rememberSaveable(net.proxy.port) { mutableStateOf(net.proxy.port.toString()) }
+    var proxyUsername by rememberSaveable(net.proxy.username) { mutableStateOf(net.proxy.username) }
+    var proxyPassword by rememberSaveable(net.proxy.password) { mutableStateOf(net.proxy.password) }
     var splitRouting by rememberSaveable(net.proxy.splitRoutingEnabled) { mutableStateOf(net.proxy.splitRoutingEnabled) }
 
     SettingsSubScreenScaffold(title = "Сеть и обход блокировок", onBack = onBack) {
@@ -298,17 +339,34 @@ internal fun NetworkSettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            listOf(
-                                DohProvider.SYSTEM,
-                                DohProvider.CLOUDFLARE,
-                                DohProvider.QUAD9,
-                                DohProvider.ADGUARD,
-                            ).forEach { provider ->
+                            DohProvider.entries.forEach { provider ->
                                 FilterChip(
                                     selected = net.dohProvider == provider,
-                                    onClick = { onSelectDoh(provider, "") },
+                                    onClick = {
+                                        onSelectDoh(
+                                            provider,
+                                            if (provider == DohProvider.CUSTOM) customDohUrl else "",
+                                        )
+                                    },
                                     label = { Text(provider.displayName) },
                                 )
+                            }
+                        }
+                        if (net.dohProvider == DohProvider.CUSTOM) {
+                            OutlinedTextField(
+                                value = customDohUrl,
+                                onValueChange = { customDohUrl = it },
+                                label = { Text("HTTPS URL DoH-сервера") },
+                                placeholder = { Text("https://dns.google/dns-query") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Button(
+                                onClick = { onSelectDoh(DohProvider.CUSTOM, customDohUrl.trim()) },
+                                enabled = customDohUrl.trim().startsWith("https://"),
+                                shape = RoundedCornerShape(999.dp),
+                            ) {
+                                Text("Сохранить DoH URL")
                             }
                         }
                     }
@@ -351,6 +409,23 @@ internal fun NetworkSettingsScreen(
                                     modifier = Modifier.weight(1f),
                                 )
                             }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = proxyUsername,
+                                    onValueChange = { proxyUsername = it },
+                                    label = { Text("Логин (опц.)") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                OutlinedTextField(
+                                    value = proxyPassword,
+                                    onValueChange = { proxyPassword = it },
+                                    label = { Text("Пароль (опц.)") },
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -374,6 +449,8 @@ internal fun NetworkSettingsScreen(
                                         type = proxyType,
                                         host = proxyHost.trim(),
                                         port = proxyPort.toIntOrNull()?.coerceIn(1, 65535) ?: 1080,
+                                        username = proxyUsername.trim(),
+                                        password = proxyPassword,
                                         splitRoutingEnabled = splitRouting,
                                     ),
                                 )
@@ -485,7 +562,7 @@ internal fun AboutUpdatesScreen(
                                 val shaBadge = if (!info.expectedSha256.isNullOrBlank()) {
                                     "SHA-256: ${info.expectedSha256.take(12)}..."
                                 } else {
-                                    "Без SHA256SUMS в релизе"
+                                    "Без SHA256SUMS в релизе (установка заблокирована)"
                                 }
                                 Text(
                                     text = "${info.releaseName} · $shaBadge",
@@ -530,7 +607,7 @@ internal fun AboutUpdatesScreen(
                     ) {
                         Text("Лицензии и стек", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
                         Text(
-                            text = "• AniNya — GNU GPL-3.0 (open-source)\n• Плеер — libmpv + ffmpeg-kit\n• Апскейл — Anime4K v4 (MIT)\n• Каталог — Shikimori GraphQL, AniLiberty API, AniList, trace.moe",
+                            text = "• AniNya — GNU GPL-3.0 (open-source)\n• Плеер — libmpv (16 KB aligned)\n• Апскейл — Anime4K v4 (MIT)\n• Каталог — Shikimori GraphQL, AniLiberty API, AniList, trace.moe",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

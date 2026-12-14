@@ -7,10 +7,20 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
+import rx.Observable
 
 interface AnimeSource {
     val id: Long
     val name: String
+
+    @Deprecated("Use getAnimeDetails instead")
+    fun fetchAnimeDetails(anime: SAnime): Observable<SAnime> = Observable.just(anime)
+
+    @Deprecated("Use getEpisodeList instead")
+    fun fetchEpisodeList(anime: SAnime): Observable<List<SEpisode>> = Observable.just(emptyList())
+
+    @Deprecated("Use getVideoList instead")
+    fun fetchVideoList(episode: SEpisode): Observable<List<Video>> = Observable.just(emptyList())
 
     suspend fun getAnimeDetails(anime: SAnime): SAnime
     suspend fun getEpisodeList(anime: SAnime): List<SEpisode>
@@ -23,6 +33,16 @@ interface AnimeSource {
 interface AnimeCatalogueSource : AnimeSource {
     val lang: String
     val supportsLatest: Boolean
+
+    @Deprecated("Use getPopularAnime instead")
+    fun fetchPopularAnime(page: Int): Observable<AnimesPage> = Observable.just(AnimesPage(emptyList(), false))
+
+    @Deprecated("Use getSearchAnime instead")
+    fun fetchSearchAnime(page: Int, query: String, filters: AnimeFilterList): Observable<AnimesPage> =
+        Observable.just(AnimesPage(emptyList(), false))
+
+    @Deprecated("Use getLatestUpdates instead")
+    fun fetchLatestUpdates(page: Int): Observable<AnimesPage> = Observable.just(AnimesPage(emptyList(), false))
 
     suspend fun getPopularAnime(page: Int): AnimesPage
     suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage

@@ -4,6 +4,8 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Update
+import androidx.room.Upsert
 import com.aninya.core.database.entity.CollectionAnimeCrossRef
 import com.aninya.core.database.entity.UserCollectionEntity
 import kotlinx.coroutines.flow.Flow
@@ -30,20 +32,36 @@ interface CollectionDao {
     )
     fun observeAllWithCounts(): Flow<List<CollectionWithCountRow>>
 
+    @Query("SELECT * FROM user_collection ORDER BY createdAt ASC")
+    suspend fun getAllCollections(): List<UserCollectionEntity>
+
+    @Query("SELECT * FROM collection_anime_cross_ref")
+    suspend fun getAllCrossRefs(): List<CollectionAnimeCrossRef>
+
     @Query("SELECT collectionId FROM collection_anime_cross_ref WHERE animeId = :animeId")
     fun observeCollectionIdsForAnime(animeId: String): Flow<List<Long>>
 
     @Query("SELECT animeId FROM collection_anime_cross_ref WHERE collectionId = :collectionId ORDER BY addedAt DESC")
     fun observeAnimeIdsInCollection(collectionId: Long): Flow<List<String>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    // Используем @Upsert (вместо REPLACE), чтобы обновление коллекции НЕ запускало ON DELETE CASCADE.
+    @Upsert
     suspend fun insertCollection(entity: UserCollectionEntity): Long
+
+    @Upsert
+    suspend fun upsertCollections(entities: List<UserCollectionEntity>)
+
+    @Update
+    suspend fun updateCollection(entity: UserCollectionEntity)
 
     @Query("DELETE FROM user_collection WHERE id = :collectionId")
     suspend fun deleteCollection(collectionId: Long)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun addAnimeToCollection(ref: CollectionAnimeCrossRef)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun addAnimeRefsToCollections(refs: List<CollectionAnimeCrossRef>)
 
     @Query("DELETE FROM collection_anime_cross_ref WHERE collectionId = :collectionId AND animeId = :animeId")
     suspend fun removeAnimeFromCollection(collectionId: Long, animeId: String)

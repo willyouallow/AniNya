@@ -16,15 +16,25 @@ import com.aninya.provider.aniliberty.dto.AniLibertyReleaseDto
 import com.aninya.provider.aniliberty.dto.AniLibertyScheduleItemDto
 import com.aninya.provider.api.AnimeProvider
 import com.aninya.provider.api.ProviderSearchHit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
+import java.io.IOException
 import java.net.URLEncoder
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 data class AniLibertyReleaseBundle(
@@ -46,14 +56,18 @@ class AniLibertyApi @Inject constructor(
 
     private fun originFromApiBase(apiBase: String): String {
         val parsed = apiBase.toHttpUrlOrNull() ?: return "https://aniliberty.top"
-        return "${parsed.scheme}://${parsed.host}"
+        val portSuffix = if (parsed.port != HttpUrl.defaultPort(parsed.scheme)) ":${parsed.port}" else ""
+        return "${parsed.scheme}://${parsed.host}$portSuffix"
     }
 
     private fun resolveMediaUrl(origin: String, relativeOrAbsolute: String?): String? {
         val raw = relativeOrAbsolute?.trim().orEmpty()
         if (raw.isEmpty()) return null
-        return if (raw.startsWith("http://") || raw.startsWith("https://")) raw
-        else "$origin/${raw.trimStart('/')}"
+        return when {
+            raw.startsWith("http://") || raw.startsWith("https://") -> raw
+            raw.startsWith("//") -> "https:$raw"
+            else -> "$origin/${raw.trimStart('/')}"
+        }
     }
 
     private suspend fun getJsonBody(url: String): AppResult<String> = withContext(ioDispatcher) {
@@ -61,9 +75,9 @@ class AniLibertyApi @Inject constructor(
             val request = Request.Builder()
                 .url(url)
                 .header("Accept", "application/json")
-                .header("User-Agent", "AniNya-Android/0.1")
+                .header("User-Agent", "AniNya-Android/0.4")
                 .build()
-            okHttpClient.newCall(request).execute().use { resp ->
+            okHttpClient.newCall(request).awaitResponse().use { resp ->
                 if (resp.code == 451 || resp.code == 403) {
                     return@withContext AppResult.Error(AppError.BlockedOrMirrorRequired(request.url.host))
                 }
@@ -72,9 +86,26 @@ class AniLibertyApi @Inject constructor(
                 }
                 AppResult.Success(resp.body.string())
             }
-        } catch (t: Throwable) {
-            AppResult.Error(AppError.Network(t.message ?: "Ошибка сети AniLiberty", t))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            AppResult.Error(AppError.Network(e.message ?: "Ошибка сети AniLiberty", e))
         }
+    }
+
+    private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation { cancel() }
+        enqueue(
+            object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    if (cont.isActive) cont.resume(response) else response.close()
+                }
+            },
+        )
     }
 
     suspend fun getLatestReleases(limit: Int = 20): AppResult<List<Anime>> {
@@ -251,10 +282,17 @@ class AniLibertyApi @Inject constructor(
             is AppResult.Success -> runCatching {
                 val dto = json.decodeFromString<AniLibertyReleaseDto>(res.data)
                 val anime = dto.toDomainAnime(origin)
-                val episodes = dto.episodes
+                // Избегаем коллизий дробных рекапов (6.5 -> 7): приоритет всегда у целых номеров серий.
+                val groupedByNumber = dto.episodes
                     .sortedBy { it.ordinal }
-                    .map { ep -> ep.toDomainEpisode(anime.id, origin) }
-                val streamsByEpisode = dto.episodes.associate { ep ->
+                    .groupBy { it.ordinal.roundToInt() }
+                val canonicalDtos = groupedByNumber.entries
+                    .sortedBy { it.key }
+                    .map { (_, group) ->
+                        group.minBy { ep -> abs(ep.ordinal - ep.ordinal.roundToInt()) }
+                    }
+                val episodes = canonicalDtos.map { ep -> ep.toDomainEpisode(anime.id, origin) }
+                val streamsByEpisode = canonicalDtos.associate { ep ->
                     ep.ordinal.roundToInt() to ep.toVideoStreams()
                 }
                 AniLibertyReleaseBundle(
@@ -386,7 +424,7 @@ class AniLibertyProvider @Inject constructor(
             ?: return AppResult.Error(AppError.Parsing("Некорректный ID релиза AniLiberty: $remoteIdOrUrl"))
         return when (val res = api.getReleaseDetails(releaseId)) {
             is AppResult.Error -> res
-            is AppResult.Success -> AppResult.Success(res.data.episodes)
+            is AppResult.Success -> AppResult.Success(res.data.episodes.map { it.copy(animeId = animeId) })
         }
     }
 

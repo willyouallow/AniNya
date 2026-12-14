@@ -21,6 +21,7 @@ import com.aninya.core.datastore.SettingsRepository
 import com.aninya.core.model.Anime
 import com.aninya.core.model.AnimeStatus
 import com.aninya.data.catalog.CatalogRepository
+import com.aninya.provider.api.ExtensionManager
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -35,9 +36,9 @@ import javax.inject.Singleton
 
 /**
  * Умный фоновый воркер уведомлений «строго по моей студии»:
+ * - Прогревает установленные расширения на холодном старте, чтобы не пропускать Aniyomi-источники.
  * - Берёт только тайтлы `WATCHING` с `notifyNewEpisodes = true` и статусом `ONGOING`.
- * - Проверяет строго привязанный источник и студию озвучки пользователя.
- * - Отправляет Rich Notification с постером и кнопками «Смотреть» и «Скачать».
+ * - Проверяет строго привязанный источник и студию озвучки пользователя без ложных срабатываний.
  */
 @HiltWorker
 class SmartNotifyWorker @AssistedInject constructor(
@@ -46,6 +47,7 @@ class SmartNotifyWorker @AssistedInject constructor(
     private val libraryDao: LibraryDao,
     private val animeDao: AnimeDao,
     private val catalogRepository: CatalogRepository,
+    private val extensionManager: ExtensionManager,
     private val settingsRepository: SettingsRepository,
     private val okHttpClient: OkHttpClient,
 ) : CoroutineWorker(appContext, workerParams) {
@@ -57,8 +59,15 @@ class SmartNotifyWorker @AssistedInject constructor(
         val candidates = libraryDao.getNotificationCandidates()
         if (candidates.isEmpty()) return@withContext Result.success()
 
+        // Дожидаемся загрузки доверенных расширений при холодном старте WorkManager.
+        if (extensionManager.isSupported && extensionManager.activeProviders.value.isEmpty()) {
+            runCatching { extensionManager.refreshInstalled() }
+        }
+
+        val animeById = animeDao.getByIds(candidates.map { it.animeId }.distinct()).associateBy { it.id }
+
         for (entry in candidates) {
-            val cached = animeDao.getById(entry.animeId) ?: continue
+            val cached = animeById[entry.animeId] ?: continue
             if (cached.status != AnimeStatus.ONGOING && cached.status != AnimeStatus.UNKNOWN) continue
 
             val providerId = entry.preferredProviderId?.ifBlank { "aniliberty" } ?: "aniliberty"
@@ -89,12 +98,24 @@ class SmartNotifyWorker @AssistedInject constructor(
             if (sourceRes !is AppResult.Success) continue
 
             val bundle = sourceRes.data
+            val matchingVoiceover = bundle.voiceovers.firstOrNull {
+                it.studioName.equals(preferredStudio, ignoreCase = true)
+            }
+            val studioEpCount = matchingVoiceover?.episodesCount?.takeIf { it > 0 }
+            val baseline = maxOf(entry.lastNotifiedEpisode, entry.watchedEpisodesCount)
             val newEp = findNewStudioEpisode(
                 availableEpisodeNumbers = bundle.episodes.map { it.number },
                 availableStudios = bundle.voiceovers.map { it.studioName },
                 preferredStudio = preferredStudio,
-                lastNotifiedEpisode = maxOf(entry.lastNotifiedEpisode, entry.watchedEpisodesCount),
+                lastNotifiedEpisode = baseline,
+                studioEpisodeCount = studioEpCount,
             ) ?: continue
+
+            // При первом чеке только что добавленного онгоинга (baseline == 0) запоминаем текущую серию без спама.
+            if (baseline == 0 && newEp > 1) {
+                libraryDao.updateLastNotifiedEpisode(entry.animeId, newEp)
+                continue
+            }
 
             libraryDao.updateLastNotifiedEpisode(entry.animeId, newEp)
             val posterBitmap = anime.posterUrl?.let { fetchPosterBitmap(it) }
@@ -132,11 +153,17 @@ class SmartNotifyWorker @AssistedInject constructor(
             availableStudios: List<String>,
             preferredStudio: String,
             lastNotifiedEpisode: Int,
+            studioEpisodeCount: Int? = null,
         ): Int? {
             val studioPresent = availableStudios.any { it.equals(preferredStudio, ignoreCase = true) }
             if (!studioPresent) return null
             val maxEp = availableEpisodeNumbers.maxOrNull() ?: return null
-            return if (maxEp > lastNotifiedEpisode) maxEp else null
+            val effectiveStudioMax = if (studioEpisodeCount != null && studioEpisodeCount > 0) {
+                minOf(maxEp, studioEpisodeCount)
+            } else {
+                maxEp
+            }
+            return if (effectiveStudioMax > lastNotifiedEpisode) effectiveStudioMax else null
         }
     }
 }

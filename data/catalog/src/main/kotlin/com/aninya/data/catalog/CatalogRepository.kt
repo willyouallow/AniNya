@@ -13,6 +13,8 @@ import com.aninya.core.database.entity.LibraryEntryEntity
 import com.aninya.core.database.entity.SourceTitleMappingEntity
 import com.aninya.core.datastore.SettingsRepository
 import com.aninya.core.model.Anime
+import com.aninya.core.model.AnimeKind
+import com.aninya.core.model.AnimeStatus
 import com.aninya.core.model.Episode
 import com.aninya.core.model.EpisodeProgress
 import com.aninya.core.model.LibraryEntry
@@ -658,21 +660,22 @@ class CatalogRepository @Inject constructor(
         providerId: String,
         voiceover: String,
     ) {
-        val now = System.currentTimeMillis()
-        for (ep in 1..upToEpisode.coerceAtLeast(1)) {
-            episodeProgressDao.upsert(
-                EpisodeProgressEntity(
-                    animeId = animeId,
-                    episodeNumber = ep,
-                    positionMs = 1_440_000L,
-                    durationMs = 1_440_000L,
-                    isWatched = true,
-                    lastProviderId = providerId,
-                    lastVoiceover = voiceover,
-                    watchedAt = now,
-                ),
+        val count = upToEpisode.coerceAtLeast(1)
+        val baseTime = System.currentTimeMillis() - count
+        val batch = (1..count).map { ep ->
+            EpisodeProgressEntity(
+                animeId = animeId,
+                episodeNumber = ep,
+                positionMs = 1_440_000L,
+                durationMs = 1_440_000L,
+                isWatched = true,
+                lastProviderId = providerId,
+                lastVoiceover = voiceover,
+                // Строго возрастающие метки времени исключают коллизии MAX(watchedAt) и дубли в истории.
+                watchedAt = baseTime + ep,
             )
         }
+        episodeProgressDao.upsertAll(batch)
     }
 
     /**
@@ -719,7 +722,7 @@ class CatalogRepository @Inject constructor(
         preferredProviderId: String = AniLibertyApi.PROVIDER_ID,
         preferredVoiceover: String = AniLibertyApi.STUDIO_NAME,
     ) {
-        animeDao.upsert(anime.toEntity())
+        mergeAndUpsertAnime(anime)
         if (status == null) {
             libraryDao.delete(anime.id)
         } else {
@@ -731,8 +734,8 @@ class CatalogRepository @Inject constructor(
                     status = status,
                     score = existing?.score ?: 0,
                     watchedEpisodesCount = existing?.watchedEpisodesCount ?: 0,
-                    preferredProviderId = preferredProviderId,
-                    preferredVoiceover = preferredVoiceover,
+                    preferredProviderId = preferredProviderId.ifBlank { existing?.preferredProviderId ?: AniLibertyApi.PROVIDER_ID },
+                    preferredVoiceover = preferredVoiceover.ifBlank { existing?.preferredVoiceover ?: AniLibertyApi.STUDIO_NAME },
                     notifyNewEpisodes = existing?.notifyNewEpisodes ?: true,
                     lastNotifiedEpisode = existing?.lastNotifiedEpisode ?: 0,
                     updatedAt = now,
@@ -746,19 +749,25 @@ class CatalogRepository @Inject constructor(
         status: WatchStatus,
         score: Int,
         watchedEpisodes: Int,
-        preferredProviderId: String = AniLibertyApi.PROVIDER_ID,
-        preferredVoiceover: String = AniLibertyApi.STUDIO_NAME,
+        preferredProviderId: String? = null,
+        preferredVoiceover: String? = null,
     ) {
-        animeDao.upsert(anime.toEntity())
+        mergeAndUpsertAnime(anime)
         val existing = libraryDao.getEntry(anime.id)
+        val resolvedProvider = preferredProviderId?.takeIf { it.isNotBlank() }
+            ?: existing?.preferredProviderId
+            ?: AniLibertyApi.PROVIDER_ID
+        val resolvedVoiceover = preferredVoiceover?.takeIf { it.isNotBlank() }
+            ?: existing?.preferredVoiceover
+            ?: AniLibertyApi.STUDIO_NAME
         libraryDao.upsert(
             LibraryEntryEntity(
                 animeId = anime.id,
                 status = status,
                 score = score.coerceIn(0, 10),
                 watchedEpisodesCount = watchedEpisodes.coerceAtLeast(0),
-                preferredProviderId = existing?.preferredProviderId ?: preferredProviderId,
-                preferredVoiceover = existing?.preferredVoiceover ?: preferredVoiceover,
+                preferredProviderId = resolvedProvider,
+                preferredVoiceover = resolvedVoiceover,
                 notifyNewEpisodes = existing?.notifyNewEpisodes ?: true,
                 lastNotifiedEpisode = existing?.lastNotifiedEpisode ?: 0,
                 updatedAt = System.currentTimeMillis(),
@@ -792,17 +801,43 @@ class CatalogRepository @Inject constructor(
         )
     }
 
+    private suspend fun mergeAndUpsertAnime(anime: Anime) {
+        val existing = animeDao.getById(anime.id)
+        animeDao.upsert(mergeWithExisting(anime, existing))
+    }
+
     private suspend fun cacheAnimeList(list: List<Anime>) {
         if (list.isEmpty()) return
-        val entities = list.map { anime ->
-            val existing = animeDao.getById(anime.id)
-            anime.copy(
-                bannerUrl = anime.bannerUrl ?: existing?.bannerUrl,
-                anilistId = anime.anilistId ?: existing?.anilistId,
-                seedColorArgb = existing?.seedColorArgb,
-            ).toEntity()
-        }
+        val existingById = animeDao.getByIds(list.map { it.id }.distinct()).associateBy { it.id }
+        val entities = list.map { anime -> mergeWithExisting(anime, existingById[anime.id]) }
         animeDao.upsertAll(entities)
+    }
+
+    private fun mergeWithExisting(anime: Anime, existing: AnimeEntity?): AnimeEntity {
+        if (existing == null) return anime.toEntity()
+        val existingGenres = runCatching { json.decodeFromString<List<String>>(existing.genresJson) }.getOrDefault(emptyList())
+        val existingSynonyms = runCatching { json.decodeFromString<List<String>>(existing.synonymsJson) }.getOrDefault(emptyList())
+        return anime.copy(
+            shikimoriId = anime.shikimoriId ?: existing.shikimoriId,
+            malId = anime.malId ?: existing.malId,
+            anilistId = anime.anilistId ?: existing.anilistId,
+            anilibertyId = anime.anilibertyId ?: existing.anilibertyId,
+            titleRu = anime.titleRu.takeIf { it.isNotBlank() && it != anime.id } ?: existing.titleRu,
+            titleEn = anime.titleEn ?: existing.titleEn,
+            titleRomaji = anime.titleRomaji ?: existing.titleRomaji,
+            synonyms = anime.synonyms.ifEmpty { existingSynonyms },
+            description = anime.description?.takeIf { it.isNotBlank() } ?: existing.description,
+            posterUrl = anime.posterUrl ?: existing.posterUrl,
+            bannerUrl = anime.bannerUrl ?: existing.bannerUrl,
+            episodesTotal = anime.episodesTotal ?: existing.episodesTotal,
+            episodesAired = anime.episodesAired ?: existing.episodesAired,
+            status = if (anime.status == AnimeStatus.UNKNOWN) existing.status else anime.status,
+            kind = if (anime.kind == AnimeKind.UNKNOWN) existing.kind else anime.kind,
+            year = anime.year ?: existing.year,
+            score = anime.score ?: existing.score,
+            genres = anime.genres.ifEmpty { existingGenres },
+            seedColorArgb = anime.seedColorArgb ?: existing.seedColorArgb,
+        ).toEntity()
     }
 
     private fun Anime.toEntity(): AnimeEntity = AnimeEntity(

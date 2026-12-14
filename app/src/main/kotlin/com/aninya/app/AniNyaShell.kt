@@ -48,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -152,6 +153,8 @@ fun AniNyaShell(
     onSelectAnime4k: (Anime4kPreset) -> Unit,
     onToggleAutoSkipOpening: (Boolean) -> Unit,
     onToggleAutoSkipEnding: (Boolean) -> Unit,
+    onToggleAntiSpoiler: (Boolean) -> Unit = {},
+    onSetWatchedThreshold: (Int) -> Unit = {},
     onProbeMirrors: () -> Unit,
     onCheckForUpdates: (String?) -> Unit = {},
     onInstallUpdate: () -> Unit = {},
@@ -159,6 +162,20 @@ fun AniNyaShell(
     onReopenOnboarding: () -> Unit = {},
 ) {
     val navController = rememberNavController()
+    var pendingOpenTrackersAfterOnboarding by rememberSaveable { mutableStateOf(false) }
+
+    // Не мелькаем HomeScreen до загрузки настроек DataStore (иначе для новых пользователей видно мигание перед онбордингом).
+    if (!state.isPreferencesLoaded) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background),
+            contentAlignment = Alignment.Center,
+        ) {
+            AniNyaBrandLogo()
+        }
+        return
+    }
 
     if (state.shouldShowOnboarding) {
         OnboardingScreen(
@@ -168,12 +185,20 @@ fun AniNyaShell(
             onSelectAnime4k = onSelectAnime4k,
             onSelectDoh = { doh -> onSelectDoh(doh, "") },
             onOpenTrackersAfterFinish = {
+                // Ставим отложенный флаг — переход выполнится сразу после монтирования NavHost (без IllegalStateException).
+                pendingOpenTrackersAfterOnboarding = true
                 onCompleteOnboarding()
-                navController.navigate(SyncBackupRoute) { launchSingleTop = true }
             },
             onFinish = onCompleteOnboarding,
         )
         return
+    }
+
+    LaunchedEffect(pendingOpenTrackersAfterOnboarding) {
+        if (pendingOpenTrackersAfterOnboarding) {
+            pendingOpenTrackersAfterOnboarding = false
+            navController.navigate(SyncBackupRoute) { launchSingleTop = true }
+        }
     }
 
     LaunchedEffect(pendingTrackerAuth) {
@@ -238,7 +263,9 @@ fun AniNyaShell(
             MainTabsScaffold(
                 state = state,
                 onOpenDetails = { animeId -> navController.navigate(DetailsRoute(animeId)) },
-                onOpenPlayer = { animeId, ep -> navController.navigate(PlayerRoute(animeId, ep)) },
+                onOpenPlayer = { animeId, ep, providerId, voiceover ->
+                    navController.navigate(PlayerRoute(animeId, ep, providerId, voiceover))
+                },
                 onOpenMoodSwiper = { navController.navigate(MoodSwiperRoute) },
                 onOpenTraceSearch = { navController.navigate(TraceSearchRoute()) },
                 onOpenExtensions = { navController.navigate(ExtensionsRoute) },
@@ -340,6 +367,8 @@ fun AniNyaShell(
                 onSelectAnime4k = onSelectAnime4k,
                 onToggleAutoSkipOpening = onToggleAutoSkipOpening,
                 onToggleAutoSkipEnding = onToggleAutoSkipEnding,
+                onToggleAntiSpoiler = onToggleAntiSpoiler,
+                onSetWatchedThreshold = onSetWatchedThreshold,
             )
         }
         composable<NetworkSettingsRoute> {
@@ -370,7 +399,7 @@ fun AniNyaShell(
 private fun MainTabsScaffold(
     state: AppShellUiState,
     onOpenDetails: (String) -> Unit,
-    onOpenPlayer: (String, Int) -> Unit,
+    onOpenPlayer: (animeId: String, ep: Int, providerId: String, voiceover: String?) -> Unit,
     onOpenMoodSwiper: () -> Unit,
     onOpenTraceSearch: () -> Unit,
     onOpenExtensions: () -> Unit,
@@ -384,6 +413,7 @@ private fun MainTabsScaffold(
     var currentTab by rememberSaveable { mutableStateOf(TopDestination.HOME) }
     var searchFocusRequestId by rememberSaveable { mutableIntStateOf(0) }
     var openScheduleRequestId by rememberSaveable { mutableIntStateOf(0) }
+    val tabStateHolder = rememberSaveableStateHolder()
 
     val shieldActive = state.networkSettings.dohProvider != DohProvider.SYSTEM ||
         state.networkSettings.proxy.isActive
@@ -450,39 +480,44 @@ private fun MainTabsScaffold(
                 label = "main_tab_crossfade",
                 modifier = Modifier.weight(1f),
             ) { tab ->
-                when (tab) {
-                    TopDestination.HOME -> HomeScreen(
-                        onAnimeClick = onOpenDetails,
-                        onContinueClick = onOpenPlayer,
-                        onOpenCatalog = { currentTab = TopDestination.CATALOG },
-                        onOpenSchedule = {
-                            currentTab = TopDestination.CATALOG
-                            openScheduleRequestId += 1
-                        },
-                        onOpenMoodSwiper = onOpenMoodSwiper,
-                        onOpenTraceSearch = onOpenTraceSearch,
-                    )
-                    TopDestination.CATALOG -> CatalogScreen(
-                        onAnimeClick = onOpenDetails,
-                        onOpenTraceSearch = onOpenTraceSearch,
-                        searchFocusRequestId = searchFocusRequestId,
-                        openScheduleRequestId = openScheduleRequestId,
-                    )
-                    TopDestination.LIBRARY -> LibraryScreen(
-                        onAnimeClick = onOpenDetails,
-                        onOpenSyncAndBackup = onOpenSyncBackup,
-                    )
-                    TopDestination.MORE -> MoreHubTab(
-                        state = state,
-                        shieldLabel = shieldLabel,
-                        onOpenProfileStats = onOpenProfileStats,
-                        onOpenDownloads = onOpenDownloads,
-                        onOpenSyncBackup = onOpenSyncBackup,
-                        onOpenExtensions = onOpenExtensions,
-                        onOpenAppearancePlayer = onOpenAppearancePlayer,
-                        onOpenNetworkSettings = onOpenNetworkSettings,
-                        onOpenAboutUpdates = onOpenAboutUpdates,
-                    )
+                // SaveableStateProvider сохраняет позицию скролла и UI-состояние каждой вкладки при переключении.
+                tabStateHolder.SaveableStateProvider(key = tab.name) {
+                    when (tab) {
+                        TopDestination.HOME -> HomeScreen(
+                            onAnimeClick = onOpenDetails,
+                            onContinueClick = { id, ep, prov, voice -> onOpenPlayer(id, ep, prov, voice) },
+                            onOpenCatalog = { currentTab = TopDestination.CATALOG },
+                            onOpenSchedule = {
+                                currentTab = TopDestination.CATALOG
+                                openScheduleRequestId += 1
+                            },
+                            onOpenMoodSwiper = onOpenMoodSwiper,
+                            onOpenTraceSearch = onOpenTraceSearch,
+                        )
+                        TopDestination.CATALOG -> CatalogScreen(
+                            onAnimeClick = onOpenDetails,
+                            onOpenTraceSearch = onOpenTraceSearch,
+                            searchFocusRequestId = searchFocusRequestId,
+                            onConsumeSearchFocus = { searchFocusRequestId = 0 },
+                            openScheduleRequestId = openScheduleRequestId,
+                            onConsumeOpenSchedule = { openScheduleRequestId = 0 },
+                        )
+                        TopDestination.LIBRARY -> LibraryScreen(
+                            onAnimeClick = onOpenDetails,
+                            onOpenSyncAndBackup = onOpenSyncBackup,
+                        )
+                        TopDestination.MORE -> MoreHubTab(
+                            state = state,
+                            shieldLabel = shieldLabel,
+                            onOpenProfileStats = onOpenProfileStats,
+                            onOpenDownloads = onOpenDownloads,
+                            onOpenSyncBackup = onOpenSyncBackup,
+                            onOpenExtensions = onOpenExtensions,
+                            onOpenAppearancePlayer = onOpenAppearancePlayer,
+                            onOpenNetworkSettings = onOpenNetworkSettings,
+                            onOpenAboutUpdates = onOpenAboutUpdates,
+                        )
+                    }
                 }
             }
         }
@@ -530,18 +565,18 @@ private fun MoreHubTab(
                             .background(MaterialTheme.colorScheme.primaryContainer),
                         contentAlignment = Alignment.Center,
                     ) {
-                        val acc = profile.account
-                        val avatarUrl = acc?.avatarUrl
+                        val avatarUrl = profile.avatarUrl
+                        val displayName = profile.displayName
                         if (!avatarUrl.isNullOrBlank()) {
                             AsyncImage(
                                 model = avatarUrl,
-                                contentDescription = acc.nickname,
+                                contentDescription = displayName ?: "Профиль",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         } else {
                             Text(
-                                text = (acc?.nickname?.firstOrNull() ?: 'A').uppercaseChar().toString(),
+                                text = (displayName?.firstOrNull() ?: 'A').uppercaseChar().toString(),
                                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                             )
@@ -552,7 +587,7 @@ private fun MoreHubTab(
                         verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         Text(
-                            text = profile.account?.nickname ?: "Профиль и статистика",
+                            text = profile.displayName ?: "Профиль и статистика",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         )
                         val hours = (profile.totalEpisodes * 24L) / 60L
@@ -586,8 +621,8 @@ private fun MoreHubTab(
                 SettingsRowItem(
                     icon = Icons.Rounded.CloudSync,
                     title = "Трекеры, импорт и бекапы",
-                    subtitle = if (profile.account != null) {
-                        "Shikimori (${profile.account.nickname}), AniList, MAL, Anixart и WebDAV"
+                    subtitle = if (profile.connectedTrackersSummary != null) {
+                        "${profile.connectedTrackersSummary} · Anixart и WebDAV"
                     } else {
                         "Вход в Shikimori / AniList / MAL в 2 клика, импорт и бекапы"
                     },

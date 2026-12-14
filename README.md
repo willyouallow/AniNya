@@ -15,24 +15,24 @@
   - Полная гибридная база **Shikimori GraphQL (25 000+ аниме)** + **AniLiberty** (мгновенная встроенная озвучка) + **AniList** HD-баннеры.
   - **Поиск по скриншоту (`trace.moe`)** — загрузи кадр или нажми *«Поделиться → AniNya»* на любой картинке, чтобы за секунду найти аниме, серию и таймкод.
   - **Tinder-свайпер «Что посмотреть?»** — 8 пресетов настроения, свайп вправо добавляет в «В планах» (+ синк трекеров), влево пропускает, вверх открывает просмотр.
-  - Бесконечная прокрутка, `ModalBottomSheet`-фильтры, история поиска, быстрый поиск из верхней панели, **Shared Element анимации постеров** и 3-шаговый онбординг.
+  - Бесконечная прокрутка, `ModalBottomSheet`-фильтры, история поиска, быстрый поиск из верхней панели и 3-шаговый онбординг.
   - Богатая карточка: динамическая OLED-тема от постера (`Palette`), **оценка 1–10 ★**, **таймер до следующей серии**, **Персонажи и японские сэйю**, **Хронология и связанные**, **Похожие аниме**, режим **«🛡️ Анти-спойлер»**, **массовое скачивание сезона** и отметка **«Просмотрено до N серии»**.
 - **Плеер `libmpv` Pro + Anime4K v4 + Кинотеатр вдвоём:**
   - Аппаратное декодирование (`hwdec=auto-safe`), аудиодорожки, ASS/SSA и **внешние субтитры (`.ass`/`.srt`/`.vtt`)**, масштаб видео (**Fit / Fill (Zoom) / Stretch / 16:9**), **таймер сна** (*После серии / 15–60 мин*) и переключатель серий внутри плеера.
   - **Чистый скриншот кадра напрямую из `libmpv`** (*на обои* или *с субтитрами* → `Pictures/AniNya` + «Поделиться»).
   - **«Кинотеатр вдвоём» (Watch Together / SyncPlay):** синхронный просмотр по коду комнаты `NYA-XXXX` и ссылке `aninya://room/...` без своего сервера + летающие эмодзи-реакции и живой мини-чат поверх видео.
-  - 7 встроенных MIT-шейдеров **Anime4K v4**, жесты (яркость, громкость, перемотка, удержание 2.0x), «−5 сек + субтитры», **PiP**, автопропуск OP/ED с цветными маркерами на таймлайне и **авто-скробблинг ≥ 85%**.
+  - 7 встроенных MIT-шейдеров **Anime4K v4**, жесты (яркость, громкость, перемотка, удержание 2.0x), «−5 сек + субтитры», **PiP**, автопропуск OP/ED с цветными маркерами на таймлайне и **настраиваемый авто-скробблинг (75–95%)**.
 - **Профиль, коллекции и мульти-трекеры:**
-  - Offline-first библиотека (Room v2 + FTS4-поиск + **пользовательские коллекции/папки с эмодзи** + быстрый **`+1`**).
+  - Offline-first библиотека (Room v3 + unicode61 FTS4-поиск + **пользовательские коллекции/папки с эмодзи** + быстрый **`+1`**).
   - Экран **Профиля и Статистики** с **архетипом зрителя**, историей просмотров и генератором карточки **«Аниме-паспорт 9:16»** (`1080×1920` PNG для Telegram/Stories).
-  - **Shikimori + AniList + MyAnimeList (PKCE)** OAuth 2.0 вход в 2 клика + единый 2-Way Sync, экспорт/импорт **MAL XML**, живые комментарии Shikimori, импорт Anixart JSON и бекапы `.anibackup.json.gz` (SAF + WebDAV).
+  - **Shikimori + AniList + MyAnimeList (PKCE)** OAuth 2.0 вход в 2 клика + единый 2-Way Sync, экспорт/импорт **MAL XML**, живые комментарии Shikimori, импорт Anixart JSON и бекапы `.anibackup.json.gz` (SAF + WebDAV, включая коллекции).
 - **Офлайн-загрузки и умные уведомления:**
-  - Фоновая загрузка прямых MP4/MKV (`OkHttp` с докачкой `Range`) и HLS `.m3u8` (парсинг сегментов + быстрый ремукс `-c copy` через `ffmpeg-kit` с субтитрами).
-  - **Smart Auto-Download** следующих `1–5` серий по Wi-Fi + автоудаление просмотренных на 85%.
+  - Фоновая загрузка прямых MP4/MKV (`OkHttp` с докачкой `Range`/`ETag` и атомарной записью) и локальных офлайн-плейлистов HLS `.m3u8` (сегменты + AES-ключи + субтитры без перекодирования).
+  - **Smart Auto-Download** следующих `1–5` серий по Wi-Fi + автоудаление просмотренных.
   - **Умные пуши строго по выбранной студии** (`SmartNotifyWorker`) с кнопками **«Смотреть»** и **«Скачать»**.
 - **Сеть и модульность:**
-  - Единый `OkHttpClient` (API, расширения, Coil 3, загрузчик) с **DNS-over-HTTPS** (Cloudflare / Quad9 / AdGuard), **SOCKS5/HTTP прокси со Split-Routing** и диагностикой зеркал.
-  - Два флейвора: **`full`** (GitHub Releases — пользовательские расширения Aniyomi с проверкой SHA-256 + встроенный автоапдейтер) и **`store`** (F-Droid / RuStore — без динамической загрузки кода).
+  - Единый `OkHttpClient` (API, расширения, Coil 3, загрузчик) с **DNS-over-HTTPS** (Cloudflare / Quad9 / AdGuard / свой URL), **SOCKS5/HTTP прокси с авторизацией и Split-Routing** и диагностикой зеркал.
+  - Два флейвора: **`full`** (GitHub Releases — пользовательские расширения Aniyomi с проверкой SHA-256 и встроенными настройками источников + автоапдейтер) и **`store`** (F-Droid / RuStore — без динамической загрузки кода).
 
 ---
 
@@ -57,17 +57,17 @@ flowchart TD
 | `:core:common` | `AppResult`/`AppError`, корутины, `TitleNormalizer` (Jaro-Winkler) |
 | `:core:model` | Доменные модели каталога, библиотеки, сети, плеера и настроек |
 | `:core:datastore` | `SettingsRepository` (DataStore) и `SecureTokenStore` (Android Keystore AES-256-GCM) |
-| `:core:database` | Offline-first Room (6 таблиц + `anime_fts` FTS4 + `sync_queue` + `download_task`) |
+| `:core:database` | Offline-first Room v3 (9 таблиц: `anime_cache`, `anime_fts` unicode61, `library_entry`, `episode_progress`, `source_mapping`, `sync_queue`, `download_task`, `user_collection`, `collection_anime_cross_ref`) |
 | `:core:network` | Единый `OkHttpClient`, DoH, `DynamicProxySelector` (Split-Routing), `MirrorConfigManager`, Coil 3 |
 | `:core:designsystem` | OLED-тема, `DynamicPosterTheme`, логотип и M3-компоненты |
-| `:core:player` | `MpvPlayerEngine` (`libmpv` + `ffmpeg-kit`), `Anime4kShaderManager`, `PlayerMediaSessionController` |
+| `:core:player` | `MpvPlayerEngine` (`libmpv`), `Anime4kShaderManager`, `PlayerMediaSessionController`, `WatchTogetherClient` |
 | `:provider:api` | Контракт `AnimeProvider`, `ExtensionManager`, `SourceTitleMatcher`, `VoiceoverExtractor` |
 | `:provider:aniliberty` | Клиент открытого API AniLiberty (каталог, расписание, HLS, таймкоды OP/ED) |
-| `:provider:aniyomi-bridge` | *(Только `full`)* Хост-шим `eu.kanade.tachiyomi.*` (v14–v16) + `PathClassLoader` + проверка SHA-256 |
+| `:provider:aniyomi-bridge` | *(Только `full`)* Хост-шим `eu.kanade.tachiyomi.*` (v14–v16 + RxJava1 + Cloudflare WebView) + `PathClassLoader` + проверка SHA-256 |
 | `:data:catalog` | Гибридный `CatalogRepository` (Shikimori GraphQL + AniLiberty + AniList + Room-кэш) |
 | `:data:skip` | `SkipRepository` + `AniSkipClient` (OP/ED/Recap) |
 | `:data:tracker` | `ShikimoriClient`, `AniListTrackerClient`, `MalTrackerClient`, `MultiTrackerSyncCoordinator`, `MalXmlExporter`, `BbCodeParser`, `AnixartImporter`, `BackupManager` |
-| `:data:download` | `DownloadEpisodeWorker` (HLS + `ffmpeg-kit`), `DownloadRepository`, `SmartNotifyWorker` |
+| `:data:download` | `DownloadEpisodeWorker` (атомарный HLS/MP4 загрузчик), `DownloadRepository`, `SmartNotifyWorker` |
 | `:feature:*` | Экраны `home`, `catalog`, `details`, `player`, `library`, `downloads`, `extensions` |
 
 ---

@@ -13,7 +13,7 @@ PLcom/aninya/app/AppShellViewModel;->**(**)**
 
 # Core Theme & Design System (120 FPS Compose rendering)
 Lcom/aninya/core/designsystem/**;
-PLcom/aninya/core/designsystem/theme/ThemeKt;->**(**)**
+PLcom/aninya/core/designsystem/theme/AniNyaThemeKt;->**(**)**
 
 # Home, Catalog, Library & Details Feed Scrolling
 Lcom/aninya/feature/home/**;

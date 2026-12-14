@@ -175,4 +175,61 @@ class TrackerModuleTest {
         assertEquals(entries[1], parsed[1])
         assertEquals(entries[2], parsed[2])
     }
+
+    @Test
+    fun `anixart importer ignores release airing status inside section lists`() {
+        val raw = """
+            {
+              "completed": [
+                {"title_ru": "Ван-Пис", "status": "ongoing", "episodes": 1100}
+              ],
+              "watching": [
+                {"title_ru": "Фрирен", "status": "released", "episodes": 12}
+              ]
+            }
+        """.trimIndent()
+        val parsed = AnixartImporter.parseAnixartJson(json, raw)
+        assertEquals(2, parsed.size)
+        assertEquals(WatchStatus.COMPLETED, parsed.first { it.title == "Ван-Пис" }.status)
+        assertEquals(WatchStatus.WATCHING, parsed.first { it.title == "Фрирен" }.status)
+    }
+
+    @Test
+    fun `mal xml round trip preserves split CDATA tokens in title`() {
+        val tricky = MalXmlEntry(
+            malId = 777L,
+            title = "Anime ]]> Special ]]> Edition",
+            totalEpisodes = 12,
+            watchedEpisodes = 5,
+            score = 8,
+            status = WatchStatus.WATCHING,
+        )
+        val xml = MalXmlExporter.generateXml(listOf(tricky))
+        val parsed = MalXmlExporter.parseXml(xml)
+        assertEquals(1, parsed.size)
+        assertEquals(tricky.title, parsed.first().title)
+    }
+
+    @Test
+    fun `backup snapshot round trip preserves user collections and refs`() {
+        val snapshot = AniNyaBackupSnapshot(
+            schemaVersion = 2,
+            userCollections = listOf(BackupCollectionDto(id = 7L, name = "Уютные", emoji = "☕", createdAt = 1234L)),
+            collectionRefs = listOf(BackupCollectionRefDto(collectionId = 7L, animeId = "shiki:52991", addedAt = 5678L)),
+        )
+        val gz = BackupManager.encodeGzip(json, snapshot)
+        val restored = BackupManager.decodeGzip(json, gz)
+        assertEquals(2, restored.schemaVersion)
+        assertEquals(1, restored.userCollections.size)
+        assertEquals("Уютные", restored.userCollections.first().name)
+        assertEquals("shiki:52991", restored.collectionRefs.first().animeId)
+    }
+
+    @Test
+    fun `shikimori iso timestamp parser supports numeric timezone offsets`() {
+        val withOffset = ShikimoriSyncRepository.parseIsoTimestampMs("2026-04-10T18:30:00+03:00")
+        val withUtc = ShikimoriSyncRepository.parseIsoTimestampMs("2026-04-10T15:30:00Z")
+        assertTrue(withOffset > 0L)
+        assertEquals(withUtc, withOffset)
+    }
 }

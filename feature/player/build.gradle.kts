@@ -19,6 +19,8 @@ dependencies {
     implementation(projects.data.download)
     implementation(projects.data.tracker)
     implementation(projects.core.database)
+    implementation(projects.core.network)
+    implementation(libs.okhttp)
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

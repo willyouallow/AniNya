@@ -237,7 +237,7 @@ class AniListTrackerClient @Inject constructor(
             put("mediaId", targetMediaId)
             put("status", status.toAniListStatus())
             put("progress", episodes.coerceAtLeast(0))
-            if (score > 0) put("scoreRaw", score.coerceIn(1, 10) * 10)
+            put("scoreRaw", score.coerceIn(0, 10) * 10)
         }
         when (val res = executeGraphQl(mutation, vars, token)) {
             is AppResult.Error -> res
@@ -275,7 +275,7 @@ class AniListTrackerClient @Inject constructor(
         }.getOrNull()?.takeIf { it > 0L }
     }
 
-    private fun executeGraphQl(
+    private suspend fun executeGraphQl(
         query: String,
         variables: JsonObject?,
         token: String,
@@ -284,26 +284,60 @@ class AniListTrackerClient @Inject constructor(
             put("query", query)
             if (variables != null) put("variables", variables)
         }
-        val req = Request.Builder()
-            .url(ENDPOINT)
-            .header("Authorization", "Bearer $token")
-            .header("Accept", "application/json")
-            .post(json.encodeToString(bodyJson).toRequestBody(JSON_MEDIA_TYPE))
-            .build()
-        return try {
-            okHttpClient.newCall(req).execute().use { resp ->
-                val body = resp.body.string()
-                when {
-                    resp.isSuccessful -> AppResult.Success(body)
-                    resp.code == 401 -> AppResult.Error(AppError.Unauthorized("Токен AniList истёк или недействителен"))
-                    resp.code == 429 -> AppResult.Error(AppError.Network("AniList временно ограничил запросы (HTTP 429)"))
-                    else -> AppResult.Error(AppError.Network("AniList HTTP ${resp.code}"))
+        val payload = json.encodeToString(bodyJson)
+        var attempt = 0
+        while (attempt < 2) {
+            attempt++
+            val req = Request.Builder()
+                .url(ENDPOINT)
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "application/json")
+                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            try {
+                val retryAfterMs = okHttpClient.newCall(req).execute().use { resp ->
+                    val body = resp.body.string()
+                    when {
+                        resp.isSuccessful -> {
+                            val graphQlError = extractGraphQlError(body)
+                            if (graphQlError != null) {
+                                val isAuthErr = graphQlError.contains("invalid token", ignoreCase = true) ||
+                                    graphQlError.contains("unauthorized", ignoreCase = true)
+                                return if (isAuthErr) {
+                                    AppResult.Error(AppError.Unauthorized("Токен AniList недействителен: $graphQlError"))
+                                } else {
+                                    AppResult.Error(AppError.Network("AniList GraphQL: $graphQlError"))
+                                }
+                            }
+                            return AppResult.Success(body)
+                        }
+                        resp.code == 401 -> return AppResult.Error(AppError.Unauthorized("Токен AniList истёк или недействителен"))
+                        resp.code == 429 && attempt == 1 -> {
+                            val waitSec = resp.header("Retry-After")?.toLongOrNull()?.coerceIn(1L, 5L) ?: 2L
+                            waitSec * 1000L
+                        }
+                        resp.code == 429 -> return AppResult.Error(AppError.Network("AniList временно ограничил запросы (HTTP 429)"))
+                        else -> return AppResult.Error(AppError.Network("AniList HTTP ${resp.code}"))
+                    }
                 }
+                kotlinx.coroutines.delay(retryAfterMs)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                return AppResult.Error(AppError.Network("Ошибка сети AniList: ${t.message}", t))
             }
-        } catch (t: Throwable) {
-            AppResult.Error(AppError.Network("Ошибка сети AniList: ${t.message}", t))
         }
+        return AppResult.Error(AppError.Network("AniList временно ограничил запросы (HTTP 429)"))
     }
+
+    private fun extractGraphQlError(body: String): String? = runCatching {
+        val root = json.parseToJsonElement(body) as? JsonObject ?: return null
+        val errors = root["errors"] as? kotlinx.serialization.json.JsonArray ?: return null
+        if (errors.isEmpty()) return null
+        val first = errors.firstOrNull() as? JsonObject
+        val msg = (first?.get("message") as? kotlinx.serialization.json.JsonPrimitive)?.content
+        msg?.takeIf { it.isNotBlank() } ?: "Ошибка ответа GraphQL"
+    }.getOrNull()
 
     companion object {
         const val TRACKER_ID = "ANILIST"

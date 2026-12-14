@@ -19,8 +19,9 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -69,6 +70,8 @@ internal fun WatchTogetherDialog(
     animeId: String?,
     animeTitle: String?,
     episodeNumber: Int?,
+    providerId: String? = null,
+    voiceover: String? = null,
     onCreateRoom: (nickname: String) -> Unit,
     onJoinRoom: (code: String, nickname: String) -> Unit,
     onLeaveRoom: () -> Unit,
@@ -88,10 +91,13 @@ internal fun WatchTogetherDialog(
             contentColor = Color.White,
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
                 .heightIn(max = 520.dp),
         ) {
             Column(
-                modifier = Modifier.padding(18.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(
@@ -176,7 +182,7 @@ internal fun WatchTogetherDialog(
                                     color = MaterialTheme.colorScheme.primary,
                                 )
                                 Text(
-                                    text = if (state.isConnected) "● Онлайн (${state.peers.size})" else "Подключение...",
+                                    text = if (state.isConnected) "● Онлайн (${state.peerCount})" else "Подключение...",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = if (state.isConnected) Color(0xFF4ADE80) else Color(0xFFFBBF24),
                                 )
@@ -198,7 +204,13 @@ internal fun WatchTogetherDialog(
                         Button(
                             onClick = {
                                 val code = state.roomCode ?: return@Button
-                                val link = WatchTogetherClient.buildInviteLink(code, animeId, episodeNumber)
+                                val link = WatchTogetherClient.buildInviteLink(
+                                    roomCode = code,
+                                    animeId = animeId,
+                                    episodeNumber = episodeNumber,
+                                    providerId = providerId,
+                                    voiceover = voiceover,
+                                )
                                 val msg = buildString {
                                     append("Присоединяйся к просмотру в AniNya!\n")
                                     if (!animeTitle.isNullOrBlank()) {
@@ -253,13 +265,11 @@ internal fun WatchTogetherDialog(
 
                     // Мини-чат
                     if (state.messages.isNotEmpty()) {
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 120.dp),
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            items(state.messages.takeLast(8), key = { it.id }) { m ->
+                            state.messages.takeLast(8).forEach { m ->
                                 Text(
                                     text = "${m.sender}: ${m.text}",
                                     style = MaterialTheme.typography.bodySmall,

@@ -163,9 +163,11 @@ class GitHubAppUpdater @Inject constructor(
                 digest.digest().joinToString("") { "%02x".format(it) }
             }
 
-            if (!update.expectedSha256.isNullOrBlank() &&
-                !actualSha256.equals(update.expectedSha256, ignoreCase = true)
-            ) {
+            if (update.expectedSha256.isNullOrBlank()) {
+                tmpFile.delete()
+                error("В релизе отсутствует контрольная сумма SHA-256 (SHA256SUMS.txt) — установка заблокирована для безопасности.")
+            }
+            if (!actualSha256.equals(update.expectedSha256, ignoreCase = true)) {
                 tmpFile.delete()
                 error("Контрольная сумма SHA-256 не совпала! Установка заблокирована.")
             }
@@ -174,6 +176,17 @@ class GitHubAppUpdater @Inject constructor(
             if (!tmpFile.renameTo(targetFile)) {
                 tmpFile.copyTo(targetFile, overwrite = true)
                 tmpFile.delete()
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                !context.packageManager.canRequestPackageInstalls()
+            ) {
+                val settingsIntent = Intent(
+                    android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    android.net.Uri.parse("package:${context.packageName}"),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                runCatching { context.startActivity(settingsIntent) }
+                error("Разрешите установку приложений из этого источника в открывшихся настройках и нажмите «Установить» ещё раз.")
             }
 
             val uri = FileProvider.getUriForFile(

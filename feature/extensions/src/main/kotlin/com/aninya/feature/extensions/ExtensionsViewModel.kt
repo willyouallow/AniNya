@@ -6,16 +6,24 @@ import com.aninya.core.common.AppResult
 import com.aninya.core.datastore.SettingsRepository
 import com.aninya.provider.api.AvailableExtension
 import com.aninya.provider.api.ExtensionManager
+import com.aninya.provider.api.ExtensionPrefItem
 import com.aninya.provider.api.ExtensionRepo
 import com.aninya.provider.api.InstalledExtension
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+
+data class ExtensionConfigState(
+    val target: InstalledExtension? = null,
+    val prefs: List<ExtensionPrefItem> = emptyList(),
+    val isLoading: Boolean = false,
+)
 
 data class ExtensionsUiState(
     val isSupported: Boolean = false,
@@ -37,6 +45,8 @@ class ExtensionsViewModel @Inject constructor(
     private val isRefreshing = MutableStateFlow(false)
     private val downloadingPkg = MutableStateFlow<String?>(null)
     private val statusMessage = MutableStateFlow<String?>(null)
+    private val _configState = MutableStateFlow(ExtensionConfigState())
+    val configState: StateFlow<ExtensionConfigState> = _configState.asStateFlow()
 
     private val dynamicState = combine(
         isRefreshing,
@@ -118,6 +128,27 @@ class ExtensionsViewModel @Inject constructor(
         viewModelScope.launch {
             extensionManager.untrustExtension(ext.pkg)
         }
+    }
+
+    fun openExtensionConfig(ext: InstalledExtension) {
+        viewModelScope.launch {
+            _configState.value = ExtensionConfigState(target = ext, isLoading = true)
+            val prefs = extensionManager.getExtensionPreferences(ext.pkg)
+            _configState.value = ExtensionConfigState(target = ext, prefs = prefs, isLoading = false)
+        }
+    }
+
+    fun updateExtensionPref(item: ExtensionPrefItem, value: Any?) {
+        val target = _configState.value.target ?: return
+        viewModelScope.launch {
+            extensionManager.updateExtensionPreference(target.pkg, item.sourceId, item.key, value)
+            val updated = extensionManager.getExtensionPreferences(target.pkg)
+            _configState.value = _configState.value.copy(prefs = updated)
+        }
+    }
+
+    fun closeExtensionConfig() {
+        _configState.value = ExtensionConfigState()
     }
 
     fun installExtension(ext: AvailableExtension) {

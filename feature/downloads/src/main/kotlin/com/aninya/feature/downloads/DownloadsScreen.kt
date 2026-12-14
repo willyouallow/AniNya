@@ -1,5 +1,10 @@
 package com.aninya.feature.downloads
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -13,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -26,6 +32,7 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -37,15 +44,21 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
@@ -61,8 +74,52 @@ fun DownloadsScreen(
     onPlayOffline: (animeId: String, episodeNumber: Int, providerId: String, voiceover: String) -> Unit,
     viewModel: DownloadsViewModel = hiltViewModel(),
 ) {
+    val context = LocalContext.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val prefs = state.preferences
+    var pendingDeleteItem by remember { mutableStateOf<DownloadEntryUi?>(null) }
+    var notifPermissionGranted by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED,
+        )
+    }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        notifPermissionGranted = granted
+    }
+
+    fun ensureNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notifPermissionGranted) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    pendingDeleteItem?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteItem = null },
+            title = { Text("Удалить загрузку?") },
+            text = {
+                Text("Серия ${target.episodeNumber} («${target.animeTitle}», ${target.voiceover}) будет удалена с устройства.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.delete(target)
+                        pendingDeleteItem = null
+                    },
+                ) {
+                    Text("Удалить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteItem = null }) {
+                    Text("Отмена")
+                }
+            },
+        )
+    }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -71,7 +128,8 @@ fun DownloadsScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding(),
+                .statusBarsPadding()
+                .navigationBarsPadding(),
         ) {
             Row(
                 modifier = Modifier
@@ -93,6 +151,36 @@ fun DownloadsScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notifPermissionGranted) {
+                    item(key = "notif_perm_banner") {
+                        Card(
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = "Разрешите уведомления, чтобы видеть прогресс загрузок и пуши о новых сериях.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Button(
+                                    onClick = { ensureNotificationPermission() },
+                                    shape = RoundedCornerShape(999.dp),
+                                ) {
+                                    Text("Разрешить")
+                                }
+                            }
+                        }
+                    }
+                }
+
                 state.statusMessage?.let { msg ->
                     item(key = "dl_status_msg") {
                         Card(
@@ -126,7 +214,7 @@ fun DownloadsScreen(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
                         ) {
                             Text(
-                                text = "Скачанных серий пока нет. Открой карточку любого аниме и нажми на иконку загрузки рядом с нужной серией — она сохранится в MKV для просмотра в авиарежиме.",
+                                text = "Скачанных серий пока нет. Открой карточку любого аниме и нажми на иконку загрузки рядом с нужной серией — она сохранится локально для просмотра в авиарежиме.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(16.dp),
@@ -142,8 +230,11 @@ fun DownloadsScreen(
                             item = item,
                             onPlay = { onPlayOffline(item.animeId, item.episodeNumber, item.providerId, item.voiceover) },
                             onPause = { viewModel.pause(item) },
-                            onResume = { viewModel.resume(item) },
-                            onDelete = { viewModel.delete(item) },
+                            onResume = {
+                                ensureNotificationPermission()
+                                viewModel.resume(item)
+                            },
+                            onDelete = { pendingDeleteItem = item },
                         )
                     }
                 }
@@ -176,6 +267,7 @@ fun DownloadsScreen(
                                     FilterChip(
                                         selected = prefs.autoDownloadNextCount == count,
                                         onClick = {
+                                            if (count > 0) ensureNotificationPermission()
                                             viewModel.updateSmartAutoDownload(
                                                 nextCount = count,
                                                 wifiOnly = prefs.autoDownloadWifiOnly,
@@ -208,7 +300,7 @@ fun DownloadsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Text("Автоудалять просмотренные (≥85%)", style = MaterialTheme.typography.bodyMedium)
+                                Text("Автоудалять просмотренные (≥${prefs.markWatchedThresholdPercent}%)", style = MaterialTheme.typography.bodyMedium)
                                 Switch(
                                     checked = prefs.autoDeleteWatchedDownloads,
                                     onCheckedChange = { del ->
@@ -253,6 +345,7 @@ fun DownloadsScreen(
                                 Switch(
                                     checked = prefs.notificationsEnabled,
                                     onCheckedChange = { enabled ->
+                                        if (enabled) ensureNotificationPermission()
                                         viewModel.updateSmartNotify(enabled, prefs.notifyIntervalHours)
                                     },
                                 )
@@ -273,7 +366,10 @@ fun DownloadsScreen(
                                     }
                                 }
                                 Button(
-                                    onClick = viewModel::checkNewEpisodesNow,
+                                    onClick = {
+                                        ensureNotificationPermission()
+                                        viewModel.checkNewEpisodesNow()
+                                    },
                                     shape = RoundedCornerShape(999.dp),
                                 ) {
                                     Icon(Icons.Rounded.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -300,7 +396,7 @@ private fun DownloadRowCard(
     val statusLabel = when (item.status) {
         DownloadStatus.QUEUED -> "В очереди"
         DownloadStatus.DOWNLOADING -> "Загрузка ${(item.progress * 100).toInt()}%"
-        DownloadStatus.MUXING -> "Ремукс MKV…"
+        DownloadStatus.MUXING -> "Сборка офлайн-файла…"
         DownloadStatus.COMPLETED -> "Готово офлайн • ${formatBytes(item.totalBytes)}"
         DownloadStatus.PAUSED -> "Пауза ${(item.progress * 100).toInt()}%"
         DownloadStatus.FAILED -> "Ошибка загрузки"

@@ -1,14 +1,22 @@
 package com.aninya.data.skip
 
 import com.aninya.core.common.IoDispatcher
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 interface AniSkipRemoteSource {
     suspend fun fetchSkipSegments(
@@ -66,12 +74,12 @@ class AniSkipClient @Inject constructor(
         val request = Request.Builder()
             .url(url)
             .header("Accept", "application/json")
-            .header("User-Agent", "AniNya-Android/0.1")
+            .header("User-Agent", "AniNya-Android/0.4")
             .get()
             .build()
 
-        runCatching {
-            okHttpClient.newCall(request).execute().use { response ->
+        try {
+            okHttpClient.newCall(request).awaitResponse().use { response ->
                 if (!response.isSuccessful) return@use emptyList()
                 val body = response.body.string()
                 if (body.isBlank()) return@use emptyList()
@@ -95,7 +103,26 @@ class AniSkipClient @Inject constructor(
                     ).takeIf { it.isValid }
                 }
             }
-        }.getOrDefault(emptyList())
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation { cancel() }
+        enqueue(
+            object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    if (cont.isActive) cont.resume(response) else response.close()
+                }
+            },
+        )
     }
 
     companion object {

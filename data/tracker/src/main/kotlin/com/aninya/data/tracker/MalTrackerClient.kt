@@ -76,6 +76,8 @@ class MalTrackerClient @Inject constructor(
     private val json: Json,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
+    private val refreshMutex = kotlinx.coroutines.sync.Mutex()
+
     val hasBuiltInClientId: Boolean
         get() = oauthConfig.isConfigured
 
@@ -155,6 +157,8 @@ class MalTrackerClient @Inject constructor(
                 secureTokenStore.removeSecret(KEY_PKCE_VERIFIER)
                 fetchAndSaveMe()
             }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             AppResult.Error(AppError.Network("Ошибка входа MAL: ${t.message}", t))
         }
@@ -173,8 +177,9 @@ class MalTrackerClient @Inject constructor(
     }
 
     suspend fun fetchUserAnimeList(): AppResult<List<RemoteAnimeRate>> = withContext(ioDispatcher) {
-        val token = ensureValidAccessToken()
+        var token = ensureValidAccessToken()
             ?: return@withContext AppResult.Error(AppError.Unauthorized("Войдите в MyAnimeList"))
+        var refreshedOn401 = false
 
         val collected = mutableListOf<RemoteAnimeRate>()
         var nextUrl: String? = "$API_BASE/users/@me/animelist?fields=list_status&limit=100&nsfw=true"
@@ -188,9 +193,19 @@ class MalTrackerClient @Inject constructor(
                 .get()
                 .build()
             try {
+                var retryPage = false
                 okHttpClient.newCall(req).execute().use { resp ->
                     val body = resp.body.string()
                     if (resp.code == 401) {
+                        if (!refreshedOn401) {
+                            val newToken = ensureValidAccessToken(forceRefresh = true)
+                            if (newToken != null) {
+                                token = newToken
+                                refreshedOn401 = true
+                                retryPage = true
+                                return@use
+                            }
+                        }
                         return@withContext AppResult.Error(AppError.Unauthorized("Сессия MyAnimeList истекла (HTTP 401)"))
                     }
                     if (!resp.isSuccessful) {
@@ -205,14 +220,18 @@ class MalTrackerClient @Inject constructor(
                                 status = st.status.fromMalStatus(),
                                 episodes = st.numEpisodesWatched.coerceAtLeast(0),
                                 score = st.score.coerceIn(0, 10),
-                                updatedAtMs = st.updatedAt?.let {
-                                    runCatching { Instant.parse(it).toEpochMilli() }.getOrNull()
-                                } ?: 0L,
+                                updatedAtMs = st.updatedAt?.let(::parseMalTimestampMs) ?: 0L,
                             )
                         }
                     }
                     nextUrl = parsed.paging?.next
                 }
+                if (retryPage) {
+                    guardPages--
+                    continue
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 return@withContext AppResult.Error(AppError.Network("Ошибка сети MyAnimeList: ${t.message}", t))
             }
@@ -227,7 +246,7 @@ class MalTrackerClient @Inject constructor(
         score: Int,
     ): AppResult<Unit> = withContext(ioDispatcher) {
         if (malId <= 0L) return@withContext AppResult.Error(AppError.Unknown("Некорректный MAL ID"))
-        val token = ensureValidAccessToken()
+        var token = ensureValidAccessToken()
             ?: return@withContext AppResult.Error(AppError.Unauthorized("Войдите в MyAnimeList"))
 
         val form = FormBody.Builder()
@@ -238,25 +257,39 @@ class MalTrackerClient @Inject constructor(
             }
             .build()
 
-        val req = Request.Builder()
-            .url("$API_BASE/anime/$malId/my_list_status")
-            .header("Authorization", "Bearer $token")
-            .put(form)
-            .build()
+        repeat(2) { attempt ->
+            val req = Request.Builder()
+                .url("$API_BASE/anime/$malId/my_list_status")
+                .header("Authorization", "Bearer $token")
+                .put(form)
+                .build()
 
-        try {
-            okHttpClient.newCall(req).execute().use { resp ->
-                if (resp.code == 401) {
-                    AppResult.Error(AppError.Unauthorized("Сессия MyAnimeList истекла"))
-                } else if (!resp.isSuccessful) {
-                    AppResult.Error(AppError.Network("MAL обновление HTTP ${resp.code}"))
-                } else {
-                    AppResult.Success(Unit)
+            try {
+                var retry = false
+                okHttpClient.newCall(req).execute().use { resp ->
+                    when {
+                        resp.code == 401 && attempt == 0 -> {
+                            val newToken = ensureValidAccessToken(forceRefresh = true)
+                            if (newToken != null) {
+                                token = newToken
+                                retry = true
+                            } else {
+                                return@withContext AppResult.Error(AppError.Unauthorized("Сессия MyAnimeList истекла"))
+                            }
+                        }
+                        resp.code == 401 -> return@withContext AppResult.Error(AppError.Unauthorized("Сессия MyAnimeList истекла"))
+                        !resp.isSuccessful -> return@withContext AppResult.Error(AppError.Network("MAL обновление HTTP ${resp.code}"))
+                        else -> return@withContext AppResult.Success(Unit)
+                    }
                 }
+                if (!retry) return@withContext AppResult.Error(AppError.Unauthorized("Сессия MyAnimeList истекла"))
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                return@withContext AppResult.Error(AppError.Network("Ошибка отправки в MAL: ${t.message}", t))
             }
-        } catch (t: Throwable) {
-            AppResult.Error(AppError.Network("Ошибка отправки в MAL: ${t.message}", t))
         }
+        AppResult.Error(AppError.Unauthorized("Сессия MyAnimeList истекла"))
     }
 
     private suspend fun fetchAndSaveMe(): AppResult<TrackerAccount> {
@@ -280,37 +313,66 @@ class MalTrackerClient @Inject constructor(
                 dto.picture?.let { secureTokenStore.putSecret(KEY_AVATAR, it) }
                 AppResult.Success(TrackerAccount(TRACKER_ID, dto.id, dto.name, dto.picture))
             }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             AppResult.Error(AppError.Network("Ошибка профиля MAL: ${t.message}", t))
         }
     }
 
-    private fun ensureValidAccessToken(): String? {
-        val current = secureTokenStore.getSecret(KEY_ACCESS_TOKEN) ?: return null
+    private suspend fun ensureValidAccessToken(forceRefresh: Boolean = false): String? {
+        val now = System.currentTimeMillis()
+        val cached = secureTokenStore.getSecret(KEY_ACCESS_TOKEN) ?: return null
         val expiresAt = secureTokenStore.getSecret(KEY_EXPIRES_AT)?.toLongOrNull() ?: 0L
-        if (System.currentTimeMillis() < expiresAt - 60_000L) return current
+        if (!forceRefresh && now < expiresAt - 60_000L) return cached
 
-        val refresh = secureTokenStore.getSecret(KEY_REFRESH_TOKEN) ?: return current
-        val clientId = getClientId().takeIf { it.isNotBlank() } ?: return current
-        val form = FormBody.Builder()
-            .add("client_id", clientId)
-            .add("grant_type", "refresh_token")
-            .add("refresh_token", refresh)
-            .build()
-        val req = Request.Builder().url(TOKEN_URL).post(form).build()
-        runCatching {
-            okHttpClient.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val dto = json.decodeFromString<MalTokenDto>(resp.body.string())
-                    if (dto.accessToken.isNotBlank()) {
-                        saveTokens(dto)
-                        return dto.accessToken
+        refreshMutex.lock()
+        return try {
+            val freshNow = System.currentTimeMillis()
+            val current = secureTokenStore.getSecret(KEY_ACCESS_TOKEN) ?: return null
+            val currentExp = secureTokenStore.getSecret(KEY_EXPIRES_AT)?.toLongOrNull() ?: 0L
+            if (!forceRefresh && freshNow < currentExp - 60_000L) return current
+            if (forceRefresh && current != cached) return current
+
+            val refresh = secureTokenStore.getSecret(KEY_REFRESH_TOKEN)
+            val clientId = getClientId().takeIf { it.isNotBlank() }
+            if (refresh.isNullOrBlank() || clientId == null) {
+                return if (!forceRefresh && freshNow < currentExp) current else null
+            }
+            val form = FormBody.Builder()
+                .add("client_id", clientId)
+                .add("grant_type", "refresh_token")
+                .add("refresh_token", refresh)
+                .build()
+            val req = Request.Builder().url(TOKEN_URL).post(form).build()
+            val refreshed = try {
+                okHttpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val dto = json.decodeFromString<MalTokenDto>(resp.body.string())
+                        if (dto.accessToken.isNotBlank()) {
+                            saveTokens(dto)
+                            dto.accessToken
+                        } else {
+                            null
+                        }
+                    } else {
+                        null
                     }
                 }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
             }
+            refreshed ?: if (!forceRefresh && freshNow < currentExp) current else null
+        } finally {
+            refreshMutex.unlock()
         }
-        return current
     }
+
+    private fun parseMalTimestampMs(raw: String): Long? =
+        runCatching { java.time.OffsetDateTime.parse(raw).toInstant().toEpochMilli() }.getOrNull()
+            ?: runCatching { Instant.parse(raw).toEpochMilli() }.getOrNull()
 
     private fun saveTokens(dto: MalTokenDto) {
         secureTokenStore.putSecret(KEY_ACCESS_TOKEN, dto.accessToken)

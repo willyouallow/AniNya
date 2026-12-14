@@ -36,14 +36,17 @@ jobs:
           :data:download:testDebugUnitTest
           :app:testFullDebugUnitTest
 
-      - name: Assemble Full Debug APKs
-        run: ./gradlew assembleFullDebug -PaninyaGithubRepo="${{ github.repository }}"
+      - name: Assemble Full & Store Debug APKs
+        run: ./gradlew assembleFullDebug assembleStoreDebug -PaninyaGithubRepo="${{ github.repository }}"
 
-      - name: Assemble Store Debug APKs
-        run: ./gradlew assembleStoreDebug
+      - name: Verify R8 Release Minification (Full & Store)
+        run: ./gradlew assembleFullRelease assembleStoreRelease -PdevAbi=arm64-v8a
+
+      - name: Run Android Lint
+        run: ./gradlew :app:lintFullDebug
 
       - name: Upload Debug APKs
         uses: actions/upload-artifact@v4
         with:
           name: aninya-debug-apks
-          path: app/build/outputs/apk/*/*/*.apk
+          path: app/build/outputs/apk/*/debug/*.apk

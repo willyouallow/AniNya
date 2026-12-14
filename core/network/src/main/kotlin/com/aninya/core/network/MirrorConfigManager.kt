@@ -6,17 +6,25 @@ import com.aninya.core.common.IoDispatcher
 import com.aninya.core.datastore.SettingsRepository
 import com.aninya.core.model.MirrorConfig
 import com.aninya.core.model.MirrorProbeResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.system.measureTimeMillis
 
 /**
@@ -42,7 +50,7 @@ class MirrorConfigManager @Inject constructor(
                 .url(remoteUrl.trim())
                 .header("Accept", "application/json")
                 .build()
-            okHttpClient.newCall(request).execute().use { response ->
+            okHttpClient.newCall(request).awaitResponse().use { response ->
                 if (!response.isSuccessful) {
                     return@withContext AppResult.Error(AppError.Network("HTTP ${response.code} при загрузке зеркал"))
                 }
@@ -52,8 +60,10 @@ class MirrorConfigManager @Inject constructor(
                 settingsRepository.setMirrorConfig(parsed)
                 AppResult.Success(parsed)
             }
-        } catch (t: Throwable) {
-            AppResult.Error(AppError.Network(t.message ?: "Ошибка обновления зеркал", t))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            AppResult.Error(AppError.Network(e.message ?: "Ошибка обновления зеркал", e))
         }
     }
 
@@ -78,29 +88,40 @@ class MirrorConfigManager @Inject constructor(
         }
     }
 
-    private fun probeSingle(name: String, url: String): MirrorProbeResult {
+    private suspend fun probeSingle(name: String, url: String): MirrorProbeResult {
         var code: Int? = null
         var err: String? = null
+        val isGraphQl = name.contains("GraphQL", ignoreCase = true)
         val elapsed = measureTimeMillis {
             try {
                 val request = Request.Builder()
                     .url(url)
                     .head()
-                    .header("User-Agent", "AniNya-Android/0.1")
+                    .header("User-Agent", "AniNya-Android/0.4")
                     .build()
-                okHttpClient.newCall(request).execute().use { resp ->
+                okHttpClient.newCall(request).awaitResponse().use { resp ->
                     code = resp.code
-                    // GraphQL endpoints often return 405 Method Not Allowed on HEAD, which still proves reachability.
-                    if (resp.code >= 500 || resp.code == 451) {
-                        err = "HTTP ${resp.code}"
+                    val accepted = resp.code in 200..399 ||
+                        resp.code == 405 ||
+                        (isGraphQl && resp.code == 400)
+                    if (!accepted) {
+                        err = when (resp.code) {
+                            403 -> "HTTP 403 (WAF/Cloudflare)"
+                            451 -> "HTTP 451 (блокировка)"
+                            else -> "HTTP ${resp.code}"
+                        }
                     }
                 }
-            } catch (t: Throwable) {
-                err = t.javaClass.simpleName + (t.message?.let { ": $it" } ?: "")
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                err = e.javaClass.simpleName + (e.message?.let { ": $it" } ?: "")
             }
         }
         val statusCode = code
-        val ok = err == null && statusCode != null && statusCode < 500 && statusCode != 451
+        val ok = err == null && statusCode != null && (
+            statusCode in 200..399 || statusCode == 405 || (isGraphQl && statusCode == 400)
+        )
         return MirrorProbeResult(
             name = name,
             url = url,
@@ -108,6 +129,21 @@ class MirrorConfigManager @Inject constructor(
             latencyMs = if (ok) elapsed else null,
             statusCode = code,
             error = err,
+        )
+    }
+
+    private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation { cancel() }
+        enqueue(
+            object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    if (cont.isActive) cont.resume(response) else response.close()
+                }
+            },
         )
     }
 }

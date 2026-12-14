@@ -38,6 +38,18 @@ interface AnimeDao {
     @Query("SELECT * FROM anime_cache WHERE shikimoriId = :shikimoriId LIMIT 1")
     suspend fun getByShikimoriId(shikimoriId: Long): AnimeEntity?
 
+    @Query("SELECT * FROM anime_cache WHERE anilibertyId = :anilibertyId LIMIT 1")
+    suspend fun getByAnilibertyId(anilibertyId: Long): AnimeEntity?
+
+    @Query("SELECT * FROM anime_cache WHERE malId = :malId LIMIT 1")
+    suspend fun getByMalId(malId: Long): AnimeEntity?
+
+    @Query("SELECT * FROM anime_cache WHERE anilistId = :anilistId LIMIT 1")
+    suspend fun getByAnilistId(anilistId: Long): AnimeEntity?
+
+    @Query("SELECT * FROM anime_cache WHERE id IN (:ids)")
+    suspend fun getByIds(ids: List<String>): List<AnimeEntity>
+
     @Query("SELECT * FROM anime_cache")
     suspend fun getAll(): List<AnimeEntity>
 
@@ -50,6 +62,17 @@ interface AnimeDao {
         """,
     )
     suspend fun searchFts(ftsQuery: String, limit: Int = 50): List<AnimeEntity>
+
+    @Query(
+        """
+        SELECT anime_cache.id FROM anime_cache
+        INNER JOIN library_entry ON library_entry.animeId = anime_cache.id
+        JOIN anime_fts ON anime_cache.rowid = anime_fts.rowid
+        WHERE anime_fts MATCH :ftsQuery
+        LIMIT :limit
+        """,
+    )
+    suspend fun searchLibraryFtsIds(ftsQuery: String, limit: Int = 200): List<String>
 }
 
 @Dao
@@ -96,8 +119,14 @@ interface EpisodeProgressDao {
     @Query("SELECT * FROM episode_progress")
     suspend fun getAll(): List<EpisodeProgressEntity>
 
+    @Query("SELECT * FROM episode_progress")
+    fun observeAll(): Flow<List<EpisodeProgressEntity>>
+
     @Query("SELECT * FROM episode_progress WHERE animeId = :animeId ORDER BY episodeNumber ASC")
     fun observeForAnime(animeId: String): Flow<List<EpisodeProgressEntity>>
+
+    @Query("SELECT * FROM episode_progress WHERE animeId = :animeId AND episodeNumber = :episodeNumber LIMIT 1")
+    suspend fun getForEpisode(animeId: String, episodeNumber: Int): EpisodeProgressEntity?
 
     @Query(
         """
@@ -119,6 +148,17 @@ interface EpisodeProgressDao {
         INNER JOIN anime_cache a ON a.id = ep.animeId
         WHERE ep.watchedAt = (
             SELECT MAX(ep2.watchedAt) FROM episode_progress ep2 WHERE ep2.animeId = ep.animeId
+        )
+        AND ep.episodeNumber = (
+            SELECT MAX(ep3.episodeNumber) FROM episode_progress ep3
+            WHERE ep3.animeId = ep.animeId AND ep3.watchedAt = ep.watchedAt
+        )
+        AND NOT (
+            ep.isWatched = 1 AND a.episodesTotal IS NOT NULL AND a.episodesTotal > 0 AND ep.episodeNumber >= a.episodesTotal
+        )
+        AND NOT EXISTS (
+            SELECT 1 FROM library_entry le
+            WHERE le.animeId = ep.animeId AND le.status IN ('COMPLETED', 'DROPPED')
         )
         ORDER BY ep.watchedAt DESC
         LIMIT :limit
@@ -177,14 +217,23 @@ interface SyncQueueDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun enqueue(item: SyncQueueEntity): Long
 
-    @Query("SELECT COUNT(*) FROM sync_queue")
-    fun observePendingCount(): Flow<Int>
+    @Query("SELECT COUNT(*) FROM sync_queue WHERE retryCount < :maxRetries")
+    fun observePendingCount(maxRetries: Int = 5): Flow<Int>
 
-    @Query("SELECT * FROM sync_queue WHERE tracker = :tracker ORDER BY createdAt ASC LIMIT :limit")
-    suspend fun peekBatch(tracker: String, limit: Int = 30): List<SyncQueueEntity>
+    @Query("SELECT * FROM sync_queue WHERE tracker = :tracker AND retryCount < :maxRetries ORDER BY createdAt ASC LIMIT :limit")
+    suspend fun peekBatch(tracker: String, limit: Int = 30, maxRetries: Int = 5): List<SyncQueueEntity>
 
     @Query("DELETE FROM sync_queue WHERE id IN (:ids)")
     suspend fun deleteByIds(ids: List<Long>)
+
+    @Query("DELETE FROM sync_queue WHERE tracker = :tracker")
+    suspend fun deleteByTracker(tracker: String)
+
+    @Query("DELETE FROM sync_queue WHERE tracker = :tracker AND animeId = :animeId")
+    suspend fun deleteByTrackerAndAnime(tracker: String, animeId: String)
+
+    @Query("DELETE FROM sync_queue WHERE retryCount >= :maxRetries")
+    suspend fun purgePoisoned(maxRetries: Int = 5)
 
     @Query("UPDATE sync_queue SET retryCount = retryCount + 1 WHERE id = :id")
     suspend fun incrementRetry(id: Long)
@@ -204,8 +253,21 @@ interface DownloadDao {
     @Query("SELECT * FROM download_entry WHERE animeId = :animeId AND episodeNumber = :episodeNumber AND voiceover = :voiceover LIMIT 1")
     suspend fun getEntry(animeId: String, episodeNumber: Int, voiceover: String): DownloadEntryEntity?
 
-    @Query("SELECT * FROM download_entry WHERE animeId = :animeId AND episodeNumber = :episodeNumber AND status = 'COMPLETED' LIMIT 1")
-    suspend fun getCompletedForEpisode(animeId: String, episodeNumber: Int): DownloadEntryEntity?
+    @Query(
+        """
+        SELECT * FROM download_entry
+        WHERE animeId = :animeId AND episodeNumber = :episodeNumber AND status = 'COMPLETED'
+        ORDER BY
+            CASE WHEN :preferredVoiceover IS NOT NULL AND LOWER(voiceover) = LOWER(:preferredVoiceover) THEN 0 ELSE 1 END,
+            updatedAt DESC
+        LIMIT 1
+        """,
+    )
+    suspend fun getCompletedForEpisode(
+        animeId: String,
+        episodeNumber: Int,
+        preferredVoiceover: String? = null,
+    ): DownloadEntryEntity?
 
     @Query("SELECT * FROM download_entry WHERE status = :status")
     suspend fun getByStatus(status: DownloadStatus): List<DownloadEntryEntity>

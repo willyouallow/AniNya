@@ -60,8 +60,13 @@ class DownloadRepository @Inject constructor(
 
     fun observeAllDownloads(): Flow<List<DownloadEntryUi>> =
         downloadDao.observeAll().map { entries ->
+            val animeById = if (entries.isEmpty()) {
+                emptyMap()
+            } else {
+                animeDao.getByIds(entries.map { it.animeId }.distinct()).associateBy { it.id }
+            }
             entries.map { entry ->
-                val anime = animeDao.getById(entry.animeId)
+                val anime = animeById[entry.animeId]
                 DownloadEntryUi(
                     animeId = entry.animeId,
                     animeTitle = anime?.titleRu ?: entry.animeId,
@@ -88,8 +93,12 @@ class DownloadRepository @Inject constructor(
      * Возвращает готовый локальный видеофайл или офлайн-плейлист `.m3u8`, если серия уже скачана
      * (для мгновенного воспроизведения в авиарежиме, включая локальные субтитры и аудиодорожку).
      */
-    suspend fun findOfflineEpisodeStream(animeId: String, episodeNumber: Int): VideoStream? {
-        val entry = downloadDao.getCompletedForEpisode(animeId, episodeNumber) ?: return null
+    suspend fun findOfflineEpisodeStream(
+        animeId: String,
+        episodeNumber: Int,
+        preferredVoiceover: String? = null,
+    ): VideoStream? {
+        val entry = downloadDao.getCompletedForEpisode(animeId, episodeNumber, preferredVoiceover) ?: return null
         val path = entry.localFilePath ?: return null
         val file = File(path)
         if (!file.exists() || file.length() <= 0L) return null

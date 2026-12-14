@@ -13,6 +13,7 @@ dependencies {
     api(projects.core.model)
     api(libs.mpv.android.lib)
     api(libs.ffmpeg.kit)
+    implementation(libs.androidx.core.ktx)
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
 

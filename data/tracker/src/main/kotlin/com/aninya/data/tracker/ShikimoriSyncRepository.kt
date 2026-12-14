@@ -2,25 +2,31 @@ package com.aninya.data.tracker
 
 import com.aninya.core.common.AppError
 import com.aninya.core.common.AppResult
+import com.aninya.core.common.ApplicationScope
 import com.aninya.core.database.dao.AnimeDao
 import com.aninya.core.database.dao.LibraryDao
 import com.aninya.core.database.dao.SyncQueueDao
 import com.aninya.core.database.entity.LibraryEntryEntity
 import com.aninya.core.database.entity.SyncQueueEntity
 import com.aninya.core.model.WatchStatus
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.time.Instant
+import java.time.OffsetDateTime
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
  * Офлайн-очередь и двусторонняя синхронизация с Shikimori:
- * - Все локальные изменения сначала пишутся в Room + `sync_queue` (zero-latency).
+ * - Все локальные изменения сначала пишутся в Room + `sync_queue` (zero-latency, с коалесцингом по animeId).
  * - При слиянии используется стратегия `max(localEpisodes, remoteEpisodes)` и `lastModifiedWins` для статуса/оценки.
  */
 @Singleton
@@ -31,9 +37,12 @@ class ShikimoriSyncRepository @Inject constructor(
     private val libraryDao: LibraryDao,
     private val syncQueueDao: SyncQueueDao,
     private val json: Json,
+    @ApplicationScope private val applicationScope: CoroutineScope,
 ) {
     private val _account = MutableStateFlow(shikimoriClient.getSavedAccount())
     val account: StateFlow<ShikimoriAccount?> = _account.asStateFlow()
+
+    private val syncMutex = Mutex()
 
     val pendingSyncCount: Flow<Int> = syncQueueDao.observePendingCount()
 
@@ -61,6 +70,9 @@ class ShikimoriSyncRepository @Inject constructor(
     fun logout() {
         shikimoriClient.logout()
         _account.value = null
+        applicationScope.launch {
+            runCatching { syncQueueDao.deleteByTracker(TRACKER_SHIKIMORI) }
+        }
     }
 
     suspend fun enqueueRateUpsert(
@@ -70,6 +82,8 @@ class ShikimoriSyncRepository @Inject constructor(
         episodes: Int,
         score: Int = 0,
     ) {
+        // Не копим «мёртвую» очередь, если пользователь не авторизован в Shikimori.
+        if (_account.value == null && shikimoriClient.getSavedAccount() == null) return
         if (shikimoriId == null || shikimoriId <= 0L) return
         val payload = SyncRatePayload(
             shikimoriId = shikimoriId,
@@ -77,6 +91,8 @@ class ShikimoriSyncRepository @Inject constructor(
             episodes = episodes.coerceAtLeast(0),
             score = score.coerceIn(0, 10),
         )
+        // Коалесцируем очередь: оставляем только последнее состояние для данного аниме.
+        syncQueueDao.deleteByTrackerAndAnime(TRACKER_SHIKIMORI, animeId)
         syncQueueDao.enqueue(
             SyncQueueEntity(
                 tracker = TRACKER_SHIKIMORI,
@@ -88,9 +104,11 @@ class ShikimoriSyncRepository @Inject constructor(
         )
     }
 
-    suspend fun syncTwoWay(): AppResult<ShikimoriSyncSummary> {
+    suspend fun syncTwoWay(): AppResult<ShikimoriSyncSummary> = syncMutex.withLock {
         val acc = _account.value ?: shikimoriClient.getSavedAccount()?.also { _account.value = it }
-            ?: return AppResult.Error(AppError.Unauthorized("Аккаунт Shikimori не подключён"))
+            ?: return@withLock AppResult.Error(AppError.Unauthorized("Аккаунт Shikimori не подключён"))
+
+        syncQueueDao.purgePoisoned()
 
         // 1. Выгружаем локальную очередь sync_queue
         var pushed = 0
@@ -121,7 +139,7 @@ class ShikimoriSyncRepository @Inject constructor(
         }
 
         // 2. Подтягиваем ВЕСЬ удалённый список Shikimori и пакетно догружаем метаданные отсутствующих тайтлов
-        return when (val remoteRes = shikimoriClient.fetchUserRates(acc.userId)) {
+        when (val remoteRes = shikimoriClient.fetchUserRates(acc.userId)) {
             is AppResult.Error -> remoteRes
             is AppResult.Success -> {
                 val remoteRates = remoteRes.data
@@ -178,13 +196,16 @@ class ShikimoriSyncRepository @Inject constructor(
             val remoteNewer = remoteUpdatedAtMs >= local.updatedAt
             return local.copy(
                 status = if (remoteNewer) remoteStatus else local.status,
-                score = if (remoteNewer && remoteScore > 0) remoteScore else local.score,
+                score = if (remoteNewer) remoteScore.coerceIn(0, 10) else local.score,
                 watchedEpisodesCount = maxOf(local.watchedEpisodesCount, remoteEpisodes),
                 updatedAt = maxOf(local.updatedAt, remoteUpdatedAtMs),
             )
         }
 
-        private fun parseIsoTimestampMs(iso: String?): Long =
-            iso?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() } ?: 0L
+        // OffsetDateTime.parse корректно парсит +03:00 и Z на всех Android 8–16 (API 26–36).
+        internal fun parseIsoTimestampMs(iso: String?): Long = iso?.trim()?.let { raw ->
+            runCatching { OffsetDateTime.parse(raw).toInstant().toEpochMilli() }.getOrNull()
+                ?: runCatching { Instant.parse(raw).toEpochMilli() }.getOrNull()
+        } ?: 0L
     }
 }

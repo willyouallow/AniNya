@@ -8,9 +8,14 @@ import com.aninya.core.database.dao.SyncQueueDao
 import com.aninya.core.database.entity.SyncQueueEntity
 import com.aninya.core.model.WatchStatus
 import com.aninya.data.catalog.CatalogRepository
+import com.aninya.core.common.ApplicationScope
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -48,7 +53,11 @@ class MultiTrackerSyncCoordinator @Inject constructor(
     private val libraryDao: LibraryDao,
     private val syncQueueDao: SyncQueueDao,
     private val json: Json,
+    @ApplicationScope private val applicationScope: CoroutineScope,
 ) {
+    private val aniListSyncMutex = Mutex()
+    private val malSyncMutex = Mutex()
+
     private val _aniListAccount = MutableStateFlow(aniListClient.getSavedAccount())
     val aniListAccount: StateFlow<TrackerAccount?> = _aniListAccount.asStateFlow()
 
@@ -84,15 +93,22 @@ class MultiTrackerSyncCoordinator @Inject constructor(
     fun logoutAniList() {
         aniListClient.logout()
         _aniListAccount.value = null
+        applicationScope.launch {
+            runCatching { syncQueueDao.deleteByTracker(AniListTrackerClient.TRACKER_ID) }
+        }
     }
 
     fun logoutMal() {
         malClient.logout()
         _malAccount.value = null
+        applicationScope.launch {
+            runCatching { syncQueueDao.deleteByTracker(MalTrackerClient.TRACKER_ID) }
+        }
     }
 
     /**
      * Ставит обновление статуса/серий/оценки в офлайн-очередь для ВСЕХ подключённых трекеров.
+     * Схлопывает старые записи очереди по `(tracker, animeId)`, чтобы не отправлять устаревший прогресс.
      */
     suspend fun enqueueRateUpsertAll(
         animeId: String,
@@ -124,6 +140,7 @@ class MultiTrackerSyncCoordinator @Inject constructor(
         )
 
         if (_aniListAccount.value != null && (anilistId != null || effectiveMalId != null)) {
+            syncQueueDao.deleteByTrackerAndAnime(AniListTrackerClient.TRACKER_ID, animeId)
             syncQueueDao.enqueue(
                 SyncQueueEntity(
                     tracker = AniListTrackerClient.TRACKER_ID,
@@ -136,6 +153,7 @@ class MultiTrackerSyncCoordinator @Inject constructor(
         }
 
         if (_malAccount.value != null && effectiveMalId != null && effectiveMalId > 0L) {
+            syncQueueDao.deleteByTrackerAndAnime(MalTrackerClient.TRACKER_ID, animeId)
             syncQueueDao.enqueue(
                 SyncQueueEntity(
                     tracker = MalTrackerClient.TRACKER_ID,
@@ -148,13 +166,14 @@ class MultiTrackerSyncCoordinator @Inject constructor(
         }
     }
 
-    suspend fun syncAniListTwoWay(): AppResult<TrackerSyncSummary> {
+    suspend fun syncAniListTwoWay(): AppResult<TrackerSyncSummary> = aniListSyncMutex.withLock {
         val acc = _aniListAccount.value ?: aniListClient.getSavedAccount()?.also { _aniListAccount.value = it }
-            ?: return AppResult.Error(AppError.Unauthorized("Аккаунт AniList не подключён"))
+            ?: return@withLock AppResult.Error(AppError.Unauthorized("Аккаунт AniList не подключён"))
 
+        syncQueueDao.purgePoisoned(maxRetries = 5)
         var pushed = 0
         var failed = 0
-        val batch = syncQueueDao.peekBatch(AniListTrackerClient.TRACKER_ID, limit = 50)
+        val batch = syncQueueDao.peekBatch(AniListTrackerClient.TRACKER_ID, limit = 50, maxRetries = 5)
         val doneIds = mutableListOf<Long>()
         for (item in batch) {
             val payload = runCatching { json.decodeFromString<MultiSyncPayload>(item.payloadJson) }.getOrNull()
@@ -183,7 +202,7 @@ class MultiTrackerSyncCoordinator @Inject constructor(
         }
         if (doneIds.isNotEmpty()) syncQueueDao.deleteByIds(doneIds)
 
-        return when (val remoteRes = aniListClient.fetchUserAnimeList(acc.userId)) {
+        when (val remoteRes = aniListClient.fetchUserAnimeList(acc.userId)) {
             is AppResult.Error -> remoteRes
             is AppResult.Success -> {
                 val pulled = mergeRemoteRatesIntoRoom(remoteRes.data)
@@ -192,13 +211,14 @@ class MultiTrackerSyncCoordinator @Inject constructor(
         }
     }
 
-    suspend fun syncMalTwoWay(): AppResult<TrackerSyncSummary> {
+    suspend fun syncMalTwoWay(): AppResult<TrackerSyncSummary> = malSyncMutex.withLock {
         _malAccount.value ?: malClient.getSavedAccount()?.also { _malAccount.value = it }
-            ?: return AppResult.Error(AppError.Unauthorized("Аккаунт MyAnimeList не подключён"))
+            ?: return@withLock AppResult.Error(AppError.Unauthorized("Аккаунт MyAnimeList не подключён"))
 
+        syncQueueDao.purgePoisoned(maxRetries = 5)
         var pushed = 0
         var failed = 0
-        val batch = syncQueueDao.peekBatch(MalTrackerClient.TRACKER_ID, limit = 50)
+        val batch = syncQueueDao.peekBatch(MalTrackerClient.TRACKER_ID, limit = 50, maxRetries = 5)
         val doneIds = mutableListOf<Long>()
         for (item in batch) {
             val payload = runCatching { json.decodeFromString<MultiSyncPayload>(item.payloadJson) }.getOrNull()
@@ -220,7 +240,7 @@ class MultiTrackerSyncCoordinator @Inject constructor(
         }
         if (doneIds.isNotEmpty()) syncQueueDao.deleteByIds(doneIds)
 
-        return when (val remoteRes = malClient.fetchUserAnimeList()) {
+        when (val remoteRes = malClient.fetchUserAnimeList()) {
             is AppResult.Error -> remoteRes
             is AppResult.Success -> {
                 val pulled = mergeRemoteRatesIntoRoom(remoteRes.data)

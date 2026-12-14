@@ -63,5 +63,6 @@
 -dontwarn org.openjsse.**
 -dontwarn okhttp3.internal.platform.**
 -dontwarn rx.**
+-dontwarn com.arthenica.smartexception.**
 -dontwarn javax.annotation.**
 -dontwarn org.codehaus.mojo.animal_sniffer.**

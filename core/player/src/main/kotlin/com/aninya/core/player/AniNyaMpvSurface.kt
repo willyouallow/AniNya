@@ -26,5 +26,8 @@ fun AniNyaMpvSurface(
                 engine.attachToView(view)
             }
         },
+        onRelease = { view ->
+            engine.detachFromView(view)
+        },
     )
 }

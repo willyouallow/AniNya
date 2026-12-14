@@ -24,7 +24,8 @@ inline fun <reified T : Any> fullType(): FullTypeReference<T> = object : FullTyp
 
 internal class DefaultInjektScope : InjektScope {
     private val singletons = ConcurrentHashMap<Type, () -> Any>()
-    private val keyedSingletons = ConcurrentHashMap<Pair<Type, Any>, () -> Any>()
+    private val perKeyFactories = ConcurrentHashMap<Type, (Any) -> Any>()
+    private val keyedInstances = ConcurrentHashMap<Pair<Type, Any>, Any>()
 
     override fun <T : Any> getInstance(forType: Type): T {
         val factory = singletons[forType]
@@ -34,10 +35,18 @@ internal class DefaultInjektScope : InjektScope {
     }
 
     override fun <T : Any> getKeyedInstance(forType: Type, key: Any): T {
-        val factory = keyedSingletons[forType to key]
-            ?: error("Injekt: no registered instance for type $forType with key $key")
+        val cacheKey = forType to key
+        val existing = keyedInstances[cacheKey]
+        if (existing != null) {
+            @Suppress("UNCHECKED_CAST")
+            return existing as T
+        }
+        val factory = perKeyFactories[forType]
+            ?: error("Injekt: no registered factory for type $forType with key $key")
+        val created = factory(key)
+        keyedInstances[cacheKey] = created
         @Suppress("UNCHECKED_CAST")
-        return factory() as T
+        return created as T
     }
 
     override fun <T : Any> addSingleton(forType: TypeReference<T>, singleInstance: T) {
@@ -49,7 +58,11 @@ internal class DefaultInjektScope : InjektScope {
         singletons[forType.type] = { lazyVal.value }
     }
 
+    override fun <T : Any> addFactory(forType: TypeReference<T>, factoryCalledEveryTime: () -> T) {
+        singletons[forType.type] = factoryCalledEveryTime
+    }
+
     override fun <T : Any> addPerKeyFactory(forType: TypeReference<T>, factoryCalledPerKey: (Any) -> T) {
-        keyedSingletons[forType.type to Unit] = { factoryCalledPerKey(Unit) }
+        perKeyFactories[forType.type] = factoryCalledPerKey
     }
 }

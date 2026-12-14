@@ -9,6 +9,8 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.NetworkHelper
+import eu.kanade.tachiyomi.network.asObservableSuccess
+import eu.kanade.tachiyomi.network.awaitSingle
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.util.asJsoup
 import okhttp3.Headers
@@ -17,11 +19,12 @@ import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import rx.Observable
 import uy.kohesive.injekt.injectLazy
 import java.net.URI
 import java.security.MessageDigest
 
-@Suppress("unused", "unused_parameter")
+@Suppress("unused", "unused_parameter", "DEPRECATION")
 abstract class AnimeHttpSource : AnimeCatalogueSource {
 
     protected val network: NetworkHelper by injectLazy()
@@ -50,71 +53,100 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
 
     override fun toString(): String = "$name (${lang.uppercase()})"
 
+    protected fun resolveUrl(raw: String): String {
+        val trimmed = raw.trim()
+        return when {
+            trimmed.startsWith("http://") || trimmed.startsWith("https://") -> trimmed
+            trimmed.startsWith("//") -> "https:$trimmed"
+            trimmed.isEmpty() -> baseUrl
+            else -> "${baseUrl.trimEnd('/')}/${trimmed.trimStart('/')}"
+        }
+    }
+
+    @Deprecated("Use getPopularAnime instead")
+    override fun fetchPopularAnime(page: Int): Observable<AnimesPage> =
+        client.newCall(popularAnimeRequest(page)).asObservableSuccess().map { resp -> resp.use(::popularAnimeParse) }
+
     override suspend fun getPopularAnime(page: Int): AnimesPage =
-        client.newCall(popularAnimeRequest(page)).awaitSuccess().let(::popularAnimeParse)
+        fetchPopularAnime(page).awaitSingle()
 
     protected abstract fun popularAnimeRequest(page: Int): Request
     protected abstract fun popularAnimeParse(response: Response): AnimesPage
 
+    @Deprecated("Use getSearchAnime instead")
+    override fun fetchSearchAnime(page: Int, query: String, filters: AnimeFilterList): Observable<AnimesPage> =
+        client.newCall(searchAnimeRequest(page, query, filters)).asObservableSuccess().map { resp -> resp.use(::searchAnimeParse) }
+
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage =
-        client.newCall(searchAnimeRequest(page, query, filters)).awaitSuccess().let(::searchAnimeParse)
+        fetchSearchAnime(page, query, filters).awaitSingle()
 
     protected abstract fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request
     protected abstract fun searchAnimeParse(response: Response): AnimesPage
 
+    @Deprecated("Use getLatestUpdates instead")
+    override fun fetchLatestUpdates(page: Int): Observable<AnimesPage> =
+        client.newCall(latestUpdatesRequest(page)).asObservableSuccess().map { resp -> resp.use(::latestUpdatesParse) }
+
     override suspend fun getLatestUpdates(page: Int): AnimesPage =
-        client.newCall(latestUpdatesRequest(page)).awaitSuccess().let(::latestUpdatesParse)
+        fetchLatestUpdates(page).awaitSingle()
 
     protected abstract fun latestUpdatesRequest(page: Int): Request
     protected abstract fun latestUpdatesParse(response: Response): AnimesPage
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime =
-        client.newCall(animeDetailsRequest(anime)).awaitSuccess().let { response ->
-            animeDetailsParse(response).apply { initialized = true }
+    @Deprecated("Use getAnimeDetails instead")
+    override fun fetchAnimeDetails(anime: SAnime): Observable<SAnime> =
+        client.newCall(animeDetailsRequest(anime)).asObservableSuccess().map { resp ->
+            resp.use(::animeDetailsParse).apply { initialized = true }
         }
 
-    open fun animeDetailsRequest(anime: SAnime): Request = GET(baseUrl + anime.url, headers)
+    override suspend fun getAnimeDetails(anime: SAnime): SAnime =
+        fetchAnimeDetails(anime).awaitSingle()
+
+    open fun animeDetailsRequest(anime: SAnime): Request = GET(resolveUrl(anime.url), headers)
     protected abstract fun animeDetailsParse(response: Response): SAnime
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> =
-        client.newCall(episodeListRequest(anime)).awaitSuccess().let(::episodeListParse)
+    @Deprecated("Use getEpisodeList instead")
+    override fun fetchEpisodeList(anime: SAnime): Observable<List<SEpisode>> =
+        client.newCall(episodeListRequest(anime)).asObservableSuccess().map { resp -> resp.use(::episodeListParse) }
 
-    protected open fun episodeListRequest(anime: SAnime): Request = GET(baseUrl + anime.url, headers)
+    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> =
+        fetchEpisodeList(anime).awaitSingle()
+
+    protected open fun episodeListRequest(anime: SAnime): Request = GET(resolveUrl(anime.url), headers)
     protected abstract fun episodeListParse(response: Response): List<SEpisode>
 
     override suspend fun getSeasonList(anime: SAnime): List<SAnime> =
-        client.newCall(seasonListRequest(anime)).awaitSuccess().let(::seasonListParse)
+        client.newCall(seasonListRequest(anime)).awaitSuccess().use(::seasonListParse)
 
-    protected open fun seasonListRequest(anime: SAnime): Request = GET(baseUrl + anime.url, headers)
+    protected open fun seasonListRequest(anime: SAnime): Request = GET(resolveUrl(anime.url), headers)
     protected open fun seasonListParse(response: Response): List<SAnime> = emptyList()
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> =
-        client.newCall(videoListRequest(episode)).awaitSuccess()
-            .let(::videoListParse)
-            .sortVideos()
+    @Deprecated("Use getVideoList instead")
+    override fun fetchVideoList(episode: SEpisode): Observable<List<Video>> =
+        client.newCall(videoListRequest(episode)).asObservableSuccess().map { resp ->
+            resp.use(::videoListParse).sortVideos()
+        }
 
-    protected open fun videoListRequest(episode: SEpisode): Request = GET(baseUrl + episode.url, headers)
+    override suspend fun getVideoList(episode: SEpisode): List<Video> =
+        fetchVideoList(episode).awaitSingle()
+
+    protected open fun videoListRequest(episode: SEpisode): Request = GET(resolveUrl(episode.url), headers)
     protected open fun videoListParse(response: Response): List<Video> = emptyList()
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
-        val directVideos = runCatching { getVideoList(episode) }.getOrDefault(emptyList())
-        if (directVideos.isNotEmpty()) {
-            return with(Hoster) { directVideos.toHosterList() }
-        }
-        return client.newCall(hosterListRequest(episode)).awaitSuccess().let(::hosterListParse)
-    }
+    override suspend fun getHosterList(episode: SEpisode): List<Hoster> =
+        client.newCall(hosterListRequest(episode)).awaitSuccess().use(::hosterListParse).sortHosters()
 
-    protected open fun hosterListRequest(episode: SEpisode): Request = GET(baseUrl + episode.url, headers)
+    protected open fun hosterListRequest(episode: SEpisode): Request = GET(resolveUrl(episode.url), headers)
     protected open fun hosterListParse(response: Response): List<Hoster> = emptyList()
 
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
         hoster.videoList?.let { return it.sortVideos() }
-        return client.newCall(videoListRequest(hoster)).awaitSuccess()
-            .let { videoListParse(it, hoster) }
-            .sortVideos()
+        return client.newCall(videoListRequest(hoster)).awaitSuccess().use { resp ->
+            videoListParse(resp, hoster).sortVideos()
+        }
     }
 
-    protected open fun videoListRequest(hoster: Hoster): Request = GET(hoster.hosterUrl, headers)
+    protected open fun videoListRequest(hoster: Hoster): Request = GET(resolveUrl(hoster.hosterUrl), headers)
     protected open fun videoListParse(response: Response, hoster: Hoster): List<Video> = emptyList()
 
     open suspend fun resolveVideo(video: Video): Video? = video
@@ -123,11 +155,15 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
     protected open fun List<Video>.sortVideos(): List<Video> = this
 
     @Deprecated("Use resolveVideo instead")
-    open suspend fun getVideoUrl(video: Video): String =
-        client.newCall(videoUrlRequest(video)).awaitSuccess().let(::videoUrlParse)
+    open fun fetchVideoUrl(video: Video): Observable<String> =
+        client.newCall(videoUrlRequest(video)).asObservableSuccess().map { resp -> resp.use(::videoUrlParse) }
 
     @Deprecated("Use resolveVideo instead")
-    protected open fun videoUrlRequest(video: Video): Request = GET(video.videoUrl, headers)
+    open suspend fun getVideoUrl(video: Video): String =
+        fetchVideoUrl(video).awaitSingle()
+
+    @Deprecated("Use resolveVideo instead")
+    protected open fun videoUrlRequest(video: Video): Request = GET(resolveUrl(video.url), headers)
 
     @Deprecated("Use resolveVideo instead")
     protected open fun videoUrlParse(response: Response): String = response.request.url.toString()
@@ -151,8 +187,8 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
         orig
     }
 
-    open fun getAnimeUrl(anime: SAnime): String = baseUrl + anime.url
-    open fun getEpisodeUrl(episode: SEpisode): String = baseUrl + episode.url
+    open fun getAnimeUrl(anime: SAnime): String = resolveUrl(anime.url)
+    open fun getEpisodeUrl(episode: SEpisode): String = resolveUrl(episode.url)
     open fun prepareNewEpisode(episode: SEpisode, anime: SAnime) = Unit
     override fun getFilterList(): AnimeFilterList = AnimeFilterList()
 }

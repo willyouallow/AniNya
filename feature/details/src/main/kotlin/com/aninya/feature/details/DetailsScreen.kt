@@ -1,6 +1,11 @@
 package com.aninya.feature.details
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -15,6 +20,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -60,6 +66,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.palette.graphics.Palette
@@ -221,6 +228,22 @@ private fun DetailsContent(
     var collectionsDialogOpen by remember { mutableStateOf(false) }
     var episodesGridMode by rememberSaveable { mutableStateOf(false) }
     var episodesDescending by rememberSaveable { mutableStateOf(false) }
+    var askedNotificationPermission by rememberSaveable { mutableStateOf(false) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { _ -> }
+
+    fun ensureNotificationPermissionHint() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !askedNotificationPermission) {
+            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                askedNotificationPermission = true
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
 
     val bannerUrl = anime.bannerUrl ?: anime.posterUrl
     val bannerRequest = remember(bannerUrl) {
@@ -278,7 +301,9 @@ private fun DetailsContent(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .navigationBarsPadding(),
         contentPadding = PaddingValues(bottom = 32.dp),
     ) {
         item(key = "header", contentType = "details_header") {
@@ -720,13 +745,21 @@ private fun DetailsContent(
                             onToggleGridMode = { episodesGridMode = !episodesGridMode },
                             onToggleSort = { episodesDescending = !episodesDescending },
                             onToggleAntiSpoiler = onToggleAntiSpoiler,
-                            onDownloadAll = onDownloadAll,
+                            onDownloadAll = {
+                                ensureNotificationPermissionHint()
+                                onDownloadAll()
+                            },
                         )
                     }
                     if (episodesGridMode) {
-                        item(key = "episodes_grid") {
-                            CompactEpisodesGrid(
-                                episodes = displayedEpisodes,
+                        val gridRows = displayedEpisodes.chunked(5)
+                        items(
+                            items = gridRows,
+                            key = { row -> "grid_row_${row.first().number}" },
+                            contentType = { "episode_grid_row" },
+                        ) { rowEpisodes ->
+                            CompactEpisodesGridRow(
+                                rowEpisodes = rowEpisodes,
                                 progressByEpisode = state.progressByEpisode,
                                 onWatchEpisode = onWatchEpisode,
                             )
@@ -739,7 +772,10 @@ private fun DetailsContent(
                                 downloadStatus = state.downloadStatusByEpisode[ep.number],
                                 antiSpoilerMode = state.antiSpoilerMode,
                                 onClick = { onWatchEpisode(ep.number) },
-                                onDownload = { onDownloadEpisode(ep.number) },
+                                onDownload = {
+                                    ensureNotificationPermissionHint()
+                                    onDownloadEpisode(ep.number)
+                                },
                                 onMarkWatchedUpTo = { onMarkWatchedUpTo(ep.number) },
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp),
                             )

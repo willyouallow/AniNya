@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -63,6 +65,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -94,6 +97,9 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aninya.core.designsystem.theme.AniNyaTokens
 import com.aninya.core.model.Anime4kPreset
@@ -138,10 +144,13 @@ fun PlayerScreen(
     viewModel: PlayerViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val activity = remember(context) { context.findActivity() }
     val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val engine = remember(context) { MpvPlayerEngine(context) }
-    val watchTogether = remember { WatchTogetherClient() }
+    val watchTogether = remember(viewModel.sharedOkHttpClient) {
+        WatchTogetherClient(baseOkHttpClient = viewModel.sharedOkHttpClient)
+    }
     val coroutineScope = rememberCoroutineScope()
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -153,6 +162,7 @@ fun PlayerScreen(
     var qualityMenuExpanded by remember { mutableStateOf(false) }
     var speedMenuExpanded by remember { mutableStateOf(false) }
     var anime4kMenuExpanded by remember { mutableStateOf(false) }
+    var overflowMenuExpanded by remember { mutableStateOf(false) }
     var tracksDialogVisible by remember { mutableStateOf(false) }
     var sleepDialogVisible by remember { mutableStateOf(false) }
     var screenshotDialogVisible by remember { mutableStateOf(false) }
@@ -172,6 +182,11 @@ fun PlayerScreen(
     // Плашка уведомления (скриншот / режим экрана / субтитры / таймер сна)
     var playerToastText by remember { mutableStateOf<String?>(null) }
     var lastScreenshotUri by remember { mutableStateOf<Uri?>(null) }
+
+    // Применяем актуальный прокси в libmpv сразу после инициализации движка.
+    LaunchedEffect(engine) {
+        engine.setProxyConfig(viewModel.currentProxyConfig)
+    }
 
     // Автоподключение к комнате Watch Together по диплинку aninya://room/NYA-XXXX
     LaunchedEffect(initialRoomCode) {
@@ -243,15 +258,20 @@ fun PlayerScreen(
         }
     }
 
-    fun broadcastSyncIfActive(isPlaying: Boolean = engine.state.value.isPlaying, posMs: Long = engine.state.value.positionMs) {
+    fun broadcastSyncIfActive(
+        isPlaying: Boolean = engine.state.value.isPlaying,
+        posMs: Long = engine.state.value.positionMs,
+        speed: Float = engine.state.value.playbackSpeed,
+        epNum: Int = uiState.currentEpisode?.number ?: episodeNumber,
+    ) {
         if (!watchTogetherState.isConnected) return
         if (System.currentTimeMillis() < suppressSyncUntilMs) return
         watchTogether.broadcastPlaybackState(
             animeId = uiState.anime?.id ?: animeId,
-            episodeNumber = uiState.currentEpisode?.number ?: episodeNumber,
+            episodeNumber = epNum,
             positionMs = posMs,
             isPlaying = isPlaying,
-            playbackSpeed = engine.state.value.playbackSpeed,
+            playbackSpeed = speed,
         )
     }
 
@@ -277,6 +297,22 @@ fun PlayerScreen(
     val latestPlaying by rememberUpdatedState(playerState.isPlaying)
     val latestVideoWidth by rememberUpdatedState(playerState.videoWidth)
     val latestVideoHeight by rememberUpdatedState(playerState.videoHeight)
+    val latestInPip by rememberUpdatedState(isInPictureInPicture)
+
+    // Ставим на паузу и сохраняем прогресс при уходе в фон (кроме режима PiP).
+    DisposableEffect(lifecycleOwner, engine) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && !latestInPip) {
+                val st = engine.state.value
+                if (st.isPlaying) {
+                    engine.setPaused(true)
+                }
+                viewModel.saveProgress(st.positionMs, st.durationMs)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // Выбор внешнего файла субтитров (.ass / .srt / .vtt)
     val externalSubLauncher = rememberLauncherForActivityResult(
@@ -405,7 +441,7 @@ fun PlayerScreen(
         }
     }
 
-    // MediaSession + AudioFocus + автопауза при отключении наушников.
+    // MediaSession + AudioFocus + приглушение громкости (ducking) + автопауза при отключении наушников.
     val mediaSessionController = remember(context, engine) {
         PlayerMediaSessionController(
             context = context,
@@ -426,6 +462,7 @@ fun PlayerScreen(
                     engine.seekTo(0L)
                 }
             },
+            onDuckChanged = { duck -> engine.setAudioDucking(duck) },
         )
     }
 
@@ -435,6 +472,15 @@ fun PlayerScreen(
         mediaSessionController.updateMetadata(title, ep, playerState.durationMs)
     }
 
+    // Запрашиваем/освобождаем AudioFocus только при смене состояния isPlaying (без спама каждую секунду).
+    LaunchedEffect(playerState.isPlaying) {
+        if (playerState.isPlaying) {
+            mediaSessionController.requestAudioFocus()
+        } else {
+            mediaSessionController.abandonAudioFocus()
+        }
+    }
+
     LaunchedEffect(
         playerState.isPlaying,
         playerState.isBuffering,
@@ -442,9 +488,6 @@ fun PlayerScreen(
         playerState.playbackSpeed,
         uiState.hasNextEpisode,
     ) {
-        if (playerState.isPlaying) {
-            mediaSessionController.requestAudioFocus()
-        }
         mediaSessionController.updatePlaybackState(
             isPlaying = playerState.isPlaying,
             isBuffering = playerState.isBuffering,
@@ -553,6 +596,7 @@ fun PlayerScreen(
     }
     LaunchedEffect(playerState.isEnded) {
         if (playerState.isEnded) {
+            controlsVisible = true
             viewModel.saveProgress(playerState.durationMs, playerState.durationMs)
         }
     }
@@ -565,6 +609,7 @@ fun PlayerScreen(
         qualityMenuExpanded,
         speedMenuExpanded,
         anime4kMenuExpanded,
+        overflowMenuExpanded,
         tracksDialogVisible,
     ) {
         if (
@@ -574,6 +619,7 @@ fun PlayerScreen(
             !qualityMenuExpanded &&
             !speedMenuExpanded &&
             !anime4kMenuExpanded &&
+            !overflowMenuExpanded &&
             !tracksDialogVisible
         ) {
             delay(4_000L)
@@ -622,15 +668,19 @@ fun PlayerScreen(
         val key = "${seg.type}:${seg.startSec.toInt()}"
         if (shouldAutoSkip && key !in autoSkippedKeys) {
             val restoreMs = playerState.positionMs
+            val targetMs = (seg.endSec * 1000.0).toLong()
             autoSkippedKeys = autoSkippedKeys + key
-            engine.seekTo((seg.endSec * 1000.0).toLong())
+            engine.seekTo(targetMs)
+            broadcastSyncIfActive(posMs = targetMs)
             autoSkipUndo = AutoSkipUndoState("${seg.type.labelRu} пропущен", restoreMs)
         }
     }
 
-    // Кнопка «−5 сек + временные субтитры на 8 сек»
+    // Кнопка «−5 сек + временные субтитры на 8 сек» (возвращает исходный sid, только если пользователь не менял субтитры вручную)
     fun triggerReplay5WithSubtitles() {
+        val targetPos = (engine.state.value.positionMs - 5_000L).coerceAtLeast(0L)
         engine.seekBy(-5_000L)
+        broadcastSyncIfActive(posMs = targetPos)
         val subs = engine.state.value.subtitleTracks
         val previousSid = engine.state.value.selectedSubtitleId
         if (subs.isNotEmpty() && previousSid == null) {
@@ -639,12 +689,15 @@ fun PlayerScreen(
                 val title = track.title?.lowercase().orEmpty()
                 lang.startsWith("ru") || title.contains("рус") || title.contains("rus")
             } ?: subs.first()
-            engine.selectSubtitleTrack(preferredSub.id)
+            val tempSubId = preferredSub.id
+            engine.selectSubtitleTrack(tempSubId)
             tempSubBannerVisible = true
             tempSubJob?.cancel()
             tempSubJob = coroutineScope.launch {
                 delay(8_000L)
-                engine.selectSubtitleTrack(null)
+                if (engine.state.value.selectedSubtitleId == tempSubId) {
+                    engine.selectSubtitleTrack(previousSid)
+                }
                 tempSubBannerVisible = false
             }
         }
@@ -671,16 +724,26 @@ fun PlayerScreen(
                             onDoubleTap = { offset ->
                                 if (isLocked) return@detectTapGestures
                                 val w = size.width.toFloat().coerceAtLeast(1f)
+                                val curPos = engine.state.value.positionMs
+                                val dur = engine.state.value.durationMs.coerceAtLeast(1L)
                                 when {
                                     offset.x < w * 0.35f -> {
+                                        val nextPos = (curPos - 10_000L).coerceAtLeast(0L)
                                         engine.seekBy(-10_000L)
+                                        broadcastSyncIfActive(posMs = nextPos)
                                         doubleTapHud = DoubleTapHud("−10 сек", isLeft = true)
                                     }
                                     offset.x > w * 0.65f -> {
+                                        val nextPos = (curPos + 10_000L).coerceAtMost(dur)
                                         engine.seekBy(10_000L)
+                                        broadcastSyncIfActive(posMs = nextPos)
                                         doubleTapHud = DoubleTapHud("+10 сек", isLeft = false)
                                     }
-                                    else -> engine.togglePlayPause()
+                                    else -> {
+                                        val nextPlaying = !engine.state.value.isPlaying
+                                        engine.togglePlayPause()
+                                        broadcastSyncIfActive(isPlaying = nextPlaying, posMs = curPos)
+                                    }
                                 }
                             },
                             onPress = {
@@ -724,7 +787,9 @@ fun PlayerScreen(
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                 if (!change.pressed) {
                                     if (axis == GestureAxis.SEEK && horizontalSeekTargetMs != null) {
-                                        engine.seekTo(horizontalSeekTargetMs!!)
+                                        val targetMs = horizontalSeekTargetMs!!
+                                        engine.seekTo(targetMs)
+                                        broadcastSyncIfActive(posMs = targetMs)
                                     }
                                     brightnessHud = null
                                     volumeHud = null
@@ -926,12 +991,12 @@ fun PlayerScreen(
             }
         }
 
-        // Ошибка загрузки/плеера
+        // Ошибка загрузки/плеера с кнопкой «Повторить»
         val err = uiState.error ?: playerState.error
         if (err != null) {
             Surface(
                 shape = RoundedCornerShape(18.dp),
-                color = Color(0xCC09090D),
+                color = Color(0xDD09090D),
                 modifier = Modifier
                     .align(Alignment.Center)
                     .padding(24.dp),
@@ -942,8 +1007,24 @@ fun PlayerScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(err, color = Color.White, style = MaterialTheme.typography.bodyMedium)
-                    Button(onClick = onBack, shape = RoundedCornerShape(999.dp)) {
-                        Text("Назад")
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = {
+                                if (uiState.error != null || uiState.activeStream == null) {
+                                    viewModel.retryLoad()
+                                } else {
+                                    uiState.activeStream?.let { stream ->
+                                        engine.loadStream(stream, startPositionMs = playerState.positionMs)
+                                    }
+                                }
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                        ) {
+                            Text("Повторить")
+                        }
+                        OutlinedButton(onClick = onBack, shape = RoundedCornerShape(999.dp)) {
+                            Text("Назад", color = Color.White)
+                        }
                     }
                 }
             }
@@ -956,6 +1037,7 @@ fun PlayerScreen(
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
+                .displayCutoutPadding()
                 .padding(end = 20.dp, bottom = if (controlsVisible) 96.dp else 28.dp),
         ) {
             activeSkipSegment?.let { seg ->
@@ -965,7 +1047,11 @@ fun PlayerScreen(
                     SkipSegmentType.RECAP -> Color(0xFFFDE047)
                 }
                 Surface(
-                    onClick = { engine.seekTo((seg.endSec * 1000.0).toLong()) },
+                    onClick = {
+                        val targetMs = (seg.endSec * 1000.0).toLong()
+                        engine.seekTo(targetMs)
+                        broadcastSyncIfActive(posMs = targetMs)
+                    },
                     shape = RoundedCornerShape(999.dp),
                     color = Color(0xD91A1A26),
                 ) {
@@ -990,19 +1076,29 @@ fun PlayerScreen(
             }
         }
 
-        // Плашка отмены автопропуска OP/ED
+        // Плашка отмены автопропуска OP/ED (со смещением вверх, если активен LiveChat)
+        val hasLiveChat = watchTogetherState.isConnected && watchTogetherState.messages.isNotEmpty()
         AnimatedVisibility(
             visible = autoSkipUndo != null && activeSkipSegment == null && !isLocked,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(start = 20.dp, bottom = if (controlsVisible) 96.dp else 28.dp),
+                .displayCutoutPadding()
+                .padding(
+                    start = 20.dp,
+                    bottom = when {
+                        hasLiveChat -> 196.dp
+                        controlsVisible -> 96.dp
+                        else -> 28.dp
+                    },
+                ),
         ) {
             autoSkipUndo?.let { undo ->
                 Surface(
                     onClick = {
                         engine.seekTo(undo.restorePositionMs)
+                        broadcastSyncIfActive(posMs = undo.restorePositionMs)
                         autoSkipUndo = null
                     },
                     shape = RoundedCornerShape(999.dp),
@@ -1026,7 +1122,7 @@ fun PlayerScreen(
             modifier = Modifier.fillMaxSize(),
         ) {
             if (isLocked) {
-                Box(modifier = Modifier.fillMaxSize()) {
+                Box(modifier = Modifier.fillMaxSize().displayCutoutPadding()) {
                     Surface(
                         onClick = { isLocked = false },
                         shape = CircleShape,
@@ -1045,7 +1141,7 @@ fun PlayerScreen(
                 }
             } else {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    // Верхняя стеклянная панель
+                    // Верхняя стеклянная панель (с учётом выреза камеры и компактным меню «Ещё»)
                     Row(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
@@ -1053,6 +1149,7 @@ fun PlayerScreen(
                             .background(
                                 Brush.verticalGradient(listOf(Color(0xD909090D), Color.Transparent)),
                             )
+                            .displayCutoutPadding()
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1086,6 +1183,7 @@ fun PlayerScreen(
                                         color = Color(0xB3FFFFFF),
                                         style = MaterialTheme.typography.labelSmall,
                                         maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
@@ -1095,6 +1193,30 @@ fun PlayerScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
+                            // Активный статус-бейдж комнаты или таймера сна (виден, только когда включён)
+                            if (watchTogetherState.roomCode != null) {
+                                GlassBadge(
+                                    text = "👥 ${watchTogetherState.roomCode} (${watchTogetherState.peerCount})",
+                                    accent = true,
+                                    onClick = { watchTogetherDialogVisible = true },
+                                )
+                            }
+                            if (sleepTimerOption != SleepTimerOption.OFF) {
+                                val sleepBadge = when {
+                                    sleepTimerOption == SleepTimerOption.END_OF_EPISODE -> "🌙 Серия"
+                                    sleepRemainingSec != null -> {
+                                        val sec = sleepRemainingSec ?: 0
+                                        "🌙 %d:%02d".format(sec / 60, sec % 60)
+                                    }
+                                    else -> "🌙"
+                                }
+                                GlassBadge(
+                                    text = sleepBadge,
+                                    accent = true,
+                                    onClick = { sleepDialogVisible = true },
+                                )
+                            }
+
                             // Переключатель Anime4K v4 на лету
                             Box {
                                 GlassBadge(
@@ -1148,45 +1270,6 @@ fun PlayerScreen(
                                 }
                             }
 
-                            // Кинотеатр вдвоём (Watch Together)
-                            if (watchTogetherState.roomCode != null) {
-                                GlassBadge(
-                                    text = "👥 ${watchTogetherState.roomCode} (${watchTogetherState.peers.size})",
-                                    accent = true,
-                                    onClick = { watchTogetherDialogVisible = true },
-                                )
-                            } else {
-                                IconButton(onClick = { watchTogetherDialogVisible = true }) {
-                                    Icon(Icons.Rounded.Groups, contentDescription = "Кинотеатр вдвоём", tint = Color.White)
-                                }
-                            }
-
-                            // Чистый скриншот кадра из libmpv
-                            IconButton(onClick = { screenshotDialogVisible = true }) {
-                                Icon(Icons.Rounded.CameraAlt, contentDescription = "Скриншот кадра", tint = Color.White)
-                            }
-
-                            // Таймер сна
-                            if (sleepTimerOption != SleepTimerOption.OFF) {
-                                val sleepBadge = when {
-                                    sleepTimerOption == SleepTimerOption.END_OF_EPISODE -> "🌙 Серия"
-                                    sleepRemainingSec != null -> {
-                                        val sec = sleepRemainingSec ?: 0
-                                        "🌙 %d:%02d".format(sec / 60, sec % 60)
-                                    }
-                                    else -> "🌙"
-                                }
-                                GlassBadge(
-                                    text = sleepBadge,
-                                    accent = true,
-                                    onClick = { sleepDialogVisible = true },
-                                )
-                            } else {
-                                IconButton(onClick = { sleepDialogVisible = true }) {
-                                    Icon(Icons.Rounded.Bedtime, contentDescription = "Таймер сна", tint = Color.White)
-                                }
-                            }
-
                             // Дорожки / Субтитры / Масштаб / Автопропуск
                             IconButton(
                                 onClick = {
@@ -1197,55 +1280,81 @@ fun PlayerScreen(
                                 Icon(Icons.Rounded.Tune, contentDescription = "Дорожки и субтитры", tint = Color.White)
                             }
 
-                            // Внешний плеер (MPV / VLC / MX Player)
-                            IconButton(
-                                onClick = {
-                                    val stream = uiState.activeStream ?: return@IconButton
-                                    engine.setPaused(true)
-                                    viewModel.saveProgress(playerState.positionMs, playerState.durationMs)
-                                    val title = buildString {
-                                        append(uiState.anime?.titleRu ?: "AniNya")
-                                        uiState.currentEpisode?.let { append(" - Серия ${it.number}") }
-                                    }
-                                    ExternalPlayerLauncher.openStream(
-                                        context = context,
-                                        stream = stream,
-                                        title = title,
-                                        positionMs = playerState.positionMs,
-                                    )
-                                },
-                            ) {
-                                Icon(
-                                    Icons.AutoMirrored.Rounded.OpenInNew,
-                                    contentDescription = "Внешний плеер",
-                                    tint = Color.White,
-                                )
-                            }
-
-                            // Кнопка PiP
-                            if (PlayerPipHelper.isSupported(activity)) {
-                                IconButton(
-                                    onClick = {
-                                        PlayerPipHelper.enterPip(
-                                            activity = activity,
-                                            videoWidth = playerState.videoWidth,
-                                            videoHeight = playerState.videoHeight,
-                                            isPlaying = playerState.isPlaying,
-                                            hasNextEpisode = uiState.hasNextEpisode,
-                                        )
-                                    },
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.PictureInPictureAlt,
-                                        contentDescription = "Картинка в картинке",
-                                        tint = Color.White,
-                                    )
-                                }
-                            }
-
                             // Блокировка экрана
                             IconButton(onClick = { isLocked = true }) {
                                 Icon(Icons.Rounded.LockOpen, contentDescription = "Заблокировать", tint = Color.White)
+                            }
+
+                            // Компактное меню дополнительных инструментов (не переполняет верхнюю панель)
+                            Box {
+                                IconButton(onClick = { overflowMenuExpanded = true }) {
+                                    Icon(Icons.Rounded.MoreVert, contentDescription = "Ещё", tint = Color.White)
+                                }
+                                DropdownMenu(
+                                    expanded = overflowMenuExpanded,
+                                    onDismissRequest = { overflowMenuExpanded = false },
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Кинотеатр вдвоём") },
+                                        leadingIcon = { Icon(Icons.Rounded.Groups, contentDescription = null) },
+                                        onClick = {
+                                            overflowMenuExpanded = false
+                                            watchTogetherDialogVisible = true
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Скриншот кадра") },
+                                        leadingIcon = { Icon(Icons.Rounded.CameraAlt, contentDescription = null) },
+                                        onClick = {
+                                            overflowMenuExpanded = false
+                                            screenshotDialogVisible = true
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Таймер сна") },
+                                        leadingIcon = { Icon(Icons.Rounded.Bedtime, contentDescription = null) },
+                                        onClick = {
+                                            overflowMenuExpanded = false
+                                            sleepDialogVisible = true
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Внешний плеер") },
+                                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null) },
+                                        onClick = {
+                                            overflowMenuExpanded = false
+                                            val stream = uiState.activeStream ?: return@DropdownMenuItem
+                                            engine.setPaused(true)
+                                            viewModel.saveProgress(playerState.positionMs, playerState.durationMs)
+                                            val title = buildString {
+                                                append(uiState.anime?.titleRu ?: "AniNya")
+                                                uiState.currentEpisode?.let { append(" - Серия ${it.number}") }
+                                            }
+                                            ExternalPlayerLauncher.openStream(
+                                                context = context,
+                                                stream = stream,
+                                                title = title,
+                                                positionMs = playerState.positionMs,
+                                            )
+                                        },
+                                    )
+                                    if (PlayerPipHelper.isSupported(activity)) {
+                                        DropdownMenuItem(
+                                            text = { Text("Картинка в картинке") },
+                                            leadingIcon = { Icon(Icons.Rounded.PictureInPictureAlt, contentDescription = null) },
+                                            onClick = {
+                                                overflowMenuExpanded = false
+                                                PlayerPipHelper.enterPip(
+                                                    activity = activity,
+                                                    videoWidth = playerState.videoWidth,
+                                                    videoHeight = playerState.videoHeight,
+                                                    isPlaying = playerState.isPlaying,
+                                                    hasNextEpisode = uiState.hasNextEpisode,
+                                                )
+                                            },
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1321,12 +1430,16 @@ fun PlayerScreen(
                         }
                     }
 
-                    // Быстрая полоска реакций поверх плеера при активной комнате Watch Together
+                    // Быстрая полоска реакций поверх плеера (поднимается выше, если видна кнопка пропуска OP/ED)
                     if (watchTogetherState.isConnected) {
                         Row(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(end = 20.dp, bottom = 104.dp),
+                                .displayCutoutPadding()
+                                .padding(
+                                    end = 20.dp,
+                                    bottom = if (activeSkipSegment != null) 152.dp else 104.dp,
+                                ),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             QUICK_REACTIONS.forEach { emoji ->
@@ -1344,7 +1457,7 @@ fun PlayerScreen(
                         }
                     }
 
-                    // Нижняя панель таймлайна с зонами OP/ED/Recap
+                    // Нижняя панель таймлайна с зонами OP/ED/Recap (рисуем маркеры ПОД бегунком Slider)
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -1352,6 +1465,7 @@ fun PlayerScreen(
                             .background(
                                 Brush.verticalGradient(listOf(Color.Transparent, Color(0xE609090D))),
                             )
+                            .displayCutoutPadding()
                             .padding(horizontal = 20.dp, vertical = 12.dp),
                     ) {
                         val durationMs = playerState.durationMs.coerceAtLeast(1L)
@@ -1367,26 +1481,7 @@ fun PlayerScreen(
                                 .height(34.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Slider(
-                                value = sliderValue,
-                                onValueChange = { frac ->
-                                    isSeeking = true
-                                    seekFraction = frac
-                                },
-                                onValueChangeFinished = {
-                                    isSeeking = false
-                                    val targetMs = (seekFraction * durationMs).toLong()
-                                    engine.seekTo(targetMs)
-                                    broadcastSyncIfActive(posMs = targetMs)
-                                },
-                                colors = SliderDefaults.colors(
-                                    thumbColor = MaterialTheme.colorScheme.primary,
-                                    activeTrackColor = MaterialTheme.colorScheme.primary,
-                                    inactiveTrackColor = Color(0x55FFFFFF),
-                                ),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            // Цветные маркеры глав OP / ED / Recap поверх полосы перемотки
+                            // Цветные маркеры глав OP / ED / Recap под ползунком перемотки
                             if (uiState.skipTimes.segments.isNotEmpty() && playerState.durationMs > 0L) {
                                 val totalSec = (playerState.durationMs / 1000f).coerceAtLeast(1f)
                                 Canvas(
@@ -1412,6 +1507,25 @@ fun PlayerScreen(
                                     }
                                 }
                             }
+                            Slider(
+                                value = sliderValue,
+                                onValueChange = { frac ->
+                                    isSeeking = true
+                                    seekFraction = frac
+                                },
+                                onValueChangeFinished = {
+                                    isSeeking = false
+                                    val targetMs = (seekFraction * durationMs).toLong()
+                                    engine.seekTo(targetMs)
+                                    broadcastSyncIfActive(posMs = targetMs)
+                                },
+                                colors = SliderDefaults.colors(
+                                    thumbColor = MaterialTheme.colorScheme.primary,
+                                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                                    inactiveTrackColor = Color(0x55FFFFFF),
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
 
                         Row(
@@ -1458,6 +1572,7 @@ fun PlayerScreen(
                                                 onClick = {
                                                     speedMenuExpanded = false
                                                     engine.setSpeed(spd)
+                                                    broadcastSyncIfActive(speed = spd)
                                                 },
                                             )
                                         }
@@ -1477,7 +1592,12 @@ fun PlayerScreen(
                                         accent = true,
                                         onClick = {
                                             viewModel.saveProgress(playerState.positionMs, playerState.durationMs)
+                                            val curNum = uiState.currentEpisode?.number ?: episodeNumber
+                                            val nextEp = uiState.episodes.firstOrNull { it.number > curNum }
                                             viewModel.playNextEpisode()
+                                            nextEp?.let {
+                                                broadcastSyncIfActive(posMs = 0L, epNum = it.number)
+                                            }
                                         },
                                     )
                                 }
@@ -1495,7 +1615,9 @@ fun PlayerScreen(
         if (!isInPictureInPicture && watchTogetherState.isConnected && watchTogetherState.messages.isNotEmpty()) {
             LiveChatOverlay(
                 messages = watchTogetherState.messages,
-                modifier = Modifier.align(Alignment.BottomStart),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .displayCutoutPadding(),
             )
         }
 
@@ -1622,6 +1744,7 @@ fun PlayerScreen(
                 onSelectEpisode = { ep ->
                     viewModel.saveProgress(playerState.positionMs, playerState.durationMs)
                     viewModel.playEpisode(ep)
+                    broadcastSyncIfActive(posMs = 0L, epNum = ep.number)
                 },
                 onDismiss = { episodesDialogVisible = false },
             )
@@ -1634,6 +1757,8 @@ fun PlayerScreen(
                 animeId = uiState.anime?.id ?: animeId,
                 animeTitle = uiState.anime?.titleRu,
                 episodeNumber = uiState.currentEpisode?.number ?: episodeNumber,
+                providerId = uiState.providerId,
+                voiceover = uiState.activeStream?.voiceover ?: uiState.voiceover,
                 onCreateRoom = { nick ->
                     val code = WatchTogetherClient.generateRoomCode()
                     watchTogether.joinRoom(

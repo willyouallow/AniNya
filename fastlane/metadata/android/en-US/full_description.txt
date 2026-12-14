@@ -4,6 +4,6 @@ Features:
 • Native libmpv player with hardware decoding, ASS/SSA subtitle & audio track switching, gestures (brightness, volume, seek, 2.0x long-press), "-5s + temporary subtitles", and Picture-in-Picture.
 • Built-in Anime4K v4 (MIT) GLSL shaders with live preset switching and automatic GPU fallback.
 • Opening & ending skip (AniLiberty timestamps + AniSkip API v2).
-• Offline-first Room library with FTS4 search, two-way Shikimori OAuth 2.0 sync, spoiler-safe BBCode comments, Anixart JSON importer, and local GZIP / WebDAV backups.
-• Offline HLS/MP4 downloads (ffmpeg-kit lossless remux), Wi-Fi Smart Auto-Download, and studio-specific episode release notifications.
-• Built-in DoH (Cloudflare / Quad9 / AdGuard), SOCKS5/HTTP Split-Routing proxy, and mirror diagnostics.
+• Offline-first Room library with unicode61 FTS4 search, two-way Shikimori / AniList / MyAnimeList (PKCE) sync, MAL XML export/import, spoiler-safe BBCode comments, Anixart JSON importer, and local GZIP / WebDAV backups.
+• Offline HLS & MP4 downloads (lossless local playback), Wi-Fi Smart Auto-Download, and studio-specific episode release notifications.
+• Built-in DoH (Cloudflare / Quad9 / AdGuard / Custom), SOCKS5/HTTP Split-Routing proxy with auth, and mirror diagnostics.

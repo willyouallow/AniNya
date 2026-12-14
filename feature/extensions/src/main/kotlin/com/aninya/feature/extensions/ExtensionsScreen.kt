@@ -17,13 +17,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
@@ -38,21 +42,26 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -63,6 +72,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -81,6 +91,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.aninya.core.designsystem.theme.AniNyaTokens
 import com.aninya.provider.api.AvailableExtension
+import com.aninya.provider.api.ExtensionPrefItem
 import com.aninya.provider.api.InstalledExtension
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -99,6 +110,7 @@ fun ExtensionsScreen(
     viewModel: ExtensionsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val configState by viewModel.configState.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -109,18 +121,25 @@ fun ExtensionsScreen(
     var langFilter by rememberSaveable { mutableStateOf("ru") }
     var detectedClipboardRepo by remember { mutableStateOf<String?>(null) }
     var dismissedClipboardRepo by rememberSaveable { mutableStateOf<String?>(null) }
+    var awaitingBrowserReturn by rememberSaveable { mutableStateOf(false) }
 
-    // Пересканируем установленные APK и проверяем буфер обмена на ссылку репозитория при возврате из браузера.
-    DisposableEffect(lifecycleOwner, state.repos) {
+    val latestRepos by rememberUpdatedState(state.repos)
+
+    // Пересканируем установленные APK при возврате на экран; буфер читаем ТОЛЬКО после возврата
+    // из браузера (после нажатия «Найти каталоги»), чтобы не спамить системный тост Android 12+.
+    DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshAll()
-                val candidate = extractRepoUrlFromClipboard(context)
-                val alreadyAdded = candidate != null && state.repos.any { it.indexUrl.equals(candidate, ignoreCase = true) }
-                detectedClipboardRepo = if (candidate != null && !alreadyAdded && candidate != dismissedClipboardRepo) {
-                    candidate
-                } else {
-                    null
+                if (awaitingBrowserReturn) {
+                    awaitingBrowserReturn = false
+                    val candidate = extractRepoUrlFromClipboard(context)
+                    val alreadyAdded = candidate != null && latestRepos.any { it.indexUrl.equals(candidate, ignoreCase = true) }
+                    detectedClipboardRepo = if (candidate != null && !alreadyAdded && candidate != dismissedClipboardRepo) {
+                        candidate
+                    } else {
+                        null
+                    }
                 }
             }
         }
@@ -143,12 +162,24 @@ fun ExtensionsScreen(
     }
 
     val openRepoSearchInBrowser: () -> Unit = {
+        awaitingBrowserReturn = true
         runCatching {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(REPO_WEB_SEARCH_URL)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
         }
+    }
+
+    // Диалог настроек ConfigurableAnimeSource-расширения (домен/зеркало, качество, язык и т.д.)
+    configState.target?.let { targetExt ->
+        ExtensionPreferencesDialog(
+            ext = targetExt,
+            prefs = configState.prefs,
+            isLoading = configState.isLoading,
+            onUpdatePref = viewModel::updateExtensionPref,
+            onDismiss = viewModel::closeExtensionConfig,
+        )
     }
 
     // 1-кликовое подтверждение диплинка aniyomi://add-repo?url=...
@@ -200,7 +231,9 @@ fun ExtensionsScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding(),
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding(),
         ) {
             Row(
                 modifier = Modifier
@@ -316,6 +349,7 @@ fun ExtensionsScreen(
                     onLangFilterChange = { langFilter = it },
                     onTrust = viewModel::trustExtension,
                     onUntrust = viewModel::untrustExtension,
+                    onOpenSettings = viewModel::openExtensionConfig,
                     onInstall = viewModel::installExtension,
                     onUninstall = viewModel::uninstallExtension,
                     onFindReposInBrowser = openRepoSearchInBrowser,
@@ -357,6 +391,141 @@ fun ExtensionsScreen(
 }
 
 @Composable
+private fun ExtensionPreferencesDialog(
+    ext: InstalledExtension,
+    prefs: List<ExtensionPrefItem>,
+    isLoading: Boolean,
+    onUpdatePref: (ExtensionPrefItem, Any?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Настройки: ${ext.name}") },
+        text = {
+            if (isLoading) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 20.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                }
+            } else if (prefs.isEmpty()) {
+                Text(
+                    text = "У этого расширения нет дополнительных параметров.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    prefs.forEachIndexed { idx, pref ->
+                        if (idx > 0) HorizontalDivider()
+                        when (pref) {
+                            is ExtensionPrefItem.SwitchPref -> {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(pref.title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
+                                        pref.summary?.takeIf { it.isNotBlank() }?.let {
+                                            Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                    Switch(
+                                        checked = pref.checked,
+                                        onCheckedChange = { onUpdatePref(pref, it) },
+                                    )
+                                }
+                            }
+                            is ExtensionPrefItem.TextPref -> {
+                                var textVal by remember(pref.key, pref.value) { mutableStateOf(pref.value) }
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(pref.title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
+                                    pref.summary?.takeIf { it.isNotBlank() }?.let {
+                                        Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    OutlinedTextField(
+                                        value = textVal,
+                                        onValueChange = { textVal = it },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    if (textVal != pref.value) {
+                                        FilledTonalButton(
+                                            onClick = { onUpdatePref(pref, textVal.trim()) },
+                                            shape = RoundedCornerShape(999.dp),
+                                        ) {
+                                            Text("Сохранить")
+                                        }
+                                    }
+                                }
+                            }
+                            is ExtensionPrefItem.ListPref -> {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(pref.title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
+                                    pref.summary?.takeIf { it.isNotBlank() }?.let {
+                                        Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    pref.entries.forEach { (label, entryVal) ->
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            RadioButton(
+                                                selected = pref.selectedValue == entryVal,
+                                                onClick = { onUpdatePref(pref, entryVal) },
+                                            )
+                                            Text(label, style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
+                                }
+                            }
+                            is ExtensionPrefItem.MultiSelectPref -> {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(pref.title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
+                                    pref.summary?.takeIf { it.isNotBlank() }?.let {
+                                        Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    pref.entries.forEach { (label, entryVal) ->
+                                        val isChecked = entryVal in pref.selectedValues
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Checkbox(
+                                                checked = isChecked,
+                                                onCheckedChange = { checked ->
+                                                    val next = if (checked) pref.selectedValues + entryVal else pref.selectedValues - entryVal
+                                                    onUpdatePref(pref, next)
+                                                },
+                                            )
+                                            Text(label, style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Готово")
+            }
+        },
+    )
+}
+
+@Composable
 private fun ExtensionsListTab(
     state: ExtensionsUiState,
     searchQuery: String,
@@ -365,6 +534,7 @@ private fun ExtensionsListTab(
     onLangFilterChange: (String) -> Unit,
     onTrust: (InstalledExtension) -> Unit,
     onUntrust: (InstalledExtension) -> Unit,
+    onOpenSettings: (InstalledExtension) -> Unit,
     onInstall: (AvailableExtension) -> Unit,
     onUninstall: (String) -> Unit,
     onFindReposInBrowser: () -> Unit,
@@ -419,6 +589,7 @@ private fun ExtensionsListTab(
                     ext = ext,
                     onTrust = { onTrust(ext) },
                     onUntrust = { onUntrust(ext) },
+                    onOpenSettings = { onOpenSettings(ext) },
                     onUninstall = { onUninstall(ext.pkg) },
                 )
             }
@@ -525,6 +696,7 @@ private fun InstalledExtensionCard(
     ext: InstalledExtension,
     onTrust: () -> Unit,
     onUntrust: () -> Unit,
+    onOpenSettings: () -> Unit,
     onUninstall: () -> Unit,
 ) {
     Card(
@@ -564,8 +736,19 @@ private fun InstalledExtensionCard(
                         )
                     }
                 }
-                IconButton(onClick = onUninstall) {
-                    Icon(Icons.Rounded.Delete, contentDescription = "Удалить", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (ext.isTrusted && ext.isConfigurable && ext.loadError == null) {
+                        IconButton(onClick = onOpenSettings) {
+                            Icon(
+                                Icons.Rounded.Settings,
+                                contentDescription = "Настройки расширения",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                    IconButton(onClick = onUninstall) {
+                        Icon(Icons.Rounded.Delete, contentDescription = "Удалить", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
 
@@ -617,12 +800,15 @@ private fun InstalledExtensionCard(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f),
                     ) {
                         Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = AniNyaTokens.SuccessGreen, modifier = Modifier.size(16.dp))
                         Text(
                             text = "Активно (${ext.sourceNames.joinToString(", ").ifBlank { "1 источник" }})",
                             style = MaterialTheme.typography.labelSmall,
                             color = AniNyaTokens.SuccessGreen,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     OutlinedButton(onClick = onUntrust, shape = RoundedCornerShape(999.dp)) {

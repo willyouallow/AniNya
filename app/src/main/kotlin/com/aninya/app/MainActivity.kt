@@ -73,6 +73,8 @@ class MainActivity : ComponentActivity() {
                     onSelectAnime4k = viewModel::selectAnime4k,
                     onToggleAutoSkipOpening = viewModel::toggleAutoSkipOpening,
                     onToggleAutoSkipEnding = viewModel::toggleAutoSkipEnding,
+                    onToggleAntiSpoiler = viewModel::toggleAntiSpoiler,
+                    onSetWatchedThreshold = viewModel::setWatchedThreshold,
                     onProbeMirrors = viewModel::probeMirrors,
                     onCheckForUpdates = viewModel::checkForAppUpdates,
                     onInstallUpdate = viewModel::installAvailableUpdate,
@@ -151,7 +153,7 @@ class MainActivity : ComponentActivity() {
                 val animeId = uri.getQueryParameter("animeId") ?: return
                 val ep = uri.getQueryParameter("ep")?.toIntOrNull() ?: 1
                 val provider = uri.getQueryParameter("provider") ?: "aniliberty"
-                val voice = uri.getQueryParameter("voiceover")
+                val voice = uri.getQueryParameter("voiceover") ?: uri.getQueryParameter("voice")
                 pendingWatchLink = PendingWatchDeepLink(animeId, ep, provider, voice)
             }
             "room" -> {
@@ -161,14 +163,14 @@ class MainActivity : ComponentActivity() {
                 val animeId = uri.getQueryParameter("animeId") ?: return
                 val ep = uri.getQueryParameter("ep")?.toIntOrNull() ?: 1
                 val provider = uri.getQueryParameter("provider") ?: "aniliberty"
-                val voice = uri.getQueryParameter("voiceover")
+                val voice = uri.getQueryParameter("voiceover") ?: uri.getQueryParameter("voice")
                 pendingWatchLink = PendingWatchDeepLink(animeId, ep, provider, voice, roomCode = roomCode)
             }
             "download" -> {
                 val animeId = uri.getQueryParameter("animeId") ?: return
                 val ep = uri.getQueryParameter("ep")?.toIntOrNull() ?: 1
                 val provider = uri.getQueryParameter("provider") ?: "aniliberty"
-                val voice = uri.getQueryParameter("voiceover") ?: "AniLiberty"
+                val voice = uri.getQueryParameter("voiceover") ?: uri.getQueryParameter("voice") ?: "AniLiberty"
                 lifecycleScope.launch {
                     downloadRepository.resumeDownload(animeId, ep, provider, voice)
                 }

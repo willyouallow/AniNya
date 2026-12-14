@@ -124,7 +124,9 @@ fun CatalogScreen(
     onAnimeClick: (String) -> Unit,
     onOpenTraceSearch: () -> Unit = {},
     searchFocusRequestId: Int = 0,
+    onConsumeSearchFocus: () -> Unit = {},
     openScheduleRequestId: Int = 0,
+    onConsumeOpenSchedule: () -> Unit = {},
     viewModel: CatalogViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -139,6 +141,7 @@ fun CatalogScreen(
     LaunchedEffect(openScheduleRequestId) {
         if (openScheduleRequestId > 0) {
             viewModel.selectTab(CatalogTab.SCHEDULE)
+            onConsumeOpenSchedule()
         }
     }
 
@@ -172,6 +175,7 @@ fun CatalogScreen(
             CatalogTab.CATALOG -> CatalogBrowseContent(
                 state = state,
                 searchFocusRequestId = searchFocusRequestId,
+                onConsumeSearchFocus = onConsumeSearchFocus,
                 onQueryChange = viewModel::onQueryChange,
                 onSubmitSearch = viewModel::submitSearch,
                 onSelectHistory = { viewModel.submitSearch(it) },
@@ -207,6 +211,7 @@ fun CatalogScreen(
 private fun CatalogBrowseContent(
     state: CatalogUiState,
     searchFocusRequestId: Int,
+    onConsumeSearchFocus: () -> Unit,
     onQueryChange: (String) -> Unit,
     onSubmitSearch: () -> Unit,
     onSelectHistory: (String) -> Unit,
@@ -232,10 +237,11 @@ private fun CatalogBrowseContent(
     LaunchedEffect(searchFocusRequestId) {
         if (searchFocusRequestId > 0) {
             runCatching { searchFocusRequester.requestFocus() }
+            onConsumeSearchFocus()
         }
     }
 
-    // Бесконечная прокрутка: подгружаем следующую страницу за 6 карточек до конца списка
+    // Бесконечная прокрутка: подгружаем следующую страницу только при отсутствии активной ошибки пагинации
     val shouldLoadMore by remember {
         derivedStateOf {
             val info = gridState.layoutInfo
@@ -244,8 +250,8 @@ private fun CatalogBrowseContent(
             total > 0 && lastVisible >= total - 6
         }
     }
-    LaunchedEffect(shouldLoadMore, state.canLoadMore, state.isLoadingMore) {
-        if (shouldLoadMore && state.canLoadMore && !state.isLoadingMore && !state.isLoading) {
+    LaunchedEffect(shouldLoadMore, state.canLoadMore, state.isLoadingMore, state.error) {
+        if (shouldLoadMore && state.canLoadMore && !state.isLoadingMore && !state.isLoading && state.error == null) {
             onLoadNextPage()
         }
     }
@@ -489,6 +495,25 @@ private fun CatalogBrowseContent(
                                         modifier = Modifier.size(28.dp),
                                         strokeWidth = 3.dp,
                                     )
+                                }
+                            }
+                        } else if (state.error != null && state.canLoadMore) {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "load_more_error") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 14.dp, horizontal = 12.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = state.error,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    OutlinedButton(onClick = onLoadNextPage, shape = RoundedCornerShape(999.dp)) {
+                                        Text("Загрузить ещё")
+                                    }
                                 }
                             }
                         }
