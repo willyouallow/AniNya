@@ -598,17 +598,24 @@ class CatalogRepository @Inject constructor(
         }
 
     suspend fun loadAnimeRichExtras(anime: Anime): AnimeRichExtras = coroutineScope {
-        val shikiId = anime.shikimoriId ?: anime.malId ?: return@coroutineScope AnimeRichExtras()
+        val shikiId = anime.shikimoriId ?: anime.malId
+        val malLookup = anime.malId ?: anime.shikimoriId
+        if (shikiId == null && anime.anilistId == null) return@coroutineScope AnimeRichExtras()
+
         val extrasDeferred = async {
-            (shikimoriCatalogClient.fetchAnimeRichExtras(shikiId) as? AppResult.Success)?.data
-                ?: AnimeRichExtras()
+            if (shikiId != null) {
+                (shikimoriCatalogClient.fetchAnimeRichExtras(shikiId) as? AppResult.Success)?.data
+                    ?: AnimeRichExtras()
+            } else {
+                AnimeRichExtras()
+            }
         }
-        val seiyuuDeferred = async {
-            val mal = anime.malId ?: anime.shikimoriId
-            if (mal != null) aniListClient.fetchCharactersWithSeiyuu(mal) else emptyList()
+        val aniListDeferred = async {
+            aniListClient.fetchRichExtras(malId = malLookup, anilistId = anime.anilistId)
         }
         val extras = extrasDeferred.await()
-        val aniChars = seiyuuDeferred.await()
+        val aniExtras = aniListDeferred.await()
+        val aniChars = aniExtras.characters
 
         val mergedCharacters = if (extras.characters.isNotEmpty()) {
             extras.characters.map { ch ->
@@ -648,7 +655,10 @@ class CatalogRepository @Inject constructor(
         if (toCache.isNotEmpty()) {
             cacheAnimeList(toCache)
         }
-        extras.copy(characters = mergedCharacters)
+        extras.copy(
+            characters = mergedCharacters,
+            episodePreviews = aniExtras.episodePreviews,
+        )
     }
 
     private fun normalizeCharName(raw: String): String =

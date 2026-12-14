@@ -53,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -82,6 +83,7 @@ import com.aninya.core.model.AnimeStatus
 import com.aninya.core.model.Episode
 import com.aninya.core.model.EpisodeProgress
 import com.aninya.core.model.WatchStatus
+import com.aninya.data.catalog.EpisodeMetadataEnricher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -765,9 +767,15 @@ private fun DetailsContent(
                             )
                         }
                     } else {
+                        val artworkFallback = anime.bannerUrl ?: anime.posterUrl
                         items(displayedEpisodes, key = { it.number }) { ep ->
                             EpisodeRowCard(
                                 episode = ep,
+                                secondaryPreviewUrl = EpisodeMetadataEnricher.pickScreenshotForEpisode(
+                                    episodeNumber = ep.number,
+                                    screenshots = state.richExtras.screenshots,
+                                ),
+                                artworkFallbackUrl = artworkFallback,
                                 progress = state.progressByEpisode[ep.number],
                                 downloadStatus = state.downloadStatusByEpisode[ep.number],
                                 antiSpoilerMode = state.antiSpoilerMode,
@@ -862,6 +870,8 @@ private fun DetailsContent(
 @Composable
 private fun EpisodeRowCard(
     episode: Episode,
+    secondaryPreviewUrl: String?,
+    artworkFallbackUrl: String?,
     progress: EpisodeProgress?,
     downloadStatus: DownloadStatus?,
     antiSpoilerMode: Boolean,
@@ -907,18 +917,75 @@ private fun EpisodeRowCard(
                         }
                     } else {
                         val ctx = LocalContext.current
-                        val previewRequest = remember(episode.previewUrl) {
-                            ImageRequest.Builder(ctx)
-                                .data(episode.previewUrl)
-                                .size(240, 140)
-                                .build()
+                        val candidateUrls = remember(episode.previewUrl, secondaryPreviewUrl, artworkFallbackUrl) {
+                            listOfNotNull(
+                                episode.previewUrl?.takeIf { it.isNotBlank() },
+                                secondaryPreviewUrl?.takeIf { it.isNotBlank() },
+                                artworkFallbackUrl?.takeIf { it.isNotBlank() },
+                            ).distinct()
                         }
-                        AsyncImage(
-                            model = previewRequest,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
+                        var urlIndex by remember(candidateUrls) { mutableIntStateOf(0) }
+                        val activeUrl = candidateUrls.getOrNull(urlIndex)
+                        val isUsingArtworkFallback = activeUrl != null &&
+                            activeUrl != episode.previewUrl &&
+                            activeUrl != secondaryPreviewUrl
+
+                        if (activeUrl != null) {
+                            val previewRequest = remember(activeUrl) {
+                                ImageRequest.Builder(ctx)
+                                    .data(activeUrl)
+                                    .size(240, 140)
+                                    .build()
+                            }
+                            AsyncImage(
+                                model = previewRequest,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                onError = {
+                                    if (urlIndex < candidateUrls.size) {
+                                        urlIndex += 1
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            if (isUsingArtworkFallback) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color.Black.copy(alpha = 0.36f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.55f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlayArrow,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            }
+                        }
                     }
                     if (isWatched) {
                         Icon(

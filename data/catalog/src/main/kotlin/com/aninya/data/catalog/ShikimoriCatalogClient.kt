@@ -97,8 +97,15 @@ private data class ShikiRichAnimeDto(
     val nextEpisodeAt: String? = null,
     val studios: List<ShikiStudioDto> = emptyList(),
     val videos: List<ShikiVideoDto> = emptyList(),
+    val screenshots: List<ShikiScreenshotDto> = emptyList(),
     val related: List<ShikiRelatedDto> = emptyList(),
     val characterRoles: List<ShikiCharacterRoleDto> = emptyList(),
+)
+
+@Serializable
+private data class ShikiScreenshotDto(
+    val x332Url: String? = null,
+    val originalUrl: String? = null,
 )
 
 @Serializable
@@ -229,7 +236,7 @@ class ShikimoriCatalogClient @Inject constructor(
     }
 
     suspend fun fetchAnimeRichExtras(shikimoriId: Long): AppResult<AnimeRichExtras> = withContext(ioDispatcher) {
-        val gql = "{ animes(ids: \"$shikimoriId\", limit: 1) { id rating duration nextEpisodeAt studios { name } videos { name url kind } related { relationKind relationText anime { $ANIME_FIELDS } } characterRoles { rolesRu rolesEn character { id name russian poster { mainUrl originalUrl } } } } }"
+        val gql = "{ animes(ids: \"$shikimoriId\", limit: 1) { id rating duration nextEpisodeAt studios { name } videos { name url kind } screenshots { x332Url originalUrl } related { relationKind relationText anime { $ANIME_FIELDS } } characterRoles { rolesRu rolesEn character { id name russian poster { mainUrl originalUrl } } } } }"
         val baseExtras = when (val res = executeRawGraphQl(gql)) {
             is AppResult.Error -> return@withContext res
             is AppResult.Success -> runCatching { parseRichExtras(json, res.data) }.getOrDefault(AnimeRichExtras())
@@ -463,6 +470,15 @@ class ShikimoriCatalogClient @Inject constructor(
                 .sortedByDescending { it.isMain }
                 .take(16)
 
+            val screenshots = dto.screenshots
+                .mapNotNull { shot ->
+                    val rawUrl = shot.x332Url?.takeIf { it.isNotBlank() }
+                        ?: shot.originalUrl?.takeIf { it.isNotBlank() }
+                        ?: return@mapNotNull null
+                    rawUrl.trim().takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                }
+                .distinct()
+
             return AnimeRichExtras(
                 studios = dto.studios.mapNotNull { it.name.takeIf(String::isNotBlank) }.distinct(),
                 ageRating = ageRating,
@@ -471,6 +487,7 @@ class ShikimoriCatalogClient @Inject constructor(
                 trailers = trailers,
                 related = related,
                 characters = characters,
+                screenshots = screenshots,
             )
         }
 

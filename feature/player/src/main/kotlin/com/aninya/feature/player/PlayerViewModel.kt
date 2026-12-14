@@ -19,6 +19,7 @@ import com.aninya.core.model.VideoStream
 import com.aninya.core.model.WatchStatus
 import com.aninya.core.network.DynamicProxySelector
 import com.aninya.data.catalog.CatalogRepository
+import com.aninya.data.catalog.EpisodeMetadataEnricher
 import com.aninya.data.download.DownloadRepository
 import com.aninya.data.skip.EpisodeSkipTimes
 import com.aninya.data.skip.SkipRepository
@@ -212,7 +213,10 @@ class PlayerViewModel @Inject constructor(
                         }
                     }
                     is AppResult.Success -> {
-                        sourceEpisodes = srcRes.data.episodes
+                        sourceEpisodes = EpisodeMetadataEnricher.enrich(
+                            episodes = srcRes.data.episodes,
+                            builtInByNumber = bundle.episodes.associateBy { it.number },
+                        )
                     }
                 }
             }

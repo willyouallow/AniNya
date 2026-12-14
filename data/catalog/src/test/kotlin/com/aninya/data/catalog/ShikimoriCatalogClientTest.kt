@@ -92,6 +92,10 @@ class ShikimoriCatalogClientTest {
                       {"name": "PV1", "url": "https://youtu.be/abc", "kind": "pv"},
                       {"name": "Ep 2", "url": "https://youtu.be/def", "kind": "episode_preview"}
                     ],
+                    "screenshots": [
+                      {"x332Url": "https://shikimori.io/s1_332.jpg", "originalUrl": "https://shikimori.io/s1.jpg"},
+                      {"x332Url": null, "originalUrl": "https://shikimori.io/s2.jpg"}
+                    ],
                     "related": [
                       {
                         "relationKind": "sequel",
@@ -121,6 +125,10 @@ class ShikimoriCatalogClientTest {
         assertEquals(24, extras.episodeDurationMin)
         assertEquals(1, extras.trailers.size)
         assertEquals("PV1", extras.trailers.first().name)
+        assertEquals(
+            listOf("https://shikimori.io/s1_332.jpg", "https://shikimori.io/s2.jpg"),
+            extras.screenshots,
+        )
         assertEquals(1, extras.related.size)
         assertEquals("Продолжение", extras.related.first().relationLabel)
         assertEquals("shiki:59978", extras.related.first().anime.id)

@@ -17,6 +17,7 @@ import com.aninya.core.model.VoiceoverOption
 import com.aninya.core.model.WatchStatus
 import com.aninya.data.catalog.AnimeRichExtras
 import com.aninya.data.catalog.CatalogRepository
+import com.aninya.data.catalog.EpisodeMetadataEnricher
 import com.aninya.data.catalog.ProviderSummary
 import com.aninya.data.download.DownloadRepository
 import com.aninya.data.tracker.MultiTrackerSyncCoordinator
@@ -139,15 +140,21 @@ class DetailsViewModel @Inject constructor(
     private var observeJob: Job? = null
     private var sourceJob: Job? = null
     private var scanVoiceoversJob: Job? = null
+    private var richExtrasJob: Job? = null
     private var userManuallyPickedVoiceover: Boolean = false
     private var voiceoverPriorityOrder: List<String> = emptyList()
     private var scannedExternalProviderIds: Set<String> = emptySet()
+    private var builtInEpisodesByNumber: Map<Int, Episode> = emptyMap()
+    private var rawCurrentSourceEpisodes: List<Episode> = emptyList()
 
     fun load(animeId: String) {
         if (loadedAnimeId == animeId && _uiState.value.anime != null) return
         loadedAnimeId = animeId
         userManuallyPickedVoiceover = false
         scannedExternalProviderIds = emptySet()
+        builtInEpisodesByNumber = emptyMap()
+        rawCurrentSourceEpisodes = emptyList()
+        richExtrasJob?.cancel()
 
         observeJob?.cancel()
         observeJob = viewModelScope.launch {
@@ -216,10 +223,19 @@ class DetailsViewModel @Inject constructor(
         }
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, error = null, sourceError = null) }
+            _uiState.update {
+                it.copy(
+                    isLoading = true,
+                    error = null,
+                    sourceError = null,
+                    richExtras = AnimeRichExtras(),
+                )
+            }
             when (val res = catalogRepository.loadAnimeDetails(animeId)) {
                 is AppResult.Success -> {
                     val bundle = res.data
+                    builtInEpisodesByNumber = bundle.episodes.associateBy { it.number }
+                    rawCurrentSourceEpisodes = bundle.episodes
                     val noBuiltInEpisodes = bundle.episodes.isEmpty()
                     val currentProviders = catalogRepository.observeAvailableProviders().first()
                     val externalProviders = currentProviders.filter { !it.isBuiltIn }
@@ -243,7 +259,7 @@ class DetailsViewModel @Inject constructor(
                             selectedProviderId = "aniliberty",
                             matchedRemoteTitle = if (noBuiltInEpisodes) null else bundle.anime.titleRu,
                             isManualMapping = false,
-                            episodes = bundle.episodes,
+                            episodes = enrichEpisodes(bundle.episodes, it.richExtras),
                             voiceovers = bundle.voiceovers,
                             unifiedVoiceovers = builtInChoices,
                             selectedVoiceover = bundle.voiceovers.firstOrNull()?.studioName ?: "AniLiberty",
@@ -362,13 +378,30 @@ class DetailsViewModel @Inject constructor(
     }
 
     private fun loadRichExtras(anime: Anime) {
-        viewModelScope.launch {
+        richExtrasJob?.cancel()
+        richExtrasJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoadingExtras = true) }
             val extras = runCatching { catalogRepository.loadAnimeRichExtras(anime) }
                 .getOrDefault(AnimeRichExtras())
-            _uiState.update { it.copy(richExtras = extras, isLoadingExtras = false) }
+            if (loadedAnimeId != anime.id) return@launch
+            _uiState.update { st ->
+                st.copy(
+                    richExtras = extras,
+                    isLoadingExtras = false,
+                    episodes = enrichEpisodes(rawCurrentSourceEpisodes, extras),
+                )
+            }
         }
     }
+
+    private fun enrichEpisodes(
+        rawEpisodes: List<Episode>,
+        extras: AnimeRichExtras,
+    ): List<Episode> = EpisodeMetadataEnricher.enrich(
+        episodes = rawEpisodes,
+        builtInByNumber = builtInEpisodesByNumber,
+        extras = extras,
+    )
 
     fun clearActionMessage() {
         _uiState.update { it.copy(actionMessage = null) }
@@ -575,13 +608,14 @@ class DetailsViewModel @Inject constructor(
             when (val res = catalogRepository.loadProviderSource(anime, choice.providerId, preferredVoiceover = choice.studioName)) {
                 is AppResult.Success -> {
                     val src = res.data
+                    rawCurrentSourceEpisodes = src.episodes
                     _uiState.update {
                         it.copy(
                             isSwitchingSource = false,
                             sourceError = null,
                             matchedRemoteTitle = src.matchedRemoteTitle,
                             isManualMapping = src.isManualMapping,
-                            episodes = src.episodes,
+                            episodes = enrichEpisodes(src.episodes, it.richExtras),
                             voiceovers = src.voiceovers,
                             selectedVoiceover = choice.studioName,
                         )
@@ -632,6 +666,7 @@ class DetailsViewModel @Inject constructor(
             when (val res = catalogRepository.loadProviderSource(anime, providerId)) {
                 is AppResult.Success -> {
                     val src = res.data
+                    rawCurrentSourceEpisodes = src.episodes
                     _uiState.update { st ->
                         val newChoices = if (src.episodes.isNotEmpty()) {
                             val studios = src.voiceovers.ifEmpty {
@@ -665,7 +700,7 @@ class DetailsViewModel @Inject constructor(
                             sourceError = null,
                             matchedRemoteTitle = src.matchedRemoteTitle,
                             isManualMapping = src.isManualMapping,
-                            episodes = src.episodes,
+                            episodes = enrichEpisodes(src.episodes, st.richExtras),
                             voiceovers = src.voiceovers,
                             unifiedVoiceovers = merged,
                             selectedVoiceover = src.voiceovers.firstOrNull()?.studioName ?: src.providerName,
@@ -673,6 +708,7 @@ class DetailsViewModel @Inject constructor(
                     }
                 }
                 is AppResult.Error -> {
+                    rawCurrentSourceEpisodes = emptyList()
                     _uiState.update {
                         it.copy(
                             isSwitchingSource = false,
@@ -697,7 +733,8 @@ class DetailsViewModel @Inject constructor(
             sourceJob = viewModelScope.launch {
                 val res = catalogRepository.loadProviderSource(anime, st.selectedProviderId, preferredVoiceover = studio)
                 if (res is AppResult.Success) {
-                    _uiState.update { it.copy(episodes = res.data.episodes) }
+                    rawCurrentSourceEpisodes = res.data.episodes
+                    _uiState.update { it.copy(episodes = enrichEpisodes(res.data.episodes, it.richExtras)) }
                 }
             }
         }

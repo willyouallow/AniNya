@@ -63,6 +63,13 @@ private data class AniListCharsData(
 @Serializable
 private data class AniListCharsMedia(
     val characters: AniListCharConnection? = null,
+    val streamingEpisodes: List<AniListStreamingEpisodeDto> = emptyList(),
+)
+
+@Serializable
+private data class AniListStreamingEpisodeDto(
+    val title: String? = null,
+    val thumbnail: String? = null,
 )
 
 @Serializable
@@ -109,9 +116,14 @@ data class AniListCharacterSeiyuu(
     val seiyuuImageUrl: String?,
 )
 
+data class AniListRichExtras(
+    val characters: List<AniListCharacterSeiyuu> = emptyList(),
+    val episodePreviews: List<EpisodePreviewInfo> = emptyList(),
+)
+
 /**
  * Клиент AniList GraphQL: обогащает карточки панорамными HD-баннерами для Hero/Details,
- * подтягивает японских сэйю для персонажей и служит международным fallback-каталогом.
+ * подтягивает японских сэйю для персонажей и превью-кадры серий (`streamingEpisodes`).
  */
 @Singleton
 class AniListClient @Inject constructor(
@@ -157,11 +169,22 @@ class AniListClient @Inject constructor(
         }.getOrNull()
     }
 
-    suspend fun fetchCharactersWithSeiyuu(malId: Long): List<AniListCharacterSeiyuu> = withContext(ioDispatcher) {
+    suspend fun fetchCharactersWithSeiyuu(malId: Long): List<AniListCharacterSeiyuu> =
+        fetchRichExtras(malId = malId, anilistId = null).characters
+
+    suspend fun fetchRichExtras(
+        malId: Long?,
+        anilistId: Long? = null,
+    ): AniListRichExtras = withContext(ioDispatcher) {
+        val (argDecl, argUse, idValue) = when {
+            malId != null && malId > 0L -> Triple("\$id: Int", "idMal: \$id", malId)
+            anilistId != null && anilistId > 0L -> Triple("\$id: Int", "id: \$id", anilistId)
+            else -> return@withContext AniListRichExtras()
+        }
         val url = mirrorConfigManager.getCurrentMirrors().anilistGraphQlUrl
         val query = """
-            query (${'$'}malId: Int) {
-              Media(idMal: ${'$'}malId, type: ANIME) {
+            query ($argDecl) {
+              Media($argUse, type: ANIME) {
                 characters(sort: [ROLE, RELEVANCE], perPage: 16) {
                   edges {
                     role
@@ -177,11 +200,15 @@ class AniListClient @Inject constructor(
                     }
                   }
                 }
+                streamingEpisodes {
+                  title
+                  thumbnail
+                }
               }
             }
         """.trimIndent()
         val payload = json.encodeToString(
-            AniListGraphQlRequest(query = query, variables = mapOf("malId" to malId)),
+            AniListGraphQlRequest(query = query, variables = mapOf("id" to idValue)),
         )
         runCatching {
             val request = Request.Builder()
@@ -190,10 +217,10 @@ class AniListClient @Inject constructor(
                 .header("Accept", "application/json")
                 .build()
             okHttpClient.newCall(request).execute().use { resp ->
-                if (!resp.isSuccessful) return@runCatching emptyList()
-                val edges = json.decodeFromString<AniListCharsResponse>(resp.body.string())
-                    .data?.Media?.characters?.edges.orEmpty()
-                edges.mapNotNull { edge ->
+                if (!resp.isSuccessful) return@runCatching AniListRichExtras()
+                val media = json.decodeFromString<AniListCharsResponse>(resp.body.string())
+                    .data?.Media ?: return@runCatching AniListRichExtras()
+                val characters = media.characters?.edges.orEmpty().mapNotNull { edge ->
                     val charName = edge.node?.name?.full?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                     val va = edge.voiceActors.firstOrNull()
                     AniListCharacterSeiyuu(
@@ -204,7 +231,45 @@ class AniListClient @Inject constructor(
                         seiyuuImageUrl = va?.image?.medium,
                     )
                 }
+                val previews = parseStreamingEpisodes(
+                    media.streamingEpisodes.map { it.title to it.thumbnail },
+                )
+                AniListRichExtras(
+                    characters = characters,
+                    episodePreviews = previews,
+                )
             }
-        }.getOrDefault(emptyList())
+        }.getOrDefault(AniListRichExtras())
+    }
+
+    companion object {
+        private val EPISODE_NUM_REGEX = Regex("""(?i)\b(?:episode|ep\.?|серия)\s*(\d+)""")
+        private val LEADING_NUM_REGEX = Regex("""^\s*(\d+)\s*[-:.–—]""")
+        private val EPISODE_PREFIX_REGEX = Regex("""(?i)^\s*(?:(?:episode|ep\.?|серия)\s*)?\d+\s*[-:.–—]?\s*""")
+
+        internal fun parseStreamingEpisodes(
+            rawEntries: List<Pair<String?, String?>>,
+        ): List<EpisodePreviewInfo> {
+            val byNumber = LinkedHashMap<Int, EpisodePreviewInfo>()
+            for ((rawTitle, rawThumb) in rawEntries) {
+                val thumb = rawThumb?.trim()?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                    ?: continue
+                val title = rawTitle?.trim().orEmpty()
+                val epNum = EPISODE_NUM_REGEX.find(title)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    ?: LEADING_NUM_REGEX.find(title)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    ?: continue
+                if (epNum <= 0) continue
+                val cleanTitle = EPISODE_PREFIX_REGEX.replace(title, "").trim().takeIf { it.isNotBlank() }
+                byNumber.putIfAbsent(
+                    epNum,
+                    EpisodePreviewInfo(
+                        episodeNumber = epNum,
+                        thumbnailUrl = thumb,
+                        title = cleanTitle,
+                    ),
+                )
+            }
+            return byNumber.values.sortedBy { it.episodeNumber }
+        }
     }
 }

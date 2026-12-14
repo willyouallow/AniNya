@@ -23,6 +23,12 @@ data class AnimeCharacterItem(
     val seiyuuImageUrl: String? = null,
 )
 
+data class EpisodePreviewInfo(
+    val episodeNumber: Int,
+    val thumbnailUrl: String,
+    val title: String? = null,
+)
+
 data class AnimeRichExtras(
     val studios: List<String> = emptyList(),
     val ageRating: String? = null,
@@ -32,6 +38,8 @@ data class AnimeRichExtras(
     val related: List<RelatedAnimeItem> = emptyList(),
     val similar: List<Anime> = emptyList(),
     val characters: List<AnimeCharacterItem> = emptyList(),
+    val screenshots: List<String> = emptyList(),
+    val episodePreviews: List<EpisodePreviewInfo> = emptyList(),
 )
 
 data class PersonalRecommendations(
