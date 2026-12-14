@@ -11,6 +11,7 @@
     <application>
         <activity
             android:name="com.aninya.app.MainActivity"
+            android:exported="true"
             tools:node="merge">
             <!-- 1-Click standard Aniyomi/Tachiyomi extension repository links (full flavor only) -->
             <intent-filter>
