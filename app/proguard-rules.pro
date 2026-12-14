@@ -18,26 +18,22 @@
 # ------------------------------------------------------------------------------
 -keep class eu.kanade.tachiyomi.** { *; }
 -keep class uy.kohesive.injekt.** { *; }
+-keep class * extends uy.kohesive.injekt.api.FullTypeReference { *; }
+-keep class * implements uy.kohesive.injekt.api.TypeReference { *; }
 -keep class org.jsoup.** { *; }
 -keep class okhttp3.** { *; }
 -keep class okio.** { *; }
--keep class kotlinx.serialization.json.** { *; }
--keep class kotlinx.serialization.protobuf.** { *; }
+-keep class kotlinx.serialization.** { *; }
 -keep class rx.** { *; }
 
 # Keep AndroidX Preference APIs used by ConfigurableAnimeSource extensions
 -keep class androidx.preference.** { *; }
 
 # ------------------------------------------------------------------------------
-# 3. Kotlinx Serialization (DTOs, Navigation Routes, DataStore models, Backups)
+# 3. Kotlinx Serialization (DTOs, Navigation Routes, DataStore models, Enums, Backups)
 # ------------------------------------------------------------------------------
 -keepattributes RuntimeVisibleAnnotations,AnnotationDefault
--keepclassmembers class kotlinx.serialization.json.** {
-    *** Companion;
-}
--keepclasseswithmembers class kotlinx.serialization.json.** {
-    kotlinx.serialization.KSerializer serializer(...);
-}
+-keep @kotlinx.serialization.Serializable class com.aninya.** { *; }
 -keep,includedescriptorclasses class com.aninya.**$$serializer { *; }
 -keepclassmembers class com.aninya.** {
     *** Companion;

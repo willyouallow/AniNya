@@ -9,7 +9,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.protobuf.ProtoBuf
 import okhttp3.OkHttpClient
 import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.addSingleton
+import uy.kohesive.injekt.api.ClassTypeReference
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -34,12 +34,15 @@ class AniyomiBridgeInitializer @Inject constructor(
             if (initialized) return
             val app = context.applicationContext as? Application
             if (app != null) {
-                Injekt.addSingleton<Application>(app)
+                Injekt.addSingleton(ClassTypeReference(Application::class.java), app)
             }
-            Injekt.addSingleton<Context>(context.applicationContext)
-            Injekt.addSingleton<NetworkHelper>(NetworkHelper(context.applicationContext, okHttpClient))
-            Injekt.addSingleton<Json>(json)
-            Injekt.addSingleton<ProtoBuf>(ProtoBuf)
+            Injekt.addSingleton(ClassTypeReference(Context::class.java), context.applicationContext)
+            Injekt.addSingleton(
+                ClassTypeReference(NetworkHelper::class.java),
+                NetworkHelper(context.applicationContext, okHttpClient),
+            )
+            Injekt.addSingleton(ClassTypeReference(Json::class.java), json)
+            Injekt.addSingleton(ClassTypeReference(ProtoBuf::class.java), ProtoBuf)
             initialized = true
         }
     }

@@ -7,6 +7,8 @@ interface TypeReference<T> {
     val type: Type
 }
 
+class ClassTypeReference<T>(override val type: Type) : TypeReference<T>
+
 abstract class FullTypeReference<T> : TypeReference<T> {
     override val type: Type = (javaClass.genericSuperclass as ParameterizedType).actualTypeArguments[0]
 }
