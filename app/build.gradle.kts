@@ -22,6 +22,7 @@ fun resolveSecret(propName: String, localKey: String, envName: String): String =
         ?: "").trim().replace("\"", "")
 
 val githubUpdateRepo = resolveSecret("aninyaGithubRepo", "aninya.github.repo", "ANINYA_GITHUB_REPO")
+    .ifBlank { "willyouallow/AniNya" }
 val shikimoriClientId = resolveSecret("aninyaShikimoriClientId", "aninya.shikimori.clientId", "SHIKIMORI_CLIENT_ID")
 val shikimoriClientSecret = resolveSecret("aninyaShikimoriClientSecret", "aninya.shikimori.clientSecret", "SHIKIMORI_CLIENT_SECRET")
 val aniListClientId = resolveSecret("aninyaAniListClientId", "aninya.anilist.clientId", "ANILIST_CLIENT_ID")
