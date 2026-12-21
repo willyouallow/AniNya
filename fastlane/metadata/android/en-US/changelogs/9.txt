@@ -1,0 +1,4 @@
+AniNya 0.5.1:
+• Fixed false-positive auto-matching on short titles (e.g. Monster 2004 no longer pulls episodes/thumbnails from Monster Musume 2015)
+• Self-heals previously cached mismatched AniLiberty bindings automatically on card open
+• Manual AniLiberty unbind now persists permanently

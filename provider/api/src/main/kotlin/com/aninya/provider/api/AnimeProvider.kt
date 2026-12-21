@@ -73,21 +73,75 @@ object SourceTitleMatcher {
             .map { it.first }
     }
 
+    private val PARENTHETICAL_YEAR_REGEX = Regex("""[\(\[]\s*((?:19|20)\d{2})\s*[\)\]]""")
+    private val PARENTHETICAL_TAG_REGEX = Regex("""[\(\[][^)\]]*[\)\]]""")
+
     fun scoreCandidate(
         referenceTitles: List<String>,
         targetYear: Int?,
         candidate: ProviderSearchHit,
     ): Double {
+        val candidateYear = candidate.year ?: extractYearFromTitle(candidate.title)
+        val cleanCandidate = stripParentheticalTags(candidate.title)
+
         val titleScore = referenceTitles.maxOfOrNull { ref ->
-            com.aninya.core.common.TitleNormalizer.jaroWinklerSimilarity(ref, candidate.title)
+            computeTitleSimilarity(ref, cleanCandidate)
         } ?: 0.0
+
         val yearBonus = when {
-            targetYear != null && candidate.year == targetYear -> 0.06
-            targetYear != null && candidate.year != null && kotlin.math.abs(targetYear - candidate.year) > 1 -> -0.08
+            targetYear != null && candidateYear != null -> {
+                val diff = kotlin.math.abs(targetYear - candidateYear)
+                when {
+                    diff == 0 -> 0.06
+                    diff == 1 -> 0.0
+                    diff == 2 -> -0.18
+                    else -> -0.45
+                }
+            }
             else -> 0.0
         }
         return (titleScore + yearBonus).coerceIn(0.0, 1.0)
     }
+
+    private fun extractYearFromTitle(title: String): Int? =
+        PARENTHETICAL_YEAR_REGEX.find(title)?.groupValues?.getOrNull(1)?.toIntOrNull()
+
+    private fun stripParentheticalTags(raw: String): String =
+        PARENTHETICAL_TAG_REGEX.replace(raw, " ").trim().ifEmpty { raw }
+
+    private fun computeTitleSimilarity(refRaw: String, candRaw: String): Double {
+        val refClean = stripParentheticalTags(refRaw)
+        val jw = com.aninya.core.common.TitleNormalizer.jaroWinklerSimilarity(refClean, candRaw)
+        val refTokens = tokenize(refClean)
+        val candTokens = tokenize(candRaw)
+        if (refTokens.isEmpty() || candTokens.isEmpty()) return jw
+        if (refTokens == candTokens) return 1.0
+
+        val refCounts = refTokens.groupingBy { it }.eachCount()
+        val candCounts = candTokens.groupingBy { it }.eachCount()
+        var intersection = 0
+        for ((token, count) in refCounts) {
+            intersection += minOf(count, candCounts[token] ?: 0)
+        }
+        val tokenDice = (2.0 * intersection) / (refTokens.size + candTokens.size).toDouble()
+
+        val blended = 0.50 * jw + 0.50 * tokenDice
+
+        // Защита от ложных совпадений коротких 1-словных названий ("Монстр" -> "Девушка-монстр" / "Monster Musume"):
+        // если эталон состоит из 1 слова, а кандидат содержит дополнительные смысловые слова, ограничиваем скор по tokenDice.
+        if (refTokens.size == 1 && candTokens.size >= 2) {
+            return minOf(blended, tokenDice)
+        }
+        if (candTokens.size == 1 && refTokens.size >= 2) {
+            return minOf(blended, tokenDice)
+        }
+        return blended
+    }
+
+    private fun tokenize(raw: String): List<String> =
+        com.aninya.core.common.TitleNormalizer.stripSeasonNoise(raw)
+            .split(' ')
+            .filter { it.isNotBlank() }
 }
 
 /**

@@ -45,4 +45,42 @@ class ProviderMatchersTest {
         assertNotNull(best)
         assertEquals("/1", best?.remoteIdOrUrl)
     }
+
+    @Test
+    fun `SourceTitleMatcher rejects Monster matching Monster Musume even without year`() {
+        val monster = Anime(
+            id = "shiki:19",
+            titleRu = "Монстр",
+            titleEn = "Monster",
+            titleRomaji = "Monster",
+            year = 2004,
+            episodesTotal = 74,
+        )
+        val wrongHits = listOf(
+            ProviderSearchHit("aniliberty", "100", "Девушка-монстр", year = 2015),
+            ProviderSearchHit("aniliberty", "101", "Девушка-монстр", year = null),
+            ProviderSearchHit("aniliberty", "102", "Monster Musume no Iru Nichijou", year = null),
+            ProviderSearchHit("aniliberty", "103", "Повседневная жизнь с девушкой-монстром", year = 2015),
+        )
+        assertEquals(null, SourceTitleMatcher.findBestMatch(monster, wrongHits))
+
+        val rightHits = wrongHits + ProviderSearchHit("ext", "/monster", "Монстр (2004)", year = null)
+        val matched = SourceTitleMatcher.findBestMatch(monster, rightHits)
+        assertNotNull(matched)
+        assertEquals("/monster", matched?.remoteIdOrUrl)
+    }
+
+    @Test
+    fun `SourceTitleMatcher rejects cross-decade remake mismatch`() {
+        val brotherhood = Anime(
+            id = "shiki:5114",
+            titleRu = "Стальной алхимик: Братство",
+            titleEn = "Fullmetal Alchemist: Brotherhood",
+            year = 2009,
+        )
+        val oldFma = listOf(
+            ProviderSearchHit("ext", "/fma-2003", "Стальной алхимик", year = 2003),
+        )
+        assertEquals(null, SourceTitleMatcher.findBestMatch(brotherhood, oldFma))
+    }
 }

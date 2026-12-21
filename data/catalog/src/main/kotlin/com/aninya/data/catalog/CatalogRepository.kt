@@ -239,13 +239,34 @@ class CatalogRepository @Inject constructor(
             }
         }
 
-        val directLibriaId = cachedEntity?.anilibertyId
+        val aniLibertyManualMapping = sourceMappingDao.getMapping(animeId, AniLibertyApi.PROVIDER_ID)
+        val isAniLibertyManuallyUnbound = aniLibertyManualMapping?.isManualOverride == true &&
+            aniLibertyManualMapping.remoteUrl.isBlank()
+
+        val directLibriaId = if (isAniLibertyManuallyUnbound) null else cachedEntity?.anilibertyId
         if (directLibriaId != null) {
-            return loadAniLibertyDetailsInternal(
+            val loaded = loadAniLibertyDetailsInternal(
                 canonicalId = animeId,
                 libriaId = directLibriaId,
                 existingCached = cachedEntity,
             )
+            // Самоисцеление: если ранее в Room сохранился ошибочный авто-матч AniLiberty (например,
+            // "Монстр" 2004 -> "Девушка-монстр" 2015), очищаем anilibertyId и перегружаем чистую карточку Shikimori.
+            if (loaded is AppResult.Success &&
+                animeId.startsWith("shiki:") &&
+                cachedEntity != null &&
+                aniLibertyManualMapping?.isManualOverride != true
+            ) {
+                val cachedDomain = cachedEntity.toDomain()
+                val loadedLibria = aniLibertyApi.getReleaseDetails(directLibriaId)
+                if (loadedLibria is AppResult.Success && !isCompatibleAniLibertyMatch(cachedDomain, loadedLibria.data.anime)) {
+                    animeDao.upsert(cachedEntity.copy(anilibertyId = null))
+                } else {
+                    return loaded
+                }
+            } else {
+                return loaded
+            }
         }
 
         // Гибридный путь для любого тайтла из полной базы Shikimori (`shiki:<id>`)
@@ -276,18 +297,23 @@ class CatalogRepository @Inject constructor(
             }
         }
 
-        // Автоматически пытаемся сматчить тайтл с AniLiberty (по точному shikimoriId или по названию)
-        val matchedLibriaId = findMatchingAniLibertyReleaseId(baseAnime)
+        // Автоматически пытаемся сматчить тайтл с AniLiberty (если пользователь явно не отвязал источник)
+        val matchedLibriaId = if (isAniLibertyManuallyUnbound) null else findMatchingAniLibertyReleaseId(baseAnime)
         if (matchedLibriaId != null) {
             val libriaRes = aniLibertyApi.getReleaseDetails(matchedLibriaId)
-            if (libriaRes is AppResult.Success) {
+            if (libriaRes is AppResult.Success && isCompatibleAniLibertyMatch(baseAnime, libriaRes.data.anime)) {
                 val libria = libriaRes.data
+                val mergedEpisodesAired = when {
+                    baseAnime.status == AnimeStatus.RELEASED && (baseAnime.episodesAired ?: 0) > 0 ->
+                        maxOf(baseAnime.episodesAired ?: 0, libria.episodes.size)
+                    else -> libria.episodes.size.takeIf { it > 0 } ?: baseAnime.episodesAired
+                }
                 val merged = baseAnime.copy(
                     anilibertyId = matchedLibriaId,
                     bannerUrl = baseAnime.bannerUrl ?: libria.anime.bannerUrl,
                     description = baseAnime.description ?: libria.anime.description,
                     episodesTotal = baseAnime.episodesTotal ?: libria.anime.episodesTotal,
-                    episodesAired = libria.episodes.size.takeIf { it > 0 } ?: baseAnime.episodesAired,
+                    episodesAired = mergedEpisodesAired,
                     genres = baseAnime.genres.ifEmpty { libria.anime.genres },
                 )
                 val mergedEntity = mergeWithExisting(merged, cachedEntity)
@@ -315,7 +341,7 @@ class CatalogRepository @Inject constructor(
         }
 
         // Даже если AniLiberty не озвучивала тайтл — карточка открывается полностью (для списков, комментариев и Aniyomi!)
-        val finalEntity = mergeWithExisting(baseAnime, cachedEntity)
+        val finalEntity = mergeWithExisting(baseAnime, cachedEntity?.copy(anilibertyId = null))
         animeDao.upsert(finalEntity)
         return AppResult.Success(
             AnimeDetailsBundle(
@@ -406,6 +432,45 @@ class CatalogRepository @Inject constructor(
         }
     }
 
+    private fun isCompatibleAniLibertyMatch(target: Anime, candidate: Anime): Boolean {
+        if (target.shikimoriId != null && (candidate.shikimoriId == target.shikimoriId || candidate.malId == target.shikimoriId)) {
+            return true
+        }
+        if (target.malId != null && (candidate.malId == target.malId || candidate.shikimoriId == target.malId)) {
+            return true
+        }
+        // Жёсткий барьер по году выхода (разница >= 3 лет — это разные релизы).
+        if (target.year != null && candidate.year != null && kotlin.math.abs(target.year!! - candidate.year!!) >= 3) {
+            return false
+        }
+        // Жёсткий барьер по числу серий для длинных завершённых тайтлов (например, 74 vs 12).
+        val targetTotal = target.episodesTotal
+        val candTotal = candidate.episodesTotal ?: candidate.episodesAired
+        if (target.status == AnimeStatus.RELEASED &&
+            targetTotal != null && targetTotal >= 24 &&
+            candTotal != null && candTotal > 0 &&
+            candTotal < targetTotal / 2
+        ) {
+            return false
+        }
+        val refTitles = listOfNotNull(target.titleRu, target.titleEn, target.titleRomaji) + target.synonyms
+        val candidateTitles = listOfNotNull(candidate.titleRu, candidate.titleEn, candidate.titleRomaji)
+            .filter { it.isNotBlank() }
+        val bestTitleScore = candidateTitles.maxOfOrNull { candTitle ->
+            SourceTitleMatcher.scoreCandidate(
+                referenceTitles = refTitles,
+                targetYear = target.year,
+                candidate = ProviderSearchHit(
+                    providerId = AniLibertyApi.PROVIDER_ID,
+                    remoteIdOrUrl = candidate.anilibertyId?.toString().orEmpty(),
+                    title = candTitle,
+                    year = candidate.year,
+                ),
+            )
+        } ?: 0.0
+        return bestTitleScore >= 0.78
+    }
+
     private suspend fun findMatchingAniLibertyReleaseId(anime: Anime): Long? {
         val queries = listOfNotNull(anime.titleRu, anime.titleEn, anime.titleRomaji)
             .map { it.trim() }
@@ -419,16 +484,23 @@ class CatalogRepository @Inject constructor(
             anime.shikimoriId?.let { sid ->
                 candidates.firstOrNull { it.shikimoriId == sid || it.malId == sid }?.anilibertyId?.let { return it }
             }
-            // 2. Fuzzy-матчинг через SourceTitleMatcher
-            val hits = candidates.mapNotNull { c ->
-                val rid = c.anilibertyId ?: return@mapNotNull null
-                ProviderSearchHit(
-                    providerId = AniLibertyApi.PROVIDER_ID,
-                    remoteIdOrUrl = rid.toString(),
-                    title = c.titleRu,
-                    year = c.year,
-                    posterUrl = c.posterUrl,
-                )
+            // 2. Предварительный фильтр по году/сериям + fuzzy-матчинг по RU и EN названиям
+            val compatible = candidates.filter { isCompatibleAniLibertyMatch(anime, it) }
+            if (compatible.isEmpty()) continue
+            val hits = compatible.flatMap { c ->
+                val rid = c.anilibertyId ?: return@flatMap emptyList()
+                listOfNotNull(c.titleRu, c.titleEn)
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .map { title ->
+                        ProviderSearchHit(
+                            providerId = AniLibertyApi.PROVIDER_ID,
+                            remoteIdOrUrl = rid.toString(),
+                            title = title,
+                            year = c.year,
+                            posterUrl = c.posterUrl,
+                        )
+                    }
             }
             val best = SourceTitleMatcher.findBestMatch(anime, hits, minScore = 0.78)
             best?.remoteIdOrUrl?.toLongOrNull()?.let { return it }
@@ -611,12 +683,23 @@ class CatalogRepository @Inject constructor(
     }
 
     suspend fun unbindProviderMapping(animeId: String, providerId: String) {
-        sourceMappingDao.deleteMapping(animeId, providerId)
         if (providerId == AniLibertyApi.PROVIDER_ID && !animeId.startsWith("libria:")) {
+            sourceMappingDao.upsert(
+                SourceTitleMappingEntity(
+                    animeId = animeId,
+                    providerId = AniLibertyApi.PROVIDER_ID,
+                    remoteUrl = "",
+                    remoteTitle = "",
+                    isManualOverride = true,
+                    matchedAt = System.currentTimeMillis(),
+                ),
+            )
             val existing = animeDao.getById(animeId)
             if (existing != null && existing.anilibertyId != null) {
                 animeDao.upsert(existing.copy(anilibertyId = null))
             }
+        } else {
+            sourceMappingDao.deleteMapping(animeId, providerId)
         }
     }
 
