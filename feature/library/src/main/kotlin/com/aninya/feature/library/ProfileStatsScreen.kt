@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -45,6 +46,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -80,6 +84,32 @@ fun ProfileStatsScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    var confirmClearHistoryDialogOpen by remember { mutableStateOf(false) }
+
+    if (confirmClearHistoryDialogOpen) {
+        AlertDialog(
+            onDismissRequest = { confirmClearHistoryDialogOpen = false },
+            title = { Text("Очистить историю просмотров?") },
+            text = {
+                Text("Будут удалены сохранённые таймкоды и история всех открытых серий. Списки и оценки в библиотеке останутся нетронутыми.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmClearHistoryDialogOpen = false
+                        viewModel.clearWatchHistory()
+                    },
+                ) {
+                    Text("Очистить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearHistoryDialogOpen = false }) {
+                    Text("Отмена")
+                }
+            },
+        )
+    }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -401,7 +431,7 @@ fun ProfileStatsScreen(
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         )
                         if (state.watchHistory.isNotEmpty()) {
-                            TextButton(onClick = viewModel::clearWatchHistory) {
+                            TextButton(onClick = { confirmClearHistoryDialogOpen = true }) {
                                 Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Очистить")

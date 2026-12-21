@@ -3,6 +3,7 @@ package com.aninya.feature.library
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aninya.core.common.AppResult
+import com.aninya.core.common.DefaultDispatcher
 import com.aninya.core.database.dao.AnimeDao
 import com.aninya.core.database.dao.CollectionDao
 import com.aninya.core.database.dao.CollectionWithCountRow
@@ -16,6 +17,7 @@ import com.aninya.data.tracker.MultiTrackerSyncCoordinator
 import com.aninya.data.tracker.ShikimoriAccount
 import com.aninya.data.tracker.ShikimoriSyncRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,6 +26,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -65,6 +68,7 @@ class LibraryViewModel @Inject constructor(
     private val collectionDao: CollectionDao,
     private val shikimoriSyncRepository: ShikimoriSyncRepository,
     private val multiTrackerSyncCoordinator: MultiTrackerSyncCoordinator,
+    @DefaultDispatcher private val defaultDispatcher: CoroutineDispatcher,
 ) : ViewModel() {
 
     private val selectedStatus = MutableStateFlow(WatchStatus.WATCHING)
@@ -142,6 +146,8 @@ class LibraryViewModel @Inject constructor(
                             preferredVoiceover = entity.preferredVoiceover,
                             notifyNewEpisodes = entity.notifyNewEpisodes,
                             lastNotifiedEpisode = entity.lastNotifiedEpisode,
+                            rewatchCount = entity.rewatchCount,
+                            userNote = entity.userNote,
                             updatedAt = entity.updatedAt,
                         )
                     } else {
@@ -165,6 +171,8 @@ class LibraryViewModel @Inject constructor(
                         preferredVoiceover = entity.preferredVoiceover,
                         notifyNewEpisodes = entity.notifyNewEpisodes,
                         lastNotifiedEpisode = entity.lastNotifiedEpisode,
+                        rewatchCount = entity.rewatchCount,
+                        userNote = entity.userNote,
                         updatedAt = entity.updatedAt,
                     ),
                     anime = animeEntity?.toUiAnime(),
@@ -205,18 +213,17 @@ class LibraryViewModel @Inject constructor(
             isSyncing = sync.syncing,
             syncMessage = sync.message,
         )
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = LibraryUiState(),
-    )
+    }
+        .flowOn(defaultDispatcher)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = LibraryUiState(),
+        )
 
     private suspend fun loadAnimeMap(ids: List<String>): Map<String, com.aninya.core.database.entity.AnimeEntity> {
         if (ids.isEmpty()) return emptyMap()
-        return ids.distinct()
-            .chunked(400)
-            .flatMap { animeDao.getByIds(it) }
-            .associateBy { it.id }
+        return animeDao.getByIds(ids).associateBy { it.id }
     }
 
     fun selectStatus(status: WatchStatus) {
@@ -325,6 +332,8 @@ class LibraryViewModel @Inject constructor(
                 status = nextStatus,
                 episodes = nextCount,
                 score = item.entry.score,
+                rewatchCount = item.entry.rewatchCount,
+                userNote = item.entry.userNote,
             )
         }
     }

@@ -23,7 +23,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ViewList
@@ -38,12 +40,15 @@ import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -57,6 +62,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -185,14 +191,23 @@ internal fun LibraryRatingQuickBar(
                     )
                     val epTotal = anime.episodesTotal?.let { "/$it" }.orEmpty()
                     val epCount = entry?.watchedEpisodesCount ?: 0
+                    val extraMeta = buildList {
+                        if (entry != null) {
+                            add("Серий: $epCount$epTotal")
+                            if (entry.rewatchCount > 0) add("Пересмотров: ${entry.rewatchCount}")
+                            if (!entry.userNote.isNullOrBlank()) add("📝 Заметка")
+                        }
+                    }.joinToString(" • ")
                     Text(
                         text = if (entry != null) {
-                            "Просмотрено серий: $epCount$epTotal"
+                            extraMeta
                         } else {
                             "Синхронизируется с трекерами"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Surface(
@@ -228,18 +243,35 @@ internal fun RatingAndProgressDialog(
     anime: Anime,
     initialEntry: LibraryEntry?,
     defaultWatchedCount: Int,
-    onSave: (WatchStatus, Int, Int) -> Unit,
+    onSave: (
+        status: WatchStatus,
+        score: Int,
+        watchedEpisodes: Int,
+        rewatchCount: Int,
+        userNote: String,
+        notifyNewEpisodes: Boolean,
+    ) -> Unit,
     onRemove: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var selectedStatus by remember(initialEntry) {
+    // Фиксируем состояние по anime.id, чтобы фоновая синхронизация трекеров не сбрасывала ввод пользователя
+    var selectedStatus by remember(anime.id) {
         mutableStateOf(initialEntry?.status ?: WatchStatus.WATCHING)
     }
-    var selectedScore by remember(initialEntry) {
+    var selectedScore by remember(anime.id) {
         mutableIntStateOf(initialEntry?.score ?: 0)
     }
-    var watchedEpisodes by remember(initialEntry, defaultWatchedCount) {
+    var watchedEpisodes by remember(anime.id) {
         mutableIntStateOf(maxOf(initialEntry?.watchedEpisodesCount ?: 0, defaultWatchedCount))
+    }
+    var rewatchCount by remember(anime.id) {
+        mutableIntStateOf(initialEntry?.rewatchCount ?: 0)
+    }
+    var userNote by remember(anime.id) {
+        mutableStateOf(initialEntry?.userNote.orEmpty())
+    }
+    var notifyNewEpisodes by remember(anime.id) {
+        mutableStateOf(initialEntry?.notifyNewEpisodes ?: true)
     }
     val maxEp = anime.episodesTotal ?: anime.episodesAired ?: 9999
 
@@ -256,7 +288,7 @@ internal fun RatingAndProgressDialog(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Text(
-                    text = "Список, оценка и прогресс",
+                    text = "Список, оценка и заметки",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                 )
 
@@ -323,6 +355,59 @@ internal fun RatingAndProgressDialog(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Пересмотров", style = MaterialTheme.typography.labelLarge)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = { rewatchCount = (rewatchCount - 1).coerceAtLeast(0) },
+                        ) {
+                            Icon(Icons.Rounded.Remove, contentDescription = "Уменьшить пересмотры")
+                        }
+                        Text(
+                            text = rewatchCount.toString(),
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        )
+                        IconButton(
+                            onClick = { rewatchCount = (rewatchCount + 1).coerceAtMost(99) },
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = "Увеличить пересмотры")
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = userNote,
+                    onValueChange = { if (it.length <= 500) userNote = it },
+                    label = { Text("Личная заметка") },
+                    placeholder = { Text("Впечатления, любимые моменты, с какой серии продолжить...") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Уведомления о новых сериях", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = "Пуш-оповещение при выходе новой серии этого тайтла",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = notifyNewEpisodes,
+                        onCheckedChange = { notifyNewEpisodes = it },
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (initialEntry != null) {
@@ -338,7 +423,16 @@ internal fun RatingAndProgressDialog(
                         Text("Отмена")
                     }
                     Button(
-                        onClick = { onSave(selectedStatus, selectedScore, watchedEpisodes) },
+                        onClick = {
+                            onSave(
+                                selectedStatus,
+                                selectedScore,
+                                watchedEpisodes,
+                                rewatchCount,
+                                userNote,
+                                notifyNewEpisodes,
+                            )
+                        },
                         shape = RoundedCornerShape(999.dp),
                     ) {
                         Text("Сохранить")
@@ -353,15 +447,76 @@ internal fun RatingAndProgressDialog(
 @Composable
 internal fun EpisodesToolbar(
     totalCount: Int,
+    visibleCount: Int,
+    fillerCount: Int,
     isGridMode: Boolean,
     isDescending: Boolean,
     antiSpoilerMode: Boolean,
+    hideFillers: Boolean,
+    rangeLabels: List<String>,
+    selectedRangeIndex: Int,
+    onSelectRange: (Int) -> Unit,
+    onJumpToEpisode: (Int) -> Unit,
     onToggleGridMode: () -> Unit,
     onToggleSort: () -> Unit,
     onToggleAntiSpoiler: () -> Unit,
+    onToggleHideFillers: () -> Unit,
     onDownloadAll: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var jumpDialogOpen by remember { mutableStateOf(false) }
+
+    if (jumpDialogOpen) {
+        var input by remember { mutableStateOf("") }
+        Dialog(onDismissRequest = { jumpDialogOpen = false }) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = "Перейти к серии",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    )
+                    OutlinedTextField(
+                        value = input,
+                        onValueChange = { input = it.filter(Char::isDigit).take(4) },
+                        label = { Text("Номер серии") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        OutlinedButton(onClick = { jumpDialogOpen = false }, shape = RoundedCornerShape(999.dp)) {
+                            Text("Отмена")
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                val ep = input.toIntOrNull()
+                                if (ep != null && ep > 0) {
+                                    jumpDialogOpen = false
+                                    onJumpToEpisode(ep)
+                                }
+                            },
+                            enabled = (input.toIntOrNull() ?: 0) > 0,
+                            shape = RoundedCornerShape(999.dp),
+                        ) {
+                            Text("Перейти")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -373,8 +528,13 @@ internal fun EpisodesToolbar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
+            val countLabel = if (visibleCount != totalCount) {
+                "Серий: $visibleCount из $totalCount"
+            } else {
+                "Серий: $totalCount"
+            }
             Text(
-                text = "Серий: $totalCount",
+                text = countLabel,
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -413,6 +573,39 @@ internal fun EpisodesToolbar(
                 onClick = onToggleAntiSpoiler,
                 label = { Text(if (antiSpoilerMode) "🛡️ Анти-спойлер вкл" else "🛡️ Анти-спойлер") },
             )
+            if (fillerCount > 0 || hideFillers) {
+                FilterChip(
+                    selected = hideFillers,
+                    onClick = onToggleHideFillers,
+                    label = {
+                        Text(
+                            if (fillerCount > 0) "Скрыть филлеры ($fillerCount)" else "Скрыть филлеры",
+                        )
+                    },
+                )
+            }
+        }
+
+        if (rangeLabels.isNotEmpty()) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                item(key = "jump_to_ep") {
+                    FilterChip(
+                        selected = false,
+                        onClick = { jumpDialogOpen = true },
+                        label = { Text("Перейти к №…") },
+                    )
+                }
+                items(rangeLabels.indices.toList(), key = { "range_$it" }) { idx ->
+                    FilterChip(
+                        selected = selectedRangeIndex == idx,
+                        onClick = { onSelectRange(idx) },
+                        label = { Text(rangeLabels[idx]) },
+                    )
+                }
+            }
         }
     }
 }
@@ -453,6 +646,19 @@ internal fun CompactEpisodesGridRow(
                         color = if (watched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                         textAlign = TextAlign.Center,
                     )
+                    if (ep.isFiller || ep.isRecap) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(5.dp)
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (ep.isFiller) AniNyaTokens.OpeningAmber
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                ),
+                        )
+                    }
                     if (watched) {
                         Icon(
                             imageVector = Icons.Rounded.CheckCircle,
@@ -501,8 +707,11 @@ internal fun CompactEpisodesGrid(
 internal fun RichOverviewSection(
     anime: Anime,
     extras: AnimeRichExtras,
+    isLoadingExtras: Boolean = false,
     onOpenAnime: (String) -> Unit,
     onOpenTrailer: (String) -> Unit,
+    onClickStudio: (String) -> Unit = {},
+    onClickSeiyuu: (seiyuuName: String, personId: Long?) -> Unit = { _, _ -> },
 ) {
     Column(
         modifier = Modifier
@@ -510,25 +719,63 @@ internal fun RichOverviewSection(
             .padding(vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // Студия, длительность, возрастной рейтинг
-        val facts = buildList {
-            if (extras.studios.isNotEmpty()) add("Студия: ${extras.studios.joinToString(", ")}")
-            extras.episodeDurationMin?.let { add("$it мин/сер.") }
-            extras.ageRating?.let { add("Рейтинг: $it") }
+        if (isLoadingExtras) {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                Text(
+                    text = "Загружаем студии, персонажей и связанные тайтлы…",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
-        if (facts.isNotEmpty()) {
+
+        // Кликабельные студии + длительность + возрастной рейтинг
+        val hasFacts = extras.studios.isNotEmpty() || extras.episodeDurationMin != null || extras.ageRating != null
+        if (hasFacts) {
             FlowRow(
                 modifier = Modifier.padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                facts.forEach { fact ->
+                extras.studios.forEach { studio ->
+                    Surface(
+                        onClick = { onClickStudio(studio) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                    ) {
+                        Text(
+                            text = "🎬 $studio",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+                extras.episodeDurationMin?.let { min ->
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.surfaceContainer,
                     ) {
                         Text(
-                            text = fact,
+                            text = "$min мин/сер.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+                extras.ageRating?.let { rating ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                    ) {
+                        Text(
+                            text = "Рейтинг: $rating",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -539,7 +786,10 @@ internal fun RichOverviewSection(
         }
 
         if (extras.characters.isNotEmpty()) {
-            CharactersSeiyuuRail(characters = extras.characters)
+            CharactersSeiyuuRail(
+                characters = extras.characters,
+                onClickSeiyuu = onClickSeiyuu,
+            )
         }
 
         if (anime.genres.isNotEmpty()) {

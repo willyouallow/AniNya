@@ -22,7 +22,7 @@ inline fun <reified T : Any> injectLazy(key: Any): Lazy<T> = lazy { Injekt.get(f
 
 inline fun <reified T : Any> fullType(): FullTypeReference<T> = object : FullTypeReference<T>() {}
 
-internal class DefaultInjektScope : InjektScope {
+internal class DefaultInjektScope : InjektScope() {
     private val singletons = ConcurrentHashMap<Type, () -> Any>()
     private val perKeyFactories = ConcurrentHashMap<Type, (Any) -> Any>()
     private val keyedInstances = ConcurrentHashMap<Pair<Type, Any>, Any>()

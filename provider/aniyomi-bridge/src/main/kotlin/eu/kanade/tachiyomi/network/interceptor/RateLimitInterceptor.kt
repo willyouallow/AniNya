@@ -3,6 +3,7 @@
 package eu.kanade.tachiyomi.network.interceptor
 
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Response
@@ -22,6 +23,11 @@ fun OkHttpClient.Builder.rateLimit(
     period: Duration = 1.seconds,
 ): OkHttpClient.Builder = addInterceptor(RateLimitInterceptor(null, permits, period.inWholeNanoseconds))
 
+fun OkHttpClient.Builder.rateLimit(
+    permits: Int,
+    period: java.time.Duration,
+): OkHttpClient.Builder = addInterceptor(RateLimitInterceptor(null, permits, durationToNanos(period)))
+
 fun OkHttpClient.Builder.rateLimitHost(
     url: HttpUrl,
     permits: Int,
@@ -34,16 +40,37 @@ fun OkHttpClient.Builder.rateLimitHost(
     permits: Int,
     period: Long = 1,
     unit: TimeUnit = TimeUnit.SECONDS,
-): OkHttpClient.Builder {
-    val host = runCatching { java.net.URI(url).host }.getOrNull()
-    return addInterceptor(RateLimitInterceptor(host, permits, unit.toNanos(period)))
-}
+): OkHttpClient.Builder = addInterceptor(RateLimitInterceptor(extractHost(url), permits, unit.toNanos(period)))
 
 fun OkHttpClient.Builder.rateLimitHost(
     url: HttpUrl,
     permits: Int,
     period: Duration = 1.seconds,
 ): OkHttpClient.Builder = addInterceptor(RateLimitInterceptor(url.host, permits, period.inWholeNanoseconds))
+
+fun OkHttpClient.Builder.rateLimitHost(
+    url: HttpUrl,
+    permits: Int,
+    period: java.time.Duration,
+): OkHttpClient.Builder = addInterceptor(RateLimitInterceptor(url.host, permits, durationToNanos(period)))
+
+fun OkHttpClient.Builder.rateLimitHost(
+    url: String,
+    permits: Int,
+    period: Duration = 1.seconds,
+): OkHttpClient.Builder = addInterceptor(RateLimitInterceptor(extractHost(url), permits, period.inWholeNanoseconds))
+
+fun OkHttpClient.Builder.rateLimitHost(
+    url: String,
+    permits: Int,
+    period: java.time.Duration,
+): OkHttpClient.Builder = addInterceptor(RateLimitInterceptor(extractHost(url), permits, durationToNanos(period)))
+
+private fun extractHost(url: String): String? =
+    url.toHttpUrlOrNull()?.host ?: runCatching { java.net.URI(url).host }.getOrNull()
+
+private fun durationToNanos(duration: java.time.Duration): Long =
+    runCatching { duration.toNanos() }.getOrDefault(TimeUnit.SECONDS.toNanos(duration.seconds))
 
 private class RateLimitInterceptor(
     private val host: String?,

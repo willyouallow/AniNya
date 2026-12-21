@@ -55,6 +55,8 @@ data class Episode(
     val openingEndSec: Int? = null,
     val endingStartSec: Int? = null,
     val endingEndSec: Int? = null,
+    val isFiller: Boolean = false,
+    val isRecap: Boolean = false,
 )
 
 @Serializable
@@ -64,6 +66,7 @@ data class VoiceoverOption(
     val rawLabel: String,
     val isSubtitles: Boolean = false,
     val episodesCount: Int = 0,
+    val maxEpisodeNumber: Int = 0,
 )
 
 @Serializable
@@ -75,6 +78,7 @@ data class VideoStream(
     val headers: Map<String, String> = emptyMap(),
     val audioTrackUrls: List<MediaTrack> = emptyList(),
     val subtitleTrackUrls: List<MediaTrack> = emptyList(),
+    val mpvArgs: Map<String, String> = emptyMap(),
 )
 
 @Serializable

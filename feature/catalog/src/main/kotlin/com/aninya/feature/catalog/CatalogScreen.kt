@@ -1,7 +1,11 @@
 package com.aninya.feature.catalog
 
+import android.content.Context
+import android.content.Intent
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,11 +35,13 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Casino
+import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.ImageSearch
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -48,11 +54,14 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -93,7 +102,9 @@ import com.aninya.core.model.CatalogGenre
 import com.aninya.core.model.CatalogSeason
 import com.aninya.core.model.CatalogSort
 import com.aninya.core.model.CatalogSourceMode
+import com.aninya.core.model.WatchStatus
 import java.time.LocalDate
+import java.time.Year
 import java.util.Locale
 
 private val DAY_LABELS = mapOf(
@@ -116,8 +127,6 @@ private val DAY_SHORT_LABELS = listOf(
     7 to "Вс",
 )
 
-private val FILTER_YEARS = (2026 downTo 2015).toList()
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CatalogScreen(
@@ -127,10 +136,24 @@ fun CatalogScreen(
     onConsumeSearchFocus: () -> Unit = {},
     openScheduleRequestId: Int = 0,
     onConsumeOpenSchedule: () -> Unit = {},
+    presetFilter: CatalogFilter? = null,
+    presetFilterRequestId: Int = 0,
+    onConsumePresetFilter: () -> Unit = {},
     viewModel: CatalogViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
     var filterSheetOpen by remember { mutableStateOf(false) }
+    var quickActionAnime by remember { mutableStateOf<Anime?>(null) }
+
+    LaunchedEffect(state.snackbarMessage) {
+        val msg = state.snackbarMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.consumeSnackbar()
+        }
+    }
 
     LaunchedEffect(searchFocusRequestId) {
         if (searchFocusRequestId > 0) {
@@ -142,6 +165,13 @@ fun CatalogScreen(
         if (openScheduleRequestId > 0) {
             viewModel.selectTab(CatalogTab.SCHEDULE)
             onConsumeOpenSchedule()
+        }
+    }
+
+    LaunchedEffect(presetFilterRequestId) {
+        if (presetFilterRequestId > 0 && presetFilter != null) {
+            viewModel.applyFilter(presetFilter)
+            onConsumePresetFilter()
         }
     }
 
@@ -157,52 +187,141 @@ fun CatalogScreen(
         )
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        PrimaryTabRow(
-            selectedTabIndex = state.selectedTab.ordinal,
-            containerColor = MaterialTheme.colorScheme.background,
-        ) {
-            CatalogTab.entries.forEach { tab ->
-                Tab(
-                    selected = state.selectedTab == tab,
-                    onClick = { viewModel.selectTab(tab) },
-                    text = { Text(tab.title) },
+    quickActionAnime?.let { target ->
+        CatalogQuickActionSheet(
+            anime = target,
+            onDismiss = { quickActionAnime = null },
+            onAddToPlanned = {
+                quickActionAnime = null
+                viewModel.quickSetWatchStatus(target, WatchStatus.PLANNED)
+            },
+            onSetWatching = {
+                quickActionAnime = null
+                viewModel.quickSetWatchStatus(target, WatchStatus.WATCHING)
+            },
+            onShareDeepLink = {
+                quickActionAnime = null
+                shareCatalogAnimeDeepLink(context, target)
+            },
+        )
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            PrimaryTabRow(
+                selectedTabIndex = state.selectedTab.ordinal,
+                containerColor = MaterialTheme.colorScheme.background,
+            ) {
+                CatalogTab.entries.forEach { tab ->
+                    Tab(
+                        selected = state.selectedTab == tab,
+                        onClick = { viewModel.selectTab(tab) },
+                        text = { Text(tab.title) },
+                    )
+                }
+            }
+
+            when (state.selectedTab) {
+                CatalogTab.CATALOG -> CatalogBrowseContent(
+                    state = state,
+                    searchFocusRequestId = searchFocusRequestId,
+                    onConsumeSearchFocus = onConsumeSearchFocus,
+                    onQueryChange = viewModel::onQueryChange,
+                    onSubmitSearch = viewModel::submitSearch,
+                    onSelectHistory = { viewModel.submitSearch(it) },
+                    onRemoveHistory = viewModel::removeHistoryItem,
+                    onClearHistory = viewModel::clearSearchHistory,
+                    onSelectSourceMode = viewModel::selectSourceMode,
+                    onOpenFilterSheet = { filterSheetOpen = true },
+                    onOpenTraceSearch = onOpenTraceSearch,
+                    onToggleOngoing = viewModel::toggleQuickOngoing,
+                    onToggleTopRated = viewModel::toggleQuickTopRated,
+                    onToggleMovies = viewModel::toggleQuickMovies,
+                    onToggleYear = viewModel::toggleQuickYear,
+                    onResetFilters = viewModel::resetFilters,
+                    onRefresh = viewModel::refresh,
+                    onLoadNextPage = viewModel::loadNextPage,
+                    onAnimeClick = onAnimeClick,
+                    onAnimeLongClick = { quickActionAnime = it },
+                )
+                CatalogTab.SCHEDULE -> ScheduleContent(
+                    scheduleByDay = state.scheduleByDay,
+                    selectedDay = state.selectedScheduleDay,
+                    isLoading = state.isLoadingSchedule,
+                    isRefreshing = state.isRefreshing,
+                    scheduleError = state.scheduleError,
+                    onSelectDay = viewModel::selectScheduleDay,
+                    onRefresh = viewModel::refresh,
+                    onRetry = viewModel::retrySchedule,
+                    onAnimeClick = onAnimeClick,
                 )
             }
         }
 
-        when (state.selectedTab) {
-            CatalogTab.CATALOG -> CatalogBrowseContent(
-                state = state,
-                searchFocusRequestId = searchFocusRequestId,
-                onConsumeSearchFocus = onConsumeSearchFocus,
-                onQueryChange = viewModel::onQueryChange,
-                onSubmitSearch = viewModel::submitSearch,
-                onSelectHistory = { viewModel.submitSearch(it) },
-                onRemoveHistory = viewModel::removeHistoryItem,
-                onClearHistory = viewModel::clearSearchHistory,
-                onSelectSourceMode = viewModel::selectSourceMode,
-                onOpenFilterSheet = { filterSheetOpen = true },
-                onOpenTraceSearch = onOpenTraceSearch,
-                onToggleOngoing = viewModel::toggleQuickOngoing,
-                onToggleTopRated = viewModel::toggleQuickTopRated,
-                onToggleMovies = viewModel::toggleQuickMovies,
-                onToggleYear = viewModel::toggleQuickYear,
-                onResetFilters = viewModel::resetFilters,
-                onRefresh = viewModel::refresh,
-                onLoadNextPage = viewModel::loadNextPage,
-                onAnimeClick = onAnimeClick,
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(12.dp),
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CatalogQuickActionSheet(
+    anime: Anime,
+    onDismiss: () -> Unit,
+    onAddToPlanned: () -> Unit,
+    onSetWatching: () -> Unit,
+    onShareDeepLink: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 24.dp),
+        ) {
+            Text(
+                text = anime.titleRu,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
             )
-            CatalogTab.SCHEDULE -> ScheduleContent(
-                scheduleByDay = state.scheduleByDay,
-                selectedDay = state.selectedScheduleDay,
-                isLoading = state.isLoadingSchedule,
-                isRefreshing = state.isRefreshing,
-                onSelectDay = viewModel::selectScheduleDay,
-                onRefresh = viewModel::refresh,
-                onAnimeClick = onAnimeClick,
+            ListItem(
+                headlineContent = { Text("В планы") },
+                leadingContent = { Icon(Icons.Rounded.BookmarkAdd, contentDescription = null) },
+                modifier = Modifier.clickable(onClick = onAddToPlanned),
+            )
+            ListItem(
+                headlineContent = { Text("Смотрю") },
+                leadingContent = { Icon(Icons.Rounded.PlayArrow, contentDescription = null) },
+                modifier = Modifier.clickable(onClick = onSetWatching),
+            )
+            ListItem(
+                headlineContent = { Text("Поделиться ссылкой") },
+                supportingContent = { Text("aninya://anime/${anime.id}") },
+                leadingContent = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                modifier = Modifier.clickable(onClick = onShareDeepLink),
             )
         }
+    }
+}
+
+private fun shareCatalogAnimeDeepLink(context: Context, anime: Anime) {
+    val deepLink = "aninya://anime/${anime.id}"
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, "${anime.titleRu}\n$deepLink")
+    }
+    runCatching {
+        context.startActivity(Intent.createChooser(intent, "Поделиться аниме"))
     }
 }
 
@@ -228,16 +347,26 @@ private fun CatalogBrowseContent(
     onRefresh: () -> Unit,
     onLoadNextPage: () -> Unit,
     onAnimeClick: (String) -> Unit,
+    onAnimeLongClick: (Anime) -> Unit,
 ) {
     val focusManager = LocalFocusManager.current
     val searchFocusRequester = remember { FocusRequester() }
     val gridState = rememberLazyGridState()
     val filter = state.filter
+    val currentYear = remember { Year.now().value }
+    val quickYears = remember(currentYear) { listOf(currentYear, currentYear - 1) }
 
     LaunchedEffect(searchFocusRequestId) {
         if (searchFocusRequestId > 0) {
             runCatching { searchFocusRequester.requestFocus() }
             onConsumeSearchFocus()
+        }
+    }
+
+    // При смене фильтров/источника/поиска возвращаем сетку в самое начало
+    LaunchedEffect(state.scrollToTopSeq) {
+        if (state.scrollToTopSeq > 0) {
+            runCatching { gridState.scrollToItem(0) }
         }
     }
 
@@ -250,8 +379,8 @@ private fun CatalogBrowseContent(
             total > 0 && lastVisible >= total - 6
         }
     }
-    LaunchedEffect(shouldLoadMore, state.canLoadMore, state.isLoadingMore, state.error) {
-        if (shouldLoadMore && state.canLoadMore && !state.isLoadingMore && !state.isLoading && state.error == null) {
+    LaunchedEffect(shouldLoadMore, state.canLoadMore, state.isLoadingMore, state.catalogError) {
+        if (shouldLoadMore && state.canLoadMore && !state.isLoadingMore && !state.isLoading && state.catalogError == null) {
             onLoadNextPage()
         }
     }
@@ -358,7 +487,7 @@ private fun CatalogBrowseContent(
                     label = { Text("Фильмы") },
                 )
             }
-            items(listOf(2026, 2025)) { year ->
+            items(quickYears, key = { "qyear_$it" }) { year ->
                 FilterChip(
                     selected = filter.year == year,
                     onClick = { onToggleYear(year) },
@@ -389,13 +518,19 @@ private fun CatalogBrowseContent(
                             Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(15.dp))
                         },
                         trailingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Удалить",
+                            Box(
                                 modifier = Modifier
-                                    .size(15.dp)
+                                    .size(32.dp)
+                                    .clip(RoundedCornerShape(999.dp))
                                     .clickable { onRemoveHistory(historyQuery) },
-                            )
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Удалить",
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
                         },
                         label = { Text(historyQuery, maxLines = 1) },
                     )
@@ -419,7 +554,7 @@ private fun CatalogBrowseContent(
                         CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                     }
                 }
-                state.error != null && state.items.isEmpty() -> {
+                state.catalogError != null && state.items.isEmpty() -> {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -430,7 +565,7 @@ private fun CatalogBrowseContent(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Text(state.error, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(state.catalogError, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Button(onClick = onRefresh, shape = RoundedCornerShape(999.dp)) {
                                 Text("Повторить")
                             }
@@ -480,7 +615,11 @@ private fun CatalogBrowseContent(
                             key = { it.id },
                             contentType = { "catalog_grid_card" },
                         ) { anime ->
-                            CatalogGridCard(anime = anime, onClick = { onAnimeClick(anime.id) })
+                            CatalogGridCard(
+                                anime = anime,
+                                onClick = { onAnimeClick(anime.id) },
+                                onLongClick = { onAnimeLongClick(anime) },
+                            )
                         }
 
                         if (state.isLoadingMore) {
@@ -497,7 +636,7 @@ private fun CatalogBrowseContent(
                                     )
                                 }
                             }
-                        } else if (state.error != null && state.canLoadMore) {
+                        } else if (state.catalogError != null && state.canLoadMore) {
                             item(span = { GridItemSpan(maxLineSpan) }, key = "load_more_error") {
                                 Column(
                                     modifier = Modifier
@@ -507,7 +646,7 @@ private fun CatalogBrowseContent(
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Text(
-                                        text = state.error,
+                                        text = state.catalogError,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -534,6 +673,7 @@ private fun CatalogFilterBottomSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var draft by remember(initialFilter) { mutableStateOf(initialFilter) }
+    val filterYears = remember { (Year.now().value downTo 1980).toList() }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -657,7 +797,7 @@ private fun CatalogFilterBottomSheet(
                             label = { Text("Любой") },
                         )
                     }
-                    items(FILTER_YEARS) { year ->
+                    items(filterYears, key = { "fyear_$it" }) { year ->
                         FilterChip(
                             selected = draft.year == year,
                             onClick = { draft = draft.copy(year = if (draft.year == year) null else year) },
@@ -731,8 +871,10 @@ private fun ScheduleContent(
     selectedDay: Int,
     isLoading: Boolean,
     isRefreshing: Boolean,
+    scheduleError: String?,
     onSelectDay: (Int) -> Unit,
     onRefresh: () -> Unit,
+    onRetry: () -> Unit,
     onAnimeClick: (String) -> Unit,
 ) {
     val today = remember { LocalDate.now().dayOfWeek.value }
@@ -775,6 +917,30 @@ private fun ScheduleContent(
             if (isLoading && scheduleByDay.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                }
+                return@PullToRefreshBox
+            }
+
+            if (scheduleError != null && scheduleByDay.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = scheduleError,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Button(onClick = onRetry, shape = RoundedCornerShape(999.dp)) {
+                            Text("Повторить")
+                        }
+                    }
                 }
                 return@PullToRefreshBox
             }
@@ -867,10 +1033,12 @@ private fun ScheduleContent(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CatalogGridCard(
     anime: Anime,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
 ) {
     val context = LocalContext.current
     val posterRequest = remember(anime.posterUrl) {
@@ -882,7 +1050,10 @@ private fun CatalogGridCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Box(
@@ -907,7 +1078,7 @@ private fun CatalogGridCard(
                         .padding(6.dp),
                 ) {
                     Text(
-                        text = "ONGOING",
+                        text = "ОНГОИНГ",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                         color = Color.Black,
                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),

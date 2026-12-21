@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -32,14 +33,18 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,13 +60,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import coil3.compose.AsyncImage
 import com.aninya.core.database.dao.CollectionWithCountRow
+import com.aninya.core.designsystem.component.RatingPill
 import com.aninya.data.catalog.AnimeCharacterItem
+import java.util.Locale
 
 private val COLLECTION_EMOJIS = listOf("📁", "❤️", "🔥", "🌙", "👑", "🤝", "☕", "🎬")
 
 @Composable
 internal fun CharactersSeiyuuRail(
     characters: List<AnimeCharacterItem>,
+    onClickSeiyuu: (seiyuuName: String, personId: Long?) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     if (characters.isEmpty()) return
@@ -70,6 +78,10 @@ internal fun CharactersSeiyuuRail(
     selectedCharacter?.let { ch ->
         CharacterDetailDialog(
             character = ch,
+            onClickSeiyuu = { name, pid ->
+                selectedCharacter = null
+                onClickSeiyuu(name, pid)
+            },
             onDismiss = { selectedCharacter = null },
         )
     }
@@ -133,7 +145,10 @@ internal fun CharactersSeiyuuRail(
                                         .padding(6.dp)
                                         .size(34.dp)
                                         .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.surface),
+                                        .background(MaterialTheme.colorScheme.surface)
+                                        .clickable(enabled = !ch.seiyuuName.isNullOrBlank()) {
+                                            ch.seiyuuName?.let { onClickSeiyuu(it, ch.seiyuuId) }
+                                        },
                                 )
                             }
                         }
@@ -157,6 +172,11 @@ internal fun CharactersSeiyuuRail(
                                 },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = if (!ch.seiyuuName.isNullOrBlank()) {
+                                    Modifier.clickable { onClickSeiyuu(ch.seiyuuName!!, ch.seiyuuId) }
+                                } else {
+                                    Modifier
+                                },
                             )
                         }
                     }
@@ -169,6 +189,7 @@ internal fun CharactersSeiyuuRail(
 @Composable
 private fun CharacterDetailDialog(
     character: AnimeCharacterItem,
+    onClickSeiyuu: (seiyuuName: String, personId: Long?) -> Unit,
     onDismiss: () -> Unit,
 ) {
     Dialog(onDismissRequest = onDismiss) {
@@ -231,7 +252,11 @@ private fun CharacterDetailDialog(
                 if (!seiyuuName.isNullOrBlank()) {
                     HorizontalDivider()
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onClickSeiyuu(seiyuuName, character.seiyuuId) }
+                            .padding(vertical = 6.dp, horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -257,9 +282,12 @@ private fun CharacterDetailDialog(
                                 Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null)
                             }
                         }
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
                             Text(
-                                text = "Сэйю (JP)",
+                                text = "Сэйю (JP) • нажми для фильмографии",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
                             )
@@ -400,3 +428,139 @@ internal fun AnimeCollectionsDialog(
         }
     }
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun FilmographyBottomSheet(
+    state: FilmographySheetState,
+    onOpenAnime: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = state.title,
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = state.subtitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Закрыть")
+                }
+            }
+
+            when {
+                state.isLoading -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator()
+                    }
+                }
+                state.error != null && state.items.isEmpty() -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 28.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = state.error,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                else -> {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(420.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(state.items, key = { "filmo_${it.id}" }) { anime ->
+                            Card(
+                                onClick = {
+                                    onDismiss()
+                                    onOpenAnime(anime.id)
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    AsyncImage(
+                                        model = anime.posterUrl,
+                                        contentDescription = anime.titleRu,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(width = 52.dp, height = 74.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(
+                                            text = anime.titleRu,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        val meta = listOfNotNull(
+                                            anime.year?.toString(),
+                                            anime.episodesTotal?.let { "$it сер." },
+                                        ).joinToString(" • ")
+                                        if (meta.isNotBlank()) {
+                                            Text(
+                                                text = meta,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    anime.score?.let { sc ->
+                                        RatingPill(score = String.format(Locale.US, "%.1f", sc))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

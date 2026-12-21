@@ -1,10 +1,14 @@
 package com.aninya.app
 
+import android.content.Context
+import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aninya.app.updater.AppUpdateInfo
 import com.aninya.app.updater.AppUpdater
+import com.aninya.app.widget.AniNyaWidgetProvider
 import com.aninya.core.common.AppResult
+import com.aninya.core.database.dao.EpisodeProgressDao
 import com.aninya.core.database.dao.LibraryDao
 import com.aninya.core.datastore.SettingsRepository
 import com.aninya.core.model.Anime4kPreset
@@ -12,17 +16,25 @@ import com.aninya.core.model.DohProvider
 import com.aninya.core.model.MirrorProbeResult
 import com.aninya.core.model.NetworkSettings
 import com.aninya.core.model.ProxyConfig
+import com.aninya.core.model.ThemePalette
 import com.aninya.core.model.UserPreferences
 import com.aninya.core.network.MirrorConfigManager
+import com.aninya.data.catalog.CatalogRepository
 import com.aninya.data.tracker.MultiTrackerSyncCoordinator
 import com.aninya.data.tracker.ShikimoriAccount
 import com.aninya.data.tracker.ShikimoriSyncRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -32,6 +44,7 @@ data class UpdateUiState(
     val isDownloading: Boolean = false,
     val downloadProgress: Float = 0f,
     val availableUpdate: AppUpdateInfo? = null,
+    val isDialogVisible: Boolean = false,
     val statusMessage: String? = null,
 )
 
@@ -66,18 +79,34 @@ data class AppShellUiState(
 
 @HiltViewModel
 class AppShellViewModel @Inject constructor(
+    @ApplicationContext private val appContext: Context,
     private val settingsRepository: SettingsRepository,
     private val mirrorConfigManager: MirrorConfigManager,
     private val appUpdater: AppUpdater,
     private val shikimoriSyncRepository: ShikimoriSyncRepository,
     private val multiTrackerSyncCoordinator: MultiTrackerSyncCoordinator,
     private val libraryDao: LibraryDao,
+    private val episodeProgressDao: EpisodeProgressDao,
+    private val catalogRepository: CatalogRepository,
 ) : ViewModel() {
 
     private val probingState = MutableStateFlow(false)
     private val probeResults = MutableStateFlow<List<MirrorProbeResult>>(emptyList())
     private val updateState = MutableStateFlow(UpdateUiState(isSupported = appUpdater.isSupported))
     private val forceOnboarding = MutableStateFlow(false)
+
+    private var updateDownloadJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            episodeProgressDao.observeContinueWatching(limit = 1)
+                .drop(1)
+                .distinctUntilChanged()
+                .collect {
+                    AniNyaWidgetProvider.requestUpdate(appContext)
+                }
+        }
+    }
 
     private val profileSummaryFlow = combine(
         shikimoriSyncRepository.account,
@@ -132,6 +161,10 @@ class AppShellViewModel @Inject constructor(
         initialValue = AppShellUiState(updateState = UpdateUiState(isSupported = appUpdater.isSupported)),
     )
 
+    fun refreshWidget() {
+        AniNyaWidgetProvider.requestUpdate(appContext)
+    }
+
     fun completeOnboarding() {
         forceOnboarding.value = false
         viewModelScope.launch {
@@ -161,6 +194,24 @@ class AppShellViewModel @Inject constructor(
         }
     }
 
+    fun toggleTrueAmoledBlack(enabled: Boolean) {
+        viewModelScope.launch {
+            if (enabled) {
+                settingsRepository.updateUserPreferences {
+                    it.copy(oledDarkMode = true, trueAmoledBlack = true)
+                }
+            } else {
+                settingsRepository.setTrueAmoledBlack(false)
+            }
+        }
+    }
+
+    fun selectThemePalette(palette: ThemePalette) {
+        viewModelScope.launch {
+            settingsRepository.setThemePalette(palette)
+        }
+    }
+
     fun toggleDynamicPoster(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepository.setDynamicPosterTheme(enabled)
@@ -170,6 +221,36 @@ class AppShellViewModel @Inject constructor(
     fun selectAnime4k(preset: Anime4kPreset) {
         viewModelScope.launch {
             settingsRepository.setAnime4kPreset(preset)
+        }
+    }
+
+    fun toggleDeband(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setDebandEnabled(enabled)
+        }
+    }
+
+    fun setAudioBoostPercent(percent: Int) {
+        viewModelScope.launch {
+            settingsRepository.setAudioBoostPercent(percent)
+        }
+    }
+
+    fun toggleNightAudioMode(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setNightAudioMode(enabled)
+        }
+    }
+
+    fun toggleBackgroundAudio(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setBackgroundAudioEnabled(enabled)
+        }
+    }
+
+    fun toggleHideFillers(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setHideFillers(enabled)
         }
     }
 
@@ -197,6 +278,42 @@ class AppShellViewModel @Inject constructor(
         }
     }
 
+    fun toggleIncognitoMode(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setIncognitoMode(enabled)
+        }
+    }
+
+    fun toggleAppLock(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setAppLockEnabled(enabled)
+        }
+    }
+
+    fun toggleHideRecentPreview(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setHideRecentPreview(enabled)
+        }
+    }
+
+    fun openExternalAnime(
+        sourcePackage: String,
+        remoteUrl: String,
+        title: String,
+        posterUrl: String?,
+        onOpened: (String) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val animeId = catalogRepository.createOrOpenExternalAnime(
+                sourcePackage = sourcePackage,
+                remoteUrl = remoteUrl,
+                title = title,
+                posterUrl = posterUrl,
+            )
+            onOpened(animeId)
+        }
+    }
+
     fun checkForAppUpdates(repoOverride: String? = null) {
         if (!appUpdater.isSupported || updateState.value.isChecking) return
         val repo = (repoOverride?.takeIf { it.isNotBlank() }
@@ -204,38 +321,61 @@ class AppShellViewModel @Inject constructor(
             ?: BuildConfig.GITHUB_UPDATE_REPO).trim()
 
         if (repo.isBlank()) {
-            updateState.value = updateState.value.copy(
-                statusMessage = "Укажите GitHub-репозиторий (owner/repo) для проверки релизов",
-            )
+            updateState.update {
+                it.copy(statusMessage = "Укажите GitHub-репозиторий (owner/repo) для проверки релизов")
+            }
             return
         }
 
         viewModelScope.launch {
             settingsRepository.setGithubUpdateRepo(repo)
-            updateState.value = updateState.value.copy(
-                isChecking = true,
-                statusMessage = "Проверяем релизы $repo...",
-            )
+            updateState.update {
+                it.copy(
+                    isChecking = true,
+                    statusMessage = "Проверяем релизы $repo...",
+                )
+            }
             when (val res = appUpdater.checkForUpdate(repo, BuildConfig.VERSION_NAME)) {
                 is AppResult.Success -> {
                     val info = res.data
-                    updateState.value = updateState.value.copy(
-                        isChecking = false,
-                        availableUpdate = info,
-                        statusMessage = if (info == null) {
-                            "Установлена актуальная версия (${BuildConfig.VERSION_NAME})"
-                        } else {
-                            "Доступна версия ${info.versionTag} (${info.apkName})"
-                        },
-                    )
+                    updateState.update {
+                        it.copy(
+                            isChecking = false,
+                            availableUpdate = info,
+                            isDialogVisible = info != null,
+                            statusMessage = if (info == null) {
+                                "Установлена актуальная версия (${BuildConfig.VERSION_NAME})"
+                            } else {
+                                "Доступна версия ${info.versionTag} (${info.apkName})"
+                            },
+                        )
+                    }
                 }
                 is AppResult.Error -> {
-                    updateState.value = updateState.value.copy(
-                        isChecking = false,
-                        statusMessage = res.error.message,
-                    )
+                    updateState.update {
+                        it.copy(
+                            isChecking = false,
+                            statusMessage = res.error.message,
+                        )
+                    }
                 }
             }
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        updateState.update { it.copy(isDialogVisible = false) }
+    }
+
+    fun cancelUpdateDownload() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        updateState.update {
+            it.copy(
+                isDownloading = false,
+                downloadProgress = 0f,
+                statusMessage = "Загрузка обновления отменена",
+            )
         }
     }
 
@@ -243,26 +383,67 @@ class AppShellViewModel @Inject constructor(
         val update = updateState.value.availableUpdate ?: return
         if (!appUpdater.isSupported || updateState.value.isDownloading) return
 
-        viewModelScope.launch {
-            updateState.value = updateState.value.copy(
-                isDownloading = true,
-                downloadProgress = 0f,
-                statusMessage = "Скачивание ${update.apkName}...",
-            )
-            val result = appUpdater.downloadAndInstall(update) { done, total ->
-                val progress = if (total > 0L) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
-                updateState.value = updateState.value.copy(downloadProgress = progress)
+        updateDownloadJob?.cancel()
+        updateDownloadJob = viewModelScope.launch {
+            updateState.update {
+                it.copy(
+                    isDownloading = true,
+                    downloadProgress = 0f,
+                    statusMessage = "Подготовка ${update.apkName}...",
+                )
             }
-            updateState.value = when (result) {
-                is AppResult.Success -> updateState.value.copy(
-                    isDownloading = false,
-                    downloadProgress = 1f,
-                    statusMessage = "SHA-256 проверен — открыт системный установщик",
-                )
-                is AppResult.Error -> updateState.value.copy(
-                    isDownloading = false,
-                    statusMessage = result.error.message,
-                )
+            var lastEmitMs = 0L
+            var lastEmitPct = -1
+
+            try {
+                val result = appUpdater.downloadAndInstall(update) { done, total ->
+                    val progress = if (total > 0L) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                    val pct = (progress * 100f).toInt().coerceIn(0, 100)
+                    val now = SystemClock.elapsedRealtime()
+                    val shouldEmit = lastEmitMs == 0L ||
+                        (now - lastEmitMs) >= 250L ||
+                        (pct - lastEmitPct) >= 2 ||
+                        pct >= 100
+                    if (shouldEmit) {
+                        lastEmitMs = now
+                        lastEmitPct = pct
+                        updateState.update {
+                            it.copy(
+                                downloadProgress = progress,
+                                statusMessage = if (pct >= 100) {
+                                    "Проверка SHA-256 и запуск установщика..."
+                                } else {
+                                    "Скачивание ${update.apkName}: $pct%"
+                                },
+                            )
+                        }
+                    }
+                }
+                updateState.update { current ->
+                    when (result) {
+                        is AppResult.Success -> current.copy(
+                            isDownloading = false,
+                            downloadProgress = 1f,
+                            isDialogVisible = false,
+                            statusMessage = "SHA-256 проверен — открыт системный установщик",
+                        )
+                        is AppResult.Error -> current.copy(
+                            isDownloading = false,
+                            statusMessage = result.error.message,
+                        )
+                    }
+                }
+            } catch (ce: CancellationException) {
+                updateState.update {
+                    it.copy(
+                        isDownloading = false,
+                        downloadProgress = 0f,
+                        statusMessage = "Загрузка обновления отменена",
+                    )
+                }
+                throw ce
+            } finally {
+                updateDownloadJob = null
             }
         }
     }

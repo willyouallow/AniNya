@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [ main, develop ]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
@@ -22,19 +26,8 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run All Unit Tests (10 suites)
-        run: >
-          ./gradlew
-          :core:common:testDebugUnitTest
-          :core:network:testDebugUnitTest
-          :core:player:testDebugUnitTest
-          :provider:api:testDebugUnitTest
-          :provider:aniyomi-bridge:testDebugUnitTest
-          :data:catalog:testDebugUnitTest
-          :data:skip:testDebugUnitTest
-          :data:tracker:testDebugUnitTest
-          :data:download:testDebugUnitTest
-          :app:testFullDebugUnitTest
+      - name: Run All Unit Tests
+        run: ./gradlew testDebugUnitTest :app:testFullDebugUnitTest
 
       - name: Assemble Full & Store Debug APKs
         run: ./gradlew assembleFullDebug assembleStoreDebug -PaninyaGithubRepo="${{ github.repository }}"

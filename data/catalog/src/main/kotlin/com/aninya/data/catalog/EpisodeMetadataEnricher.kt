@@ -37,6 +37,7 @@ object EpisodeMetadataEnricher {
         // а расширение нумерует сезон с 1 (1..13), автоматически вычисляем сдвиг.
         val seasonShift = computeSeasonShift(episodes, previews)
         val fallbackDurationSec = extras.episodeDurationMin?.takeIf { it > 0 }?.times(60)
+        val jikanByNum = extras.jikanEpisodes
 
         return episodes.map { ep ->
             val builtIn = builtInByNumber[ep.number]
@@ -45,6 +46,7 @@ object EpisodeMetadataEnricher {
             } else {
                 previewByNum[ep.number]
             }
+            val jikan = jikanByNum[ep.number]
             val shikiShot = pickScreenshotForEpisode(ep.number, extras.screenshots)
 
             val resolvedPreview = ep.previewUrl?.takeIf { it.isNotBlank() }
@@ -57,6 +59,7 @@ object EpisodeMetadataEnricher {
                 extTitle != null && !isGenericEpisodeTitle(extTitle) -> extTitle
                 else -> builtIn?.title?.trim()?.takeIf { it.isNotBlank() && !isGenericEpisodeTitle(it) }
                     ?: aniPreview?.title?.trim()?.takeIf { it.isNotBlank() && !isGenericEpisodeTitle(it) }
+                    ?: jikan?.title?.trim()?.takeIf { it.isNotBlank() && !isGenericEpisodeTitle(it) }
             }
 
             val resolvedDuration = ep.durationSeconds?.takeIf { it > 0 }
@@ -71,6 +74,8 @@ object EpisodeMetadataEnricher {
                 openingEndSec = ep.openingEndSec ?: builtIn?.openingEndSec,
                 endingStartSec = ep.endingStartSec ?: builtIn?.endingStartSec,
                 endingEndSec = ep.endingEndSec ?: builtIn?.endingEndSec,
+                isFiller = ep.isFiller || (builtIn?.isFiller == true) || (jikan?.isFiller == true),
+                isRecap = ep.isRecap || (builtIn?.isRecap == true) || (jikan?.isRecap == true),
             )
         }
     }
@@ -102,7 +107,16 @@ object EpisodeMetadataEnricher {
         val alMin = previews.minOf { it.episodeNumber }
         val alMax = previews.maxOf { it.episodeNumber }
         val alSpan = alMax - alMin + 1
-        return if (epMin == 1 && alMin > 1 && epMax <= alSpan + 2) {
+        // Требуем alMin > 2, чтобы отсутствие 1–2 серии в AniList не вызывало ложный сдвиг,
+        // а также проверяем, что верхняя граница и плотность соответствуют сдвинутому сезону.
+        val minRequiredPreviews = (episodes.size / 2).coerceAtLeast(1)
+        return if (
+            epMin == 1 &&
+            alMin > 2 &&
+            alMax > epMax &&
+            epMax <= alSpan + 2 &&
+            previews.size >= minRequiredPreviews
+        ) {
             alMin - 1
         } else {
             0

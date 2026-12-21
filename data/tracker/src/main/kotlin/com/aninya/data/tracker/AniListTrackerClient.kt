@@ -34,6 +34,11 @@ data class RemoteAnimeRate(
     val episodes: Int,
     val score: Int,
     val updatedAtMs: Long,
+    val rewatchCount: Int = 0,
+    val userNote: String? = null,
+    val title: String? = null,
+    val posterUrl: String? = null,
+    val episodesTotal: Int? = null,
 )
 
 @Serializable
@@ -84,6 +89,8 @@ private data class AniListEntryDto(
     val status: String? = null,
     val score: Double = 0.0,
     val progress: Int = 0,
+    val repeat: Int = 0,
+    val notes: String? = null,
     val updatedAt: Long = 0L,
     val media: AniListMediaRefDto? = null,
 )
@@ -92,6 +99,20 @@ private data class AniListEntryDto(
 private data class AniListMediaRefDto(
     val id: Long = 0L,
     val idMal: Long? = null,
+    val episodes: Int? = null,
+    val title: AniListTitleDto? = null,
+    val coverImage: AniListCoverImageDto? = null,
+)
+
+@Serializable
+private data class AniListTitleDto(
+    val romaji: String? = null,
+    val english: String? = null,
+)
+
+@Serializable
+private data class AniListCoverImageDto(
+    val large: String? = null,
 )
 
 @Serializable
@@ -105,7 +126,7 @@ private data class AniListMediaResolveData(
 )
 
 /**
- * Клиент трекера **AniList** (OAuth 2.0 Implicit Grant + GraphQL API v2).
+ * Клиент трекера **AniList** (OAuth 2.0 Implicit Grant с CSRF `state` + GraphQL API v2).
  * Токен хранится в зашифрованном `SecureTokenStore` (Android Keystore AES-256-GCM).
  */
 @Singleton
@@ -116,11 +137,17 @@ class AniListTrackerClient @Inject constructor(
     private val json: Json,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
+    @Volatile
+    private var pendingOAuthState: String? = null
+
     val hasBuiltInClientId: Boolean
         get() = oauthConfig.isConfigured
 
+    fun getCustomClientId(): String =
+        secureTokenStore.getSecret(KEY_CLIENT_ID).orEmpty().trim()
+
     fun getClientId(): String =
-        secureTokenStore.getSecret(KEY_CLIENT_ID)?.takeIf { it.isNotBlank() }
+        getCustomClientId().takeIf { it.isNotBlank() }
             ?: oauthConfig.defaultClientId.trim()
 
     fun saveClientId(clientId: String) {
@@ -141,10 +168,28 @@ class AniListTrackerClient @Inject constructor(
 
     fun buildAuthorizeUrl(clientId: String): String {
         val effective = clientId.trim().ifBlank { getClientId() }
-        return "https://anilist.co/api/v2/oauth/authorize?client_id=$effective&response_type=token"
+        val state = ShikimoriClient.generateOAuthState()
+        pendingOAuthState = state
+        secureTokenStore.putSecret(KEY_OAUTH_STATE, state)
+        return "https://anilist.co/api/v2/oauth/authorize?client_id=$effective&response_type=token&state=$state"
     }
 
-    suspend fun completeTokenLogin(rawTokenOrUri: String): AppResult<TrackerAccount> = withContext(ioDispatcher) {
+    suspend fun completeTokenLogin(
+        rawTokenOrUri: String,
+        state: String? = null,
+    ): AppResult<TrackerAccount> = withContext(ioDispatcher) {
+        val oauthError = ShikimoriClient.extractOAuthError(rawTokenOrUri)
+        if (oauthError != null) {
+            return@withContext AppResult.Error(AppError.Unauthorized("Авторизация AniList отклонена: $oauthError"))
+        }
+        val receivedState = state?.takeIf { it.isNotBlank() }
+            ?: ShikimoriClient.extractQueryParam(rawTokenOrUri, "state")
+        if (!receivedState.isNullOrBlank()) {
+            val expected = pendingOAuthState ?: secureTokenStore.getSecret(KEY_OAUTH_STATE)
+            if (expected.isNullOrBlank() || expected != receivedState.trim()) {
+                return@withContext AppResult.Error(AppError.Unauthorized("Ошибка проверки OAuth state AniList (CSRF). Попробуйте снова."))
+            }
+        }
         val token = extractAccessToken(rawTokenOrUri)
             ?: return@withContext AppResult.Error(AppError.Unauthorized("Некорректный access_token AniList"))
         secureTokenStore.putSecret(KEY_ACCESS_TOKEN, token)
@@ -154,6 +199,8 @@ class AniListTrackerClient @Inject constructor(
                 viewer
             }
             is AppResult.Success -> {
+                pendingOAuthState = null
+                secureTokenStore.removeSecret(KEY_OAUTH_STATE)
                 val acc = viewer.data
                 secureTokenStore.putSecret(KEY_USER_ID, acc.userId.toString())
                 secureTokenStore.putSecret(KEY_USERNAME, acc.username)
@@ -164,7 +211,8 @@ class AniListTrackerClient @Inject constructor(
     }
 
     fun logout() {
-        listOf(KEY_ACCESS_TOKEN, KEY_USER_ID, KEY_USERNAME, KEY_AVATAR).forEach {
+        pendingOAuthState = null
+        listOf(KEY_ACCESS_TOKEN, KEY_USER_ID, KEY_USERNAME, KEY_AVATAR, KEY_OAUTH_STATE).forEach {
             secureTokenStore.removeSecret(it)
         }
     }
@@ -180,8 +228,16 @@ class AniListTrackerClient @Inject constructor(
                     status
                     score(format: POINT_10)
                     progress
+                    repeat
+                    notes
                     updatedAt
-                    media { id idMal }
+                    media {
+                      id
+                      idMal
+                      episodes
+                      title { romaji english }
+                      coverImage { large }
+                    }
                   }
                 }
               }
@@ -203,6 +259,12 @@ class AniListTrackerClient @Inject constructor(
                             episodes = entry.progress.coerceAtLeast(0),
                             score = entry.score.toInt().coerceIn(0, 10),
                             updatedAtMs = entry.updatedAt * 1000L,
+                            rewatchCount = entry.repeat.coerceAtLeast(0),
+                            userNote = entry.notes?.takeIf { it.isNotBlank() },
+                            title = media.title?.english?.takeIf { it.isNotBlank() }
+                                ?: media.title?.romaji?.takeIf { it.isNotBlank() },
+                            posterUrl = media.coverImage?.large,
+                            episodesTotal = media.episodes,
                         )
                     }
                     .distinctBy { it.anilistId ?: it.malId }
@@ -219,6 +281,8 @@ class AniListTrackerClient @Inject constructor(
         status: WatchStatus,
         episodes: Int,
         score: Int,
+        rewatchCount: Int = 0,
+        userNote: String? = null,
     ): AppResult<Unit> = withContext(ioDispatcher) {
         val token = secureTokenStore.getSecret(KEY_ACCESS_TOKEN)
             ?: return@withContext AppResult.Error(AppError.Unauthorized("Войдите в AniList"))
@@ -226,19 +290,45 @@ class AniListTrackerClient @Inject constructor(
             ?: malId?.takeIf { it > 0L }?.let { resolveMediaIdByMalId(it, token) }
             ?: return@withContext AppResult.Error(AppError.Unknown("Не найден AniList ID для синхронизации"))
 
-        val mutation = """
-            mutation (${'$'}mediaId: Int, ${'$'}status: MediaListStatus, ${'$'}progress: Int, ${'$'}scoreRaw: Int) {
-              SaveMediaListEntry(mediaId: ${'$'}mediaId, status: ${'$'}status, progress: ${'$'}progress, scoreRaw: ${'$'}scoreRaw) {
-                id
-              }
-            }
-        """.trimIndent()
+        val varDecls = mutableListOf(
+            "\$mediaId: Int",
+            "\$status: MediaListStatus",
+            "\$progress: Int",
+        )
+        val argAssigns = mutableListOf(
+            "mediaId: \$mediaId",
+            "status: \$status",
+            "progress: \$progress",
+        )
         val vars = buildJsonObject {
             put("mediaId", targetMediaId)
             put("status", status.toAniListStatus())
             put("progress", episodes.coerceAtLeast(0))
-            put("scoreRaw", score.coerceIn(0, 10) * 10)
+            // Не перетираем удалённую оценку нулём, если локальная оценка не задана.
+            if (score in 1..10) {
+                varDecls += "\$scoreRaw: Int"
+                argAssigns += "scoreRaw: \$scoreRaw"
+                put("scoreRaw", score * 10)
+            }
+            if (rewatchCount > 0) {
+                varDecls += "\$repeat: Int"
+                argAssigns += "repeat: \$repeat"
+                put("repeat", rewatchCount)
+            }
+            if (userNote != null) {
+                varDecls += "\$notes: String"
+                argAssigns += "notes: \$notes"
+                put("notes", userNote)
+            }
         }
+
+        val mutation = """
+            mutation (${varDecls.joinToString(", ")}) {
+              SaveMediaListEntry(${argAssigns.joinToString(", ")}) {
+                id
+              }
+            }
+        """.trimIndent()
         when (val res = executeGraphQl(mutation, vars, token)) {
             is AppResult.Error -> res
             is AppResult.Success -> AppResult.Success(Unit)
@@ -350,13 +440,23 @@ class AniListTrackerClient @Inject constructor(
         private const val KEY_USER_ID = "anilist_user_id"
         private const val KEY_USERNAME = "anilist_username"
         private const val KEY_AVATAR = "anilist_avatar"
+        private const val KEY_OAUTH_STATE = "anilist_oauth_state"
 
         internal fun extractAccessToken(raw: String): String? {
             val trimmed = raw.trim()
             if (trimmed.isBlank()) return null
-            val regex = Regex("access_token=([^&\\s]+)")
+            // Отклоняем OAuth error-колбэки (?error=access_denied и т.п.)
+            if (ShikimoriClient.extractOAuthError(trimmed) != null) return null
+            val regex = Regex("(?:^|[?&#])access_token=([^&#\\s]+)")
             val fromUri = regex.find(trimmed)?.groupValues?.getOrNull(1)
-            return (fromUri ?: trimmed).takeIf { it.length >= 12 && !it.contains(' ') }
+            if (fromUri != null) {
+                return fromUri.takeIf { it.length >= 12 && !it.contains(' ') }
+            }
+            // Если это URI или query/fragment-строка без access_token — НЕ принимаем её как сырой токен!
+            if (trimmed.contains("://") || trimmed.contains('?') || trimmed.contains('#') || trimmed.contains('&') || trimmed.contains('=')) {
+                return null
+            }
+            return trimmed.takeIf { it.length >= 12 && !it.contains(' ') }
         }
 
         internal fun WatchStatus.toAniListStatus(): String = when (this) {
@@ -377,3 +477,4 @@ class AniListTrackerClient @Inject constructor(
         }
     }
 }
+

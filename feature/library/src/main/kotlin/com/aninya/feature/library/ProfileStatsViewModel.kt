@@ -3,6 +3,7 @@ package com.aninya.feature.library
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aninya.core.common.AppResult
+import com.aninya.core.common.DefaultDispatcher
 import com.aninya.core.database.dao.AnimeDao
 import com.aninya.core.database.dao.EpisodeProgressDao
 import com.aninya.core.database.dao.LibraryDao
@@ -11,10 +12,12 @@ import com.aninya.data.tracker.MultiTrackerSyncCoordinator
 import com.aninya.data.tracker.ShikimoriAccount
 import com.aninya.data.tracker.ShikimoriSyncRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -70,6 +73,7 @@ class ProfileStatsViewModel @Inject constructor(
     private val multiTrackerSyncCoordinator: MultiTrackerSyncCoordinator,
     private val animePassportGenerator: AnimePassportGenerator,
     private val json: Json,
+    @DefaultDispatcher private val defaultDispatcher: CoroutineDispatcher,
 ) : ViewModel() {
 
     private val isSyncing = MutableStateFlow(false)
@@ -121,10 +125,7 @@ class ProfileStatsViewModel @Inject constructor(
             scored.map { it.score }.average().toFloat()
         } else null
 
-        val animeById = entries.map { it.animeId }
-            .distinct()
-            .chunked(400)
-            .flatMap { animeDao.getByIds(it) }
+        val animeById = animeDao.getByIds(entries.map { it.animeId }.distinct())
             .associateBy { it.id }
 
         val genreFreq = LinkedHashMap<String, Int>()
@@ -204,11 +205,13 @@ class ProfileStatsViewModel @Inject constructor(
             archetype = archetype,
             watchHistory = history,
         )
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = ProfileStatsUiState(),
-    )
+    }
+        .flowOn(defaultDispatcher)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = ProfileStatsUiState(),
+        )
 
     fun syncNow() {
         if (isSyncing.value) return

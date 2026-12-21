@@ -21,6 +21,11 @@ data class ContinueWatchingRow(
     @Embedded(prefix = "ep_") val progress: EpisodeProgressEntity,
 )
 
+data class LibraryWithAnimeRow(
+    @Embedded(prefix = "lib_") val entry: LibraryEntryEntity,
+    @Embedded(prefix = "anime_") val anime: AnimeEntity?,
+)
+
 @Dao
 interface AnimeDao {
     @Upsert
@@ -48,7 +53,14 @@ interface AnimeDao {
     suspend fun getByAnilistId(anilistId: Long): AnimeEntity?
 
     @Query("SELECT * FROM anime_cache WHERE id IN (:ids)")
-    suspend fun getByIds(ids: List<String>): List<AnimeEntity>
+    suspend fun getByIdsRaw(ids: List<String>): List<AnimeEntity>
+
+    suspend fun getByIds(ids: List<String>): List<AnimeEntity> {
+        val unique = ids.distinct()
+        if (unique.isEmpty()) return emptyList()
+        if (unique.size <= 500) return getByIdsRaw(unique)
+        return unique.chunked(500).flatMap { getByIdsRaw(it) }
+    }
 
     @Query("SELECT * FROM anime_cache")
     suspend fun getAll(): List<AnimeEntity>
@@ -101,11 +113,39 @@ interface LibraryDao {
     @Query("SELECT * FROM library_entry WHERE status = :status ORDER BY updatedAt DESC")
     fun observeByStatus(status: WatchStatus): Flow<List<LibraryEntryEntity>>
 
+    @Query(
+        """
+        SELECT
+            le.animeId AS lib_animeId, le.status AS lib_status, le.score AS lib_score,
+            le.watchedEpisodesCount AS lib_watchedEpisodesCount,
+            le.preferredProviderId AS lib_preferredProviderId, le.preferredVoiceover AS lib_preferredVoiceover,
+            le.notifyNewEpisodes AS lib_notifyNewEpisodes, le.lastNotifiedEpisode AS lib_lastNotifiedEpisode,
+            le.rewatchCount AS lib_rewatchCount, le.userNote AS lib_userNote, le.updatedAt AS lib_updatedAt,
+            a.id AS anime_id, a.shikimoriId AS anime_shikimoriId, a.malId AS anime_malId,
+            a.anilistId AS anime_anilistId, a.anilibertyId AS anime_anilibertyId,
+            a.titleRu AS anime_titleRu, a.titleEn AS anime_titleEn, a.titleRomaji AS anime_titleRomaji,
+            a.synonymsJson AS anime_synonymsJson, a.description AS anime_description,
+            a.posterUrl AS anime_posterUrl, a.bannerUrl AS anime_bannerUrl,
+            a.episodesTotal AS anime_episodesTotal, a.episodesAired AS anime_episodesAired,
+            a.status AS anime_status, a.kind AS anime_kind, a.year AS anime_year,
+            a.score AS anime_score, a.genresJson AS anime_genresJson,
+            a.seedColorArgb AS anime_seedColorArgb, a.updatedAt AS anime_updatedAt
+        FROM library_entry le
+        LEFT JOIN anime_cache a ON a.id = le.animeId
+        WHERE le.status = :status
+        ORDER BY le.updatedAt DESC
+        """,
+    )
+    fun observeWithAnimeByStatus(status: WatchStatus): Flow<List<LibraryWithAnimeRow>>
+
     @Query("SELECT * FROM library_entry WHERE status = 'WATCHING' AND notifyNewEpisodes = 1")
     suspend fun getNotificationCandidates(): List<LibraryEntryEntity>
 
     @Query("UPDATE library_entry SET lastNotifiedEpisode = :episodeNumber WHERE animeId = :animeId")
     suspend fun updateLastNotifiedEpisode(animeId: String, episodeNumber: Int)
+
+    @Query("UPDATE library_entry SET notifyNewEpisodes = :enabled WHERE animeId = :animeId")
+    suspend fun updateNotifyNewEpisodes(animeId: String, enabled: Boolean)
 }
 
 @Dao
@@ -210,6 +250,12 @@ interface SourceMappingDao {
 
     @Query("SELECT * FROM source_title_mapping WHERE animeId = :animeId")
     fun observeMappings(animeId: String): Flow<List<SourceTitleMappingEntity>>
+
+    @Query("DELETE FROM source_title_mapping WHERE animeId = :animeId AND providerId = :providerId")
+    suspend fun deleteMapping(animeId: String, providerId: String)
+
+    @Query("DELETE FROM source_title_mapping WHERE providerId = :providerId")
+    suspend fun deleteByProvider(providerId: String)
 }
 
 @Dao
@@ -220,8 +266,17 @@ interface SyncQueueDao {
     @Query("SELECT COUNT(*) FROM sync_queue WHERE retryCount < :maxRetries")
     fun observePendingCount(maxRetries: Int = 5): Flow<Int>
 
+    @Query("SELECT COUNT(*) FROM sync_queue WHERE tracker = :tracker AND retryCount < :maxRetries")
+    fun observePendingCountByTracker(tracker: String, maxRetries: Int = 5): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM sync_queue WHERE retryCount >= :maxRetries")
+    fun observeFailedCount(maxRetries: Int = 5): Flow<Int>
+
+    @Query("UPDATE sync_queue SET retryCount = 0 WHERE retryCount >= :maxRetries")
+    suspend fun resetFailedRetries(maxRetries: Int = 5)
+
     @Query("SELECT * FROM sync_queue WHERE tracker = :tracker AND retryCount < :maxRetries ORDER BY createdAt ASC LIMIT :limit")
-    suspend fun peekBatch(tracker: String, limit: Int = 30, maxRetries: Int = 5): List<SyncQueueEntity>
+    suspend fun peekBatch(tracker: String, limit: Int = 50, maxRetries: Int = 5): List<SyncQueueEntity>
 
     @Query("DELETE FROM sync_queue WHERE id IN (:ids)")
     suspend fun deleteByIds(ids: List<Long>)

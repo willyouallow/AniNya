@@ -1,6 +1,7 @@
 package com.aninya.data.download
 
 import android.content.Context
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
@@ -24,6 +25,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -43,8 +46,8 @@ data class DownloadEntryUi(
 )
 
 /**
- * Управляет очередью офлайн-загрузок, паузой/возобновлением, локальным офлайн-фоллбэком
- * и Smart Auto-Download (фоновая подкачка следующих N серий + автоудаление просмотренных).
+ * Управляет очередью офлайн-загрузок (2 параллельных канала `aninya_dl_lane_0` / `aninya_dl_lane_1`),
+ * паузой/возобновлением, локальным офлайн-фоллбэком и Smart Auto-Download.
  */
 @Singleton
 class DownloadRepository @Inject constructor(
@@ -55,6 +58,8 @@ class DownloadRepository @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val json: Json,
 ) {
+    private val laneCounter = AtomicInteger(0)
+
     private val workManager: WorkManager
         get() = WorkManager.getInstance(context)
 
@@ -84,9 +89,20 @@ class DownloadRepository @Inject constructor(
             }
         }
 
-    fun observeDownloadsForAnime(animeId: String): Flow<Map<Int, DownloadEntryEntity>> =
+    /**
+     * Наблюдает статусы загрузок по сериям для указанного аниме.
+     * Если для серии существует несколько озвучек, приоритет отдаётся `COMPLETED`,
+     * затем активным загрузкам (`DOWNLOADING`/`MUXING`/`QUEUED`) и совпадению `preferredVoiceover`.
+     */
+    fun observeDownloadsForAnime(
+        animeId: String,
+        preferredVoiceover: String? = null,
+    ): Flow<Map<Int, DownloadEntryEntity>> =
         downloadDao.observeForAnime(animeId).map { list ->
-            list.associateBy { it.episodeNumber }
+            list.groupBy { it.episodeNumber }
+                .mapValues { (_, candidates) ->
+                    selectBestDownloadEntry(candidates, preferredVoiceover)
+                }
         }
 
     /**
@@ -129,6 +145,7 @@ class DownloadRepository @Inject constructor(
         providerId: String,
         voiceover: String,
         wifiOnly: Boolean? = null,
+        preferredQuality: Int? = null,
     ): AppResult<Unit> {
         val streamsRes = catalogRepository.loadStreamsForEpisode(
             anime = anime,
@@ -137,7 +154,7 @@ class DownloadRepository @Inject constructor(
             voiceover = voiceover,
         )
         if (streamsRes is AppResult.Error) return streamsRes
-        val stream = (streamsRes as AppResult.Success).data.firstOrNull()
+        val stream = selectStreamForQuality((streamsRes as AppResult.Success).data, preferredQuality)
             ?: return AppResult.Error(AppError.ProviderUnavailable(providerId, "Нет доступных потоков для скачивания серии #$episodeNumber"))
 
         return enqueueStreamDownload(
@@ -146,7 +163,46 @@ class DownloadRepository @Inject constructor(
             episodeNumber = episodeNumber,
             stream = stream,
             wifiOnly = wifiOnly ?: settingsRepository.userPreferences.first().autoDownloadWifiOnly,
+            preferredQuality = preferredQuality,
         )
+    }
+
+    suspend fun enqueueAllEpisodes(
+        anime: Anime,
+        episodeNumbers: List<Int>,
+        providerId: String,
+        voiceover: String,
+        wifiOnly: Boolean? = null,
+        preferredQuality: Int? = null,
+    ): Int {
+        val effectiveWifiOnly = wifiOnly ?: settingsRepository.userPreferences.first().autoDownloadWifiOnly
+        var queued = 0
+        for (epNumber in episodeNumbers.distinct().sorted()) {
+            val existing = downloadDao.getEntry(anime.id, epNumber, voiceover)
+            if (
+                existing != null &&
+                (
+                    existing.status == DownloadStatus.COMPLETED ||
+                        existing.status == DownloadStatus.DOWNLOADING ||
+                        existing.status == DownloadStatus.MUXING ||
+                        existing.status == DownloadStatus.QUEUED
+                    )
+            ) {
+                continue
+            }
+            val res = enqueueEpisodeDownload(
+                anime = anime,
+                episodeNumber = epNumber,
+                providerId = providerId,
+                voiceover = voiceover,
+                wifiOnly = effectiveWifiOnly,
+                preferredQuality = preferredQuality,
+            )
+            if (res is AppResult.Success) {
+                queued++
+            }
+        }
+        return queued
     }
 
     suspend fun enqueueStreamDownload(
@@ -155,19 +211,32 @@ class DownloadRepository @Inject constructor(
         episodeNumber: Int,
         stream: VideoStream,
         wifiOnly: Boolean = false,
+        preferredQuality: Int? = null,
     ): AppResult<Unit> {
         val voiceover = stream.voiceover.ifBlank { "AniLiberty" }
+        val displayQuality = if (preferredQuality != null && stream.quality.equals("Auto", ignoreCase = true)) {
+            "${preferredQuality}p"
+        } else {
+            stream.quality
+        }
+        val prev = downloadDao.getEntry(animeId, episodeNumber, voiceover)
+        val initialProgress = if (prev != null && prev.status == DownloadStatus.PAUSED && prev.quality == displayQuality) {
+            prev.progress
+        } else {
+            0f
+        }
+
         downloadDao.upsert(
             DownloadEntryEntity(
                 animeId = animeId,
                 episodeNumber = episodeNumber,
                 providerId = stream.providerId,
                 voiceover = voiceover,
-                quality = stream.quality,
+                quality = displayQuality,
                 localFilePath = null,
                 status = DownloadStatus.QUEUED,
-                progress = 0f,
-                totalBytes = 0L,
+                progress = initialProgress,
+                totalBytes = prev?.totalBytes ?: 0L,
                 updatedAt = System.currentTimeMillis(),
             ),
         )
@@ -178,39 +247,46 @@ class DownloadRepository @Inject constructor(
             .putInt(DownloadEpisodeWorker.KEY_EPISODE_NUMBER, episodeNumber)
             .putString(DownloadEpisodeWorker.KEY_PROVIDER_ID, stream.providerId)
             .putString(DownloadEpisodeWorker.KEY_VOICEOVER, voiceover)
-            .putString(DownloadEpisodeWorker.KEY_QUALITY, stream.quality)
+            .putString(DownloadEpisodeWorker.KEY_QUALITY, displayQuality)
             .putString(DownloadEpisodeWorker.KEY_STREAM_URL, stream.url)
             .putString(DownloadEpisodeWorker.KEY_HEADERS_JSON, json.encodeToString(stream.headers))
             .putString(DownloadEpisodeWorker.KEY_SUBTITLE_URL, stream.subtitleTrackUrls.firstOrNull()?.url)
             .putString(DownloadEpisodeWorker.KEY_AUDIO_URL, stream.audioTrackUrls.firstOrNull()?.url)
+            .putInt(DownloadEpisodeWorker.KEY_PREFERRED_QUALITY, preferredQuality ?: 0)
             .build()
 
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+            .setRequiresStorageNotLow(true)
             .build()
 
-        val workName = uniqueWorkName(animeId, episodeNumber, voiceover)
         val request = OneTimeWorkRequestBuilder<DownloadEpisodeWorker>()
             .setInputData(input)
             .setConstraints(constraints)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15L, TimeUnit.SECONDS)
             .addTag("download:$animeId")
+            .addTag(uniqueWorkName(animeId, episodeNumber, voiceover))
             .build()
 
-        workManager.enqueueUniqueWork(workName, ExistingWorkPolicy.REPLACE, request)
+        val laneName = DOWNLOAD_LANES[Math.floorMod(laneCounter.getAndIncrement(), DOWNLOAD_LANES.size)]
+        workManager.enqueueUniqueWork(laneName, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
         return AppResult.Success(Unit)
     }
 
     suspend fun pauseDownload(animeId: String, episodeNumber: Int, voiceover: String) {
-        workManager.cancelUniqueWork(uniqueWorkName(animeId, episodeNumber, voiceover))
-        val existing = downloadDao.getEntry(animeId, episodeNumber, voiceover) ?: return
-        if (existing.status != DownloadStatus.COMPLETED) {
+        val existing = downloadDao.getEntry(animeId, episodeNumber, voiceover)
+        if (existing != null && existing.status != DownloadStatus.COMPLETED) {
             downloadDao.upsert(
                 existing.copy(status = DownloadStatus.PAUSED, updatedAt = System.currentTimeMillis()),
             )
         }
+        DownloadCancelRegistry.cancel(DownloadCancelRegistry.key(animeId, episodeNumber, voiceover))
+        workManager.cancelUniqueWork(uniqueWorkName(animeId, episodeNumber, voiceover))
     }
 
     suspend fun resumeDownload(animeId: String, episodeNumber: Int, providerId: String, voiceover: String): AppResult<Unit> {
+        val existing = downloadDao.getEntry(animeId, episodeNumber, voiceover)
+        val savedQuality = existing?.quality?.let(::parseQualityHeight)
         val details = catalogRepository.loadAnimeDetails(animeId)
         val anime = when (details) {
             is AppResult.Success -> details.data.anime
@@ -222,12 +298,17 @@ class DownloadRepository @Inject constructor(
             providerId = providerId,
             voiceover = voiceover,
             wifiOnly = false,
+            preferredQuality = savedQuality,
         )
     }
 
     suspend fun deleteDownload(animeId: String, episodeNumber: Int, voiceover: String) {
-        workManager.cancelUniqueWork(uniqueWorkName(animeId, episodeNumber, voiceover))
         val existing = downloadDao.getEntry(animeId, episodeNumber, voiceover)
+        // Удаляем запись из БД ДО отмены воркера, чтобы catch/finally никогда не воскресил строку.
+        downloadDao.delete(animeId, episodeNumber, voiceover)
+        DownloadCancelRegistry.cancel(DownloadCancelRegistry.key(animeId, episodeNumber, voiceover))
+        workManager.cancelUniqueWork(uniqueWorkName(animeId, episodeNumber, voiceover))
+
         existing?.localFilePath?.let { path ->
             runCatching {
                 val f = File(path)
@@ -243,18 +324,56 @@ class DownloadRepository @Inject constructor(
                 }
             }
         }
-        val safeBase = "${animeId.replace(Regex("[^a-zA-Z0-9_-]"), "_")}_ep${episodeNumber}_${voiceover.replace(Regex("[^a-zA-Z0-9а-яА-Я_-]"), "_")}"
+
+        val basePrefix = DownloadEpisodeWorker.safeBasePrefix(animeId, episodeNumber, voiceover)
         val downloadsRoot = File(context.filesDir, "downloads")
-        val tempDir = File(downloadsRoot, ".tmp_$safeBase")
-        if (tempDir.exists()) runCatching { tempDir.deleteRecursively() }
-        val bundleDir = File(downloadsRoot, safeBase)
-        if (bundleDir.exists() && bundleDir.isDirectory) runCatching { bundleDir.deleteRecursively() }
-        downloadDao.delete(animeId, episodeNumber, voiceover)
+        downloadsRoot.listFiles()?.forEach { file ->
+            val name = file.name
+            val matchesLegacyOrHashed = name == basePrefix ||
+                name.startsWith("${basePrefix}_") ||
+                name.startsWith("${basePrefix}.") ||
+                name == ".tmp_$basePrefix" ||
+                name.startsWith(".tmp_${basePrefix}_")
+            if (matchesLegacyOrHashed) {
+                runCatching {
+                    if (file.isDirectory) file.deleteRecursively() else file.delete()
+                }
+            }
+        }
+    }
+
+    /**
+     * Удаляет завершённую офлайн-загрузку просмотренной серии, если включена настройка `autoDeleteWatchedDownloads`.
+     * Если [voiceover] задан — удаляется только совпавшая озвучка (без учёта регистра);
+     * если `null` — удаляются все завершённые загрузки этой серии.
+     */
+    suspend fun deleteWatchedDownloadIfEnabled(
+        animeId: String,
+        episodeNumber: Int,
+        voiceover: String?,
+    ) {
+        val prefs = settingsRepository.userPreferences.first()
+        if (!prefs.autoDeleteWatchedDownloads) return
+
+        val completedForEpisode = downloadDao.observeForAnime(animeId)
+            .first()
+            .filter { it.episodeNumber == episodeNumber && it.status == DownloadStatus.COMPLETED }
+
+        val targets = if (voiceover.isNullOrBlank()) {
+            completedForEpisode
+        } else {
+            completedForEpisode.filter { it.voiceover.equals(voiceover, ignoreCase = true) }
+        }
+        for (item in targets) {
+            deleteDownload(item.animeId, item.episodeNumber, item.voiceover)
+        }
     }
 
     /**
      * Вызывается плеером при отметке серии просмотренной (≥85%):
-     * 1) Если включено `autoDeleteWatchedDownloads` — удаляет скачанный файл этой серии.
+     * 1) Если [deleteWatchedNow] == `true` и включено `autoDeleteWatchedDownloads` — удаляет скачанный файл
+     *    только совпадающей озвучки (по умолчанию `false`, чтобы не удалять файл во время активного воспроизведения;
+     *    отложенное удаление выполняется через [deleteWatchedDownloadIfEnabled]).
      * 2) Если `autoDownloadNextCount > 0` — ставит в очередь следующие N серий (учитывая `autoDownloadWifiOnly`).
      */
     suspend fun onEpisodeWatched(
@@ -263,13 +382,15 @@ class DownloadRepository @Inject constructor(
         availableEpisodeNumbers: List<Int>,
         providerId: String,
         voiceover: String,
+        deleteWatchedNow: Boolean = false,
     ) {
         val prefs = settingsRepository.userPreferences.first()
-        if (prefs.autoDeleteWatchedDownloads) {
-            val completed = downloadDao.getCompletedForEpisode(anime.id, watchedEpisodeNumber)
-            if (completed != null) {
-                deleteDownload(completed.animeId, completed.episodeNumber, completed.voiceover)
-            }
+        if (deleteWatchedNow) {
+            deleteWatchedDownloadIfEnabled(
+                animeId = anime.id,
+                episodeNumber = watchedEpisodeNumber,
+                voiceover = voiceover,
+            )
         }
         if (prefs.autoDownloadNextCount > 0) {
             val upcoming = availableEpisodeNumbers
@@ -293,4 +414,57 @@ class DownloadRepository @Inject constructor(
 
     private fun uniqueWorkName(animeId: String, episodeNumber: Int, voiceover: String): String =
         "aninya_dl_${animeId}_${episodeNumber}_${voiceover}"
+
+    companion object {
+        internal val DOWNLOAD_LANES = listOf("aninya_dl_lane_0", "aninya_dl_lane_1")
+        private val QUALITY_HEIGHT_REGEX = Regex("(\\d{3,4})")
+
+        internal fun parseQualityHeight(quality: String): Int? =
+            QUALITY_HEIGHT_REGEX.find(quality)?.groupValues?.getOrNull(1)?.toIntOrNull()
+
+        internal fun selectStreamForQuality(
+            streams: List<VideoStream>,
+            preferredQuality: Int?,
+        ): VideoStream? {
+            if (streams.isEmpty()) return null
+            if (preferredQuality == null || preferredQuality <= 0) return streams.first()
+            val rated = streams.map { it to parseQualityHeight(it.quality) }
+            rated.firstOrNull { it.second == preferredQuality }?.first?.let { return it }
+            rated.filter { it.second != null && it.second!! <= preferredQuality }
+                .maxByOrNull { it.second!! }
+                ?.first
+                ?.let { return it }
+            rated.filter { it.second != null }
+                .minByOrNull { it.second!! }
+                ?.first
+                ?.let { return it }
+            return streams.first()
+        }
+
+        internal fun selectBestDownloadEntry(
+            entries: List<DownloadEntryEntity>,
+            preferredVoiceover: String? = null,
+        ): DownloadEntryEntity {
+            fun statusRank(status: DownloadStatus): Int = when (status) {
+                DownloadStatus.COMPLETED -> 0
+                DownloadStatus.MUXING -> 1
+                DownloadStatus.DOWNLOADING -> 2
+                DownloadStatus.QUEUED -> 3
+                DownloadStatus.PAUSED -> 4
+                DownloadStatus.FAILED -> 5
+            }
+            return entries.minWith(
+                compareBy<DownloadEntryEntity> { statusRank(it.status) }
+                    .thenBy { entry ->
+                        if (!preferredVoiceover.isNullOrBlank() && entry.voiceover.equals(preferredVoiceover, ignoreCase = true)) {
+                            0
+                        } else {
+                            1
+                        }
+                    }
+                    .thenByDescending { it.updatedAt },
+            )
+        }
+    }
 }
+

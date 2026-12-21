@@ -1,7 +1,11 @@
 package com.aninya.feature.home
 
+import android.content.Context
+import android.content.Intent
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,9 +27,13 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Casino
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.ImageSearch
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -33,14 +41,22 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,7 +76,12 @@ import com.aninya.core.designsystem.component.HomeShimmerSkeleton
 import com.aninya.core.designsystem.component.RatingPill
 import com.aninya.core.designsystem.theme.AniNyaTokens
 import com.aninya.core.model.Anime
+import com.aninya.core.model.AnimeKind
 import com.aninya.core.model.AnimeStatus
+import com.aninya.core.model.CatalogFilter
+import com.aninya.core.model.CatalogSort
+import com.aninya.core.model.CatalogSourceMode
+import com.aninya.core.model.WatchStatus
 import com.aninya.data.catalog.ContinueWatchingItem
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -71,213 +92,429 @@ fun HomeScreen(
     onAnimeClick: (String) -> Unit,
     onContinueClick: (animeId: String, episodeNumber: Int, providerId: String, voiceover: String?) -> Unit,
     onOpenCatalog: () -> Unit,
+    onOpenCatalogWithFilter: ((CatalogFilter) -> Unit)? = null,
     onOpenSchedule: () -> Unit = onOpenCatalog,
     onOpenMoodSwiper: () -> Unit = {},
     onOpenTraceSearch: () -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    var quickActionAnime by remember { mutableStateOf<Anime?>(null) }
 
-    when {
-        state.isLoading && state.heroItems.isEmpty() -> {
-            HomeShimmerSkeleton()
+    LaunchedEffect(state.snackbarMessage) {
+        val msg = state.snackbarMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.consumeSnackbar()
         }
-        state.error != null && state.heroItems.isEmpty() -> {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(24.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+    }
+
+    quickActionAnime?.let { target ->
+        PosterQuickActionSheet(
+            anime = target,
+            onDismiss = { quickActionAnime = null },
+            onAddToPlanned = {
+                quickActionAnime = null
+                viewModel.quickSetWatchStatus(target, WatchStatus.PLANNED)
+            },
+            onSetWatching = {
+                quickActionAnime = null
+                viewModel.quickSetWatchStatus(target, WatchStatus.WATCHING)
+            },
+            onShareDeepLink = {
+                quickActionAnime = null
+                shareAnimeDeepLink(context, target)
+            },
+        )
+    }
+
+    val openFilteredCatalog: (CatalogFilter) -> Unit = { filter ->
+        if (onOpenCatalogWithFilter != null) {
+            onOpenCatalogWithFilter(filter)
+        } else {
+            onOpenCatalog()
+        }
+    }
+
+    val hasAnyContent = state.heroItems.isNotEmpty() ||
+        state.continueWatching.isNotEmpty() ||
+        state.offlineCached.isNotEmpty() ||
+        state.popularOngoing.isNotEmpty() ||
+        state.latestReleases.isNotEmpty()
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        when {
+            state.isLoading && !hasAnyContent -> {
+                HomeShimmerSkeleton()
+            }
+            state.error != null && !hasAnyContent -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = state.error ?: "Не удалось загрузить каталог",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Button(onClick = { viewModel.refresh(isPullRefresh = false) }, shape = RoundedCornerShape(999.dp)) {
-                        Text("Повторить")
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = state.error ?: "Не удалось загрузить каталог",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Button(onClick = { viewModel.refresh(isPullRefresh = false) }, shape = RoundedCornerShape(999.dp)) {
+                            Text("Повторить")
+                        }
                     }
                 }
             }
-        }
-        else -> {
-            PullToRefreshBox(
-                isRefreshing = state.isRefreshing,
-                onRefresh = { viewModel.refresh(isPullRefresh = true) },
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                LazyColumn(
+            else -> {
+                PullToRefreshBox(
+                    isRefreshing = state.isRefreshing,
+                    onRefresh = { viewModel.refresh(isPullRefresh = true) },
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 28.dp),
-                    verticalArrangement = Arrangement.spacedBy(20.dp),
                 ) {
-                    if (state.heroItems.isNotEmpty()) {
-                        item(key = "hero_carousel", contentType = "hero") {
-                            HeroCarousel(
-                                items = state.heroItems,
-                                onAnimeClick = onAnimeClick,
-                            )
-                        }
-                    }
-
-                    // Быстрые инструменты открытия: Свайпер + Поиск по кадру + Случайное
-                    item(key = "quick_actions", contentType = "quick_actions") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            FilledTonalButton(
-                                onClick = onOpenMoodSwiper,
-                                shape = RoundedCornerShape(14.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(Icons.Rounded.Explore, contentDescription = null, modifier = Modifier.size(17.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text("Свайпер", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            FilledTonalButton(
-                                onClick = onOpenTraceSearch,
-                                shape = RoundedCornerShape(14.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(Icons.Rounded.ImageSearch, contentDescription = null, modifier = Modifier.size(17.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text("По кадру", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            FilledTonalButton(
-                                onClick = { viewModel.pickRandomAnime(onAnimeClick) },
-                                enabled = !state.isPickingRandom,
-                                shape = RoundedCornerShape(14.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(Icons.Rounded.Casino, contentDescription = null, modifier = Modifier.size(17.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text(if (state.isPickingRandom) "..." else "Рандом", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-
-                    if (state.continueWatching.isNotEmpty()) {
-                        item(key = "continue", contentType = "continue_rail") {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                SectionHeader(
-                                    title = "Продолжить просмотр",
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                )
-                                LazyRow(
-                                    contentPadding = PaddingValues(horizontal = 16.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 28.dp),
+                        verticalArrangement = Arrangement.spacedBy(20.dp),
+                    ) {
+                        if (state.error != null) {
+                            item(key = "offline_banner", contentType = "offline_banner") {
+                                Card(
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp),
                                 ) {
-                                    items(
-                                        items = state.continueWatching,
-                                        key = { "${it.anime.id}_${it.progress.episodeNumber}" },
-                                        contentType = { "continue_card" },
-                                    ) { item ->
-                                        ContinueWatchingCard(
-                                            item = item,
-                                            onClick = {
-                                                onContinueClick(
-                                                    item.anime.id,
-                                                    item.progress.episodeNumber,
-                                                    item.progress.lastProviderId?.takeIf { it.isNotBlank() } ?: "aniliberty",
-                                                    item.progress.lastVoiceover,
-                                                )
-                                            },
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CloudOff,
+                                            contentDescription = null,
+                                            tint = AniNyaTokens.OpeningAmber,
+                                            modifier = Modifier.size(20.dp),
                                         )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Офлайн-режим",
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            )
+                                            Text(
+                                                text = state.error ?: "Нет соединения с сетью",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = { viewModel.refresh(isPullRefresh = true) },
+                                            shape = RoundedCornerShape(999.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                        ) {
+                                            Text("Повторить", style = MaterialTheme.typography.labelSmall)
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    if (state.airingToday.isNotEmpty()) {
-                        item(key = "airing_today", contentType = "poster_rail") {
-                            AnimePosterRail(
-                                title = "Выходит сегодня",
-                                subtitle = "Свежие серии по расписанию",
-                                actionLabel = "Календарь",
-                                onActionClick = onOpenSchedule,
-                                items = state.airingToday,
-                                keyPrefix = "today",
-                                onAnimeClick = onAnimeClick,
-                            )
+                        if (state.heroItems.isNotEmpty()) {
+                            item(key = "hero_carousel", contentType = "hero") {
+                                HeroCarousel(
+                                    items = state.heroItems,
+                                    onAnimeClick = onAnimeClick,
+                                )
+                            }
                         }
-                    }
 
-                    if (state.recommendations.items.isNotEmpty()) {
-                        item(key = "personal_recs") {
-                            val sub = state.recommendations.basedOnTitle?.let { "На основе: $it" }
-                            AnimePosterRail(
-                                title = "Рекомендации для тебя",
-                                subtitle = sub,
-                                items = state.recommendations.items,
-                                keyPrefix = "rec",
-                                onAnimeClick = onAnimeClick,
-                            )
+                        // Быстрые инструменты открытия: Свайпер + Поиск по кадру + Случайное
+                        item(key = "quick_actions", contentType = "quick_actions") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                FilledTonalButton(
+                                    onClick = onOpenMoodSwiper,
+                                    shape = RoundedCornerShape(14.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(Icons.Rounded.Explore, contentDescription = null, modifier = Modifier.size(17.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("Свайпер", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                FilledTonalButton(
+                                    onClick = onOpenTraceSearch,
+                                    shape = RoundedCornerShape(14.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(Icons.Rounded.ImageSearch, contentDescription = null, modifier = Modifier.size(17.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("По кадру", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                FilledTonalButton(
+                                    onClick = { viewModel.pickRandomAnime(onAnimeClick) },
+                                    enabled = !state.isPickingRandom,
+                                    shape = RoundedCornerShape(14.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(Icons.Rounded.Casino, contentDescription = null, modifier = Modifier.size(17.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(if (state.isPickingRandom) "..." else "Рандом", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
                         }
-                    }
 
-                    if (state.popularOngoing.isNotEmpty()) {
-                        item(key = "popular_ongoing") {
-                            AnimePosterRail(
-                                title = "Популярные онгоинги",
-                                actionLabel = "Все",
-                                onActionClick = onOpenCatalog,
-                                items = state.popularOngoing,
-                                keyPrefix = "ongoing",
-                                onAnimeClick = onAnimeClick,
-                            )
+                        if (state.continueWatching.isNotEmpty()) {
+                            item(key = "continue", contentType = "continue_rail") {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    SectionHeader(
+                                        title = "Продолжить просмотр",
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                    )
+                                    LazyRow(
+                                        contentPadding = PaddingValues(horizontal = 16.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        items(
+                                            items = state.continueWatching,
+                                            key = { "${it.anime.id}_${it.progress.episodeNumber}" },
+                                            contentType = { "continue_card" },
+                                        ) { item ->
+                                            ContinueWatchingCard(
+                                                item = item,
+                                                onClick = {
+                                                    onContinueClick(
+                                                        item.anime.id,
+                                                        item.progress.episodeNumber,
+                                                        item.progress.lastProviderId?.takeIf { it.isNotBlank() } ?: "aniliberty",
+                                                        item.progress.lastVoiceover,
+                                                    )
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
-                    }
 
-                    if (state.topRated.isNotEmpty()) {
-                        item(key = "top_rated") {
-                            AnimePosterRail(
-                                title = "Топ по рейтингу",
-                                subtitle = "Лучшие оценки Shikimori (8.0+)",
-                                actionLabel = "Каталог",
-                                onActionClick = onOpenCatalog,
-                                items = state.topRated,
-                                keyPrefix = "top",
-                                onAnimeClick = onAnimeClick,
-                            )
+                        if (state.error != null && state.heroItems.isEmpty() && state.offlineCached.isNotEmpty()) {
+                            item(key = "offline_cached", contentType = "poster_rail") {
+                                AnimePosterRail(
+                                    title = "Сохранённые в кэше",
+                                    subtitle = "Доступны без сети",
+                                    items = state.offlineCached,
+                                    keyPrefix = "cached",
+                                    onAnimeClick = onAnimeClick,
+                                    onAnimeLongClick = { quickActionAnime = it },
+                                )
+                            }
                         }
-                    }
 
-                    if (state.popularMovies.isNotEmpty()) {
-                        item(key = "movies") {
-                            AnimePosterRail(
-                                title = "Полнометражные фильмы",
-                                items = state.popularMovies,
-                                keyPrefix = "movie",
-                                onAnimeClick = onAnimeClick,
-                            )
+                        if (state.airingToday.isNotEmpty()) {
+                            item(key = "airing_today", contentType = "poster_rail") {
+                                AnimePosterRail(
+                                    title = "Выходит сегодня",
+                                    subtitle = "Свежие серии по расписанию",
+                                    actionLabel = "Календарь",
+                                    onActionClick = onOpenSchedule,
+                                    items = state.airingToday,
+                                    keyPrefix = "today",
+                                    onAnimeClick = onAnimeClick,
+                                    onAnimeLongClick = { quickActionAnime = it },
+                                )
+                            }
                         }
-                    }
 
-                    if (state.latestReleases.isNotEmpty()) {
-                        item(key = "latest_libria") {
-                            AnimePosterRail(
-                                title = "Свежее в AniLiberty",
-                                subtitle = "Мгновенный запуск во встроенной озвучке",
-                                items = state.latestReleases,
-                                keyPrefix = "latest",
-                                onAnimeClick = onAnimeClick,
-                            )
+                        if (state.recommendations.items.isNotEmpty()) {
+                            item(key = "personal_recs") {
+                                val sub = state.recommendations.basedOnTitle?.let { "На основе: $it" }
+                                AnimePosterRail(
+                                    title = "Рекомендации для тебя",
+                                    subtitle = sub,
+                                    items = state.recommendations.items,
+                                    keyPrefix = "rec",
+                                    onAnimeClick = onAnimeClick,
+                                    onAnimeLongClick = { quickActionAnime = it },
+                                )
+                            }
+                        }
+
+                        if (state.popularOngoing.isNotEmpty()) {
+                            item(key = "popular_ongoing") {
+                                AnimePosterRail(
+                                    title = "Популярные онгоинги",
+                                    actionLabel = "Все",
+                                    onActionClick = {
+                                        openFilteredCatalog(
+                                            CatalogFilter(
+                                                sourceMode = CatalogSourceMode.SHIKIMORI,
+                                                sort = CatalogSort.POPULARITY,
+                                                status = AnimeStatus.ONGOING,
+                                            ),
+                                        )
+                                    },
+                                    items = state.popularOngoing,
+                                    keyPrefix = "ongoing",
+                                    onAnimeClick = onAnimeClick,
+                                    onAnimeLongClick = { quickActionAnime = it },
+                                )
+                            }
+                        }
+
+                        if (state.topRated.isNotEmpty()) {
+                            item(key = "top_rated") {
+                                AnimePosterRail(
+                                    title = "Топ по рейтингу",
+                                    subtitle = "Лучшие оценки Shikimori (8.0+)",
+                                    actionLabel = "Каталог",
+                                    onActionClick = {
+                                        openFilteredCatalog(
+                                            CatalogFilter(
+                                                sourceMode = CatalogSourceMode.SHIKIMORI,
+                                                sort = CatalogSort.RATING,
+                                                minScore = 8,
+                                            ),
+                                        )
+                                    },
+                                    items = state.topRated,
+                                    keyPrefix = "top",
+                                    onAnimeClick = onAnimeClick,
+                                    onAnimeLongClick = { quickActionAnime = it },
+                                )
+                            }
+                        }
+
+                        if (state.popularMovies.isNotEmpty()) {
+                            item(key = "movies") {
+                                AnimePosterRail(
+                                    title = "Полнометражные фильмы",
+                                    actionLabel = "Все",
+                                    onActionClick = {
+                                        openFilteredCatalog(
+                                            CatalogFilter(
+                                                sourceMode = CatalogSourceMode.SHIKIMORI,
+                                                sort = CatalogSort.POPULARITY,
+                                                kind = AnimeKind.MOVIE,
+                                            ),
+                                        )
+                                    },
+                                    items = state.popularMovies,
+                                    keyPrefix = "movie",
+                                    onAnimeClick = onAnimeClick,
+                                    onAnimeLongClick = { quickActionAnime = it },
+                                )
+                            }
+                        }
+
+                        if (state.latestReleases.isNotEmpty()) {
+                            item(key = "latest_libria") {
+                                AnimePosterRail(
+                                    title = "Свежее в AniLiberty",
+                                    subtitle = "Мгновенный запуск во встроенной озвучке",
+                                    actionLabel = "Все",
+                                    onActionClick = {
+                                        openFilteredCatalog(
+                                            CatalogFilter(
+                                                sourceMode = CatalogSourceMode.ANILIBERTY,
+                                                sort = CatalogSort.FRESH,
+                                            ),
+                                        )
+                                    },
+                                    items = state.latestReleases,
+                                    keyPrefix = "latest",
+                                    onAnimeClick = onAnimeClick,
+                                    onAnimeLongClick = { quickActionAnime = it },
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(12.dp),
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PosterQuickActionSheet(
+    anime: Anime,
+    onDismiss: () -> Unit,
+    onAddToPlanned: () -> Unit,
+    onSetWatching: () -> Unit,
+    onShareDeepLink: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 24.dp),
+        ) {
+            Text(
+                text = anime.titleRu,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+            )
+            ListItem(
+                headlineContent = { Text("В планы") },
+                leadingContent = { Icon(Icons.Rounded.BookmarkAdd, contentDescription = null) },
+                modifier = Modifier.clickable(onClick = onAddToPlanned),
+            )
+            ListItem(
+                headlineContent = { Text("Смотрю") },
+                leadingContent = { Icon(Icons.Rounded.PlayArrow, contentDescription = null) },
+                modifier = Modifier.clickable(onClick = onSetWatching),
+            )
+            ListItem(
+                headlineContent = { Text("Поделиться ссылкой") },
+                supportingContent = { Text("aninya://anime/${anime.id}") },
+                leadingContent = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                modifier = Modifier.clickable(onClick = onShareDeepLink),
+            )
+        }
+    }
+}
+
+private fun shareAnimeDeepLink(context: Context, anime: Anime) {
+    val deepLink = "aninya://anime/${anime.id}"
+    val text = "${anime.titleRu}\n$deepLink"
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, text)
+    }
+    runCatching {
+        context.startActivity(Intent.createChooser(intent, "Поделиться аниме"))
     }
 }
 
@@ -465,6 +702,7 @@ private fun AnimePosterRail(
     items: List<Anime>,
     keyPrefix: String,
     onAnimeClick: (String) -> Unit,
+    onAnimeLongClick: (Anime) -> Unit,
     subtitle: String? = null,
     actionLabel: String? = null,
     onActionClick: (() -> Unit)? = null,
@@ -489,6 +727,7 @@ private fun AnimePosterRail(
                 AnimePosterCard(
                     anime = anime,
                     onClick = { onAnimeClick(anime.id) },
+                    onLongClick = { onAnimeLongClick(anime) },
                 )
             }
         }
@@ -580,10 +819,12 @@ private fun ContinueWatchingCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AnimePosterCard(
     anime: Anime,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
 ) {
     val context = LocalContext.current
     val posterRequest = remember(anime.posterUrl) {
@@ -595,7 +836,10 @@ private fun AnimePosterCard(
     Column(
         modifier = Modifier
             .width(124.dp)
-            .clickable(onClick = onClick),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Box(

@@ -133,4 +133,72 @@ class AniyomiBridgeTest {
         assertEquals(1, AniyomiExtensionAdapter.extractEpisodeNumber(ep2, 0))
         assertEquals(0, AniyomiExtensionAdapter.extractEpisodeNumber(ep0, 1))
     }
+
+    @Test
+    fun `preserves multi-season episodes, populates maxEpisodeNumber, propagates mpvArgs, and keeps clean voiceover`() = runTest {
+        val fakeMultiSeasonSource = object : AnimeCatalogueSource {
+            override val id: Long = 99L
+            override val name: String = "MultiSeasonRU"
+            override val lang: String = "ru"
+            override val supportsLatest: Boolean = false
+            override fun getFilterList(): AnimeFilterList = AnimeFilterList()
+            override suspend fun getPopularAnime(page: Int): AnimesPage = AnimesPage(emptyList(), false)
+            override suspend fun getLatestUpdates(page: Int): AnimesPage = AnimesPage(emptyList(), false)
+            override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage =
+                AnimesPage(emptyList(), false)
+            override suspend fun getAnimeDetails(anime: SAnime): SAnime = anime
+
+            override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> = listOf(
+                SEpisode.create().apply { url = "/s1e1"; name = "Серия 1"; episode_number = 1f; scanlator = "CustomDub" },
+                SEpisode.create().apply { url = "/s1e2"; name = "Серия 2"; episode_number = 2f; scanlator = "CustomDub" },
+                SEpisode.create().apply { url = "/s2e1"; name = "Серия 1"; episode_number = 1f; scanlator = "CustomDub" },
+                SEpisode.create().apply { url = "/s2e2"; name = "Серия 2"; episode_number = 2f; scanlator = "CustomDub" },
+            )
+
+            override suspend fun getHosterList(episode: SEpisode): List<Hoster> = listOf(
+                Hoster(
+                    hosterName = "Sibnet",
+                    videoList = listOf(
+                        Video(
+                            videoUrl = "https://cdn.example${episode.url}.m3u8",
+                            videoTitle = "720p",
+                            mpvArgs = listOf("http-header-fields" to "X-Test: 1"),
+                        ),
+                    ),
+                ),
+            )
+
+            override suspend fun getVideoList(hoster: Hoster): List<Video> = hoster.videoList.orEmpty()
+        }
+
+        val adapter = AniyomiExtensionAdapter(pkg = "ru.multi", source = fakeMultiSeasonSource)
+        val voiceovers = (adapter.getVoiceovers("/anime/multi") as AppResult.Success).data
+        assertEquals(1, voiceovers.size)
+        assertEquals(4, voiceovers.first().episodesCount)
+        assertEquals(4, voiceovers.first().maxEpisodeNumber)
+
+        val episodes = (adapter.getEpisodes("anime-1", "/anime/multi", "CustomDub") as AppResult.Success).data
+        assertEquals(listOf(1, 2, 3, 4), episodes.map { it.number })
+        assertTrue(episodes[2].title.orEmpty().startsWith("[S2]"))
+
+        val s2e1Streams = (adapter.getStreams("/anime/multi", 3, "CustomDub") as AppResult.Success).data
+        assertEquals(1, s2e1Streams.size)
+        assertEquals("https://cdn.example/s2e1.m3u8", s2e1Streams.first().url)
+        assertEquals("CustomDub", s2e1Streams.first().voiceover)
+        assertEquals("X-Test: 1", s2e1Streams.first().mpvArgs["http-header-fields"])
+    }
+
+    @Test
+    fun `enforces https on repository urls and supports v16 Video state and mutable videoUrl`() {
+        assertEquals(null, AniyomiExtensionManager.normalizeIndexUrl("http://example.org/repo/index.min.json"))
+        assertEquals(
+            "https://example.org/repo/index.min.json",
+            AniyomiExtensionManager.normalizeIndexUrl("https://example.org/repo"),
+        )
+        val video = Video(videoUrl = "https://a.example/v.m3u8", videoTitle = "1080p")
+        video.videoUrl = "https://b.example/v.m3u8"
+        video.status = Video.State.READY
+        assertEquals("https://b.example/v.m3u8", video.videoUrl)
+        assertEquals(Video.State.READY, video.status)
+    }
 }

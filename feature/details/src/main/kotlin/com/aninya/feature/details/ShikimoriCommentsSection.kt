@@ -181,19 +181,48 @@ private fun InteractiveSpoilerBlock(
 internal fun ShikimoriCommentComposer(
     isSignedIn: Boolean,
     isPosting: Boolean,
+    commentPostedSeq: Int = 0,
     onPost: (String) -> Unit,
+    onOpenTrackers: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     if (!isSignedIn) {
-        Text(
-            text = "Войдите в Shikimori (Списки → Импорт/Бекап), чтобы оставлять комментарии.",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
             modifier = modifier.fillMaxWidth(),
-        )
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Войдите в Shikimori, чтобы оставлять комментарии.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                if (onOpenTrackers != null) {
+                    OutlinedButton(
+                        onClick = onOpenTrackers,
+                        shape = RoundedCornerShape(999.dp),
+                    ) {
+                        Text("Войти")
+                    }
+                }
+            }
+        }
         return
     }
     var draft by remember { mutableStateOf("") }
+    androidx.compose.runtime.LaunchedEffect(commentPostedSeq) {
+        if (commentPostedSeq > 0) {
+            draft = ""
+        }
+    }
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -210,7 +239,6 @@ internal fun ShikimoriCommentComposer(
             onClick = {
                 if (draft.isNotBlank()) {
                     onPost(draft)
-                    draft = ""
                 }
             },
             enabled = draft.isNotBlank() && !isPosting,

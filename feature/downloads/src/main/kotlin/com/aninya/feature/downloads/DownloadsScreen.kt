@@ -201,10 +201,27 @@ fun DownloadsScreen(
 
                 // Список загрузок
                 item(key = "hdr_downloads") {
-                    Text(
-                        text = "Офлайн-серии (${state.downloads.size})",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    )
+                    val activeCount = state.downloads.count {
+                        it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.MUXING
+                    }
+                    val queuedCount = state.downloads.count { it.status == DownloadStatus.QUEUED }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "Офлайн-серии (${state.downloads.size})",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        )
+                        if (activeCount > 0 || queuedCount > 0) {
+                            Text(
+                                text = "Активно: $activeCount/2" + if (queuedCount > 0) " • Очередь: $queuedCount" else "",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
                 }
 
                 if (state.downloads.isEmpty()) {
@@ -436,11 +453,32 @@ private fun DownloadRowCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        text = "Серия ${item.episodeNumber} • ${item.voiceover} • ${item.quality}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "Серия ${item.episodeNumber} • ${item.voiceover}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (item.quality.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                            ) {
+                                Text(
+                                    text = item.quality,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
+                    }
                     Text(
                         text = statusLabel,
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
@@ -488,8 +526,8 @@ private fun formatBytes(bytes: Long): String {
     if (bytes <= 0L) return "0 МБ"
     val mb = bytes / (1024.0 * 1024.0)
     return if (mb >= 1024.0) {
-        String.format(Locale.US, "%.2f ГБ", mb / 1024.0)
+        String.format(Locale.ROOT, "%.2f ГБ", mb / 1024.0)
     } else {
-        String.format(Locale.US, "%.1f МБ", mb)
+        String.format(Locale.ROOT, "%.1f МБ", mb)
     }
 }

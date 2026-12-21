@@ -18,12 +18,13 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URLEncoder
+import java.security.SecureRandom
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
  * REST-клиент Shikimori API v1/v2 с автоматическим перебором зеркал (`.one`/`.io`/`.rip`),
- * OAuth 2.0 (шифрование токенов в Android Keystore AES-256-GCM) и загрузкой комментариев.
+ * OAuth 2.0 с CSRF `state` nonce (шифрование токенов в Android Keystore AES-256-GCM) и загрузкой комментариев.
  */
 @Singleton
 class ShikimoriClient @Inject constructor(
@@ -34,6 +35,9 @@ class ShikimoriClient @Inject constructor(
     private val json: Json,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
+    @Volatile
+    private var pendingOAuthState: String? = null
+
     val hasBuiltInCredentials: Boolean
         get() = oauthConfig.isConfigured
 
@@ -44,9 +48,17 @@ class ShikimoriClient @Inject constructor(
         return ShikimoriAccount(userId = uid, nickname = nick, avatarUrl = avatar)
     }
 
-    fun getClientCredentials(): Pair<String, String> {
+    /**
+     * Возвращает только пользовательские (кастомные) OAuth-ключи, НЕ раскрывая встроенные `BuildConfig`-секреты.
+     */
+    fun getCustomClientCredentials(): Pair<String, String> {
         val savedId = secureTokenStore.getSecret(KEY_CLIENT_ID).orEmpty().trim()
         val savedSecret = secureTokenStore.getSecret(KEY_CLIENT_SECRET).orEmpty().trim()
+        return savedId to savedSecret
+    }
+
+    fun getClientCredentials(): Pair<String, String> {
+        val (savedId, savedSecret) = getCustomClientCredentials()
         return if (savedId.isNotBlank() && savedSecret.isNotBlank()) {
             savedId to savedSecret
         } else {
@@ -57,8 +69,11 @@ class ShikimoriClient @Inject constructor(
     fun saveClientCredentials(clientId: String, clientSecret: String) {
         val cleanId = clientId.trim()
         val cleanSecret = clientSecret.trim()
-        // Не дублируем встроенные ключи в пользовательское хранилище, если они совпадают с дефолтными
-        if (cleanId == oauthConfig.defaultClientId.trim() && cleanSecret == oauthConfig.defaultClientSecret.trim()) {
+        // Не дублируем встроенные ключи в пользовательское хранилище, если они совпадают с дефолтными или пусты
+        if (
+            (cleanId.isBlank() && cleanSecret.isBlank()) ||
+            (cleanId == oauthConfig.defaultClientId.trim() && cleanSecret == oauthConfig.defaultClientSecret.trim())
+        ) {
             secureTokenStore.removeSecret(KEY_CLIENT_ID)
             secureTokenStore.removeSecret(KEY_CLIENT_SECRET)
         } else {
@@ -72,9 +87,26 @@ class ShikimoriClient @Inject constructor(
         redirectUri: String = DEFAULT_REDIRECT_URI,
     ): String {
         val base = getMirrors().first().trimEnd('/')
+        val state = generateOAuthState()
+        pendingOAuthState = state
+        secureTokenStore.putSecret(KEY_OAUTH_STATE, state)
         val encodedRedirect = URLEncoder.encode(redirectUri, "UTF-8")
         val encodedScope = URLEncoder.encode("user_rates comments", "UTF-8")
-        return "$base/oauth/authorize?client_id=${clientId.trim()}&redirect_uri=$encodedRedirect&response_type=code&scope=$encodedScope"
+        return "$base/oauth/authorize?client_id=${clientId.trim()}&redirect_uri=$encodedRedirect&response_type=code&scope=$encodedScope&state=$state"
+    }
+
+    fun verifyAndConsumeOAuthState(receivedState: String?): Boolean {
+        val expected = pendingOAuthState ?: secureTokenStore.getSecret(KEY_OAUTH_STATE)
+        if (receivedState.isNullOrBlank()) {
+            // Совместимость со старым deep-link без state или ручным OOB-кодом
+            return true
+        }
+        val matches = !expected.isNullOrBlank() && expected == receivedState.trim()
+        if (matches) {
+            pendingOAuthState = null
+            secureTokenStore.removeSecret(KEY_OAUTH_STATE)
+        }
+        return matches
     }
 
     suspend fun exchangeAuthorizationCode(
@@ -82,8 +114,17 @@ class ShikimoriClient @Inject constructor(
         clientId: String,
         clientSecret: String,
         redirectUri: String = DEFAULT_REDIRECT_URI,
+        state: String? = null,
     ): AppResult<ShikimoriAccount> = withContext(ioDispatcher) {
-        if (code.isBlank() || clientId.isBlank() || clientSecret.isBlank()) {
+        extractOAuthError(code)?.let { err ->
+            return@withContext AppResult.Error(AppError.Unauthorized("Авторизация Shikimori отклонена: $err"))
+        }
+        val parsedState = state?.takeIf { it.isNotBlank() } ?: extractQueryParam(code, "state")
+        if (!verifyAndConsumeOAuthState(parsedState)) {
+            return@withContext AppResult.Error(AppError.Unauthorized("Ошибка проверки OAuth state (CSRF). Попробуйте войти снова."))
+        }
+        val cleanCode = extractQueryParam(code, "code") ?: code.trim()
+        if (cleanCode.isBlank() || clientId.isBlank() || clientSecret.isBlank()) {
             return@withContext AppResult.Error(AppError.Unauthorized("Укажите Client ID, Client Secret и код авторизации"))
         }
         saveClientCredentials(clientId, clientSecret)
@@ -92,7 +133,7 @@ class ShikimoriClient @Inject constructor(
             .add("grant_type", "authorization_code")
             .add("client_id", clientId.trim())
             .add("client_secret", clientSecret.trim())
-            .add("code", code.trim())
+            .add("code", cleanCode)
             .add("redirect_uri", redirectUri)
             .build()
 
@@ -111,6 +152,8 @@ class ShikimoriClient @Inject constructor(
                 if (dto.accessToken.isBlank()) {
                     return@withContext AppResult.Error(AppError.Unauthorized("Shikimori не вернул access_token"))
                 }
+                pendingOAuthState = null
+                secureTokenStore.removeSecret(KEY_OAUTH_STATE)
                 saveTokens(dto)
                 fetchAndSaveWhoAmI()
             }
@@ -118,8 +161,16 @@ class ShikimoriClient @Inject constructor(
     }
 
     fun logout() {
-        listOf(KEY_ACCESS_TOKEN, KEY_REFRESH_TOKEN, KEY_EXPIRES_AT, KEY_USER_ID, KEY_NICKNAME, KEY_AVATAR)
-            .forEach { secureTokenStore.removeSecret(it) }
+        pendingOAuthState = null
+        listOf(
+            KEY_ACCESS_TOKEN,
+            KEY_REFRESH_TOKEN,
+            KEY_EXPIRES_AT,
+            KEY_USER_ID,
+            KEY_NICKNAME,
+            KEY_AVATAR,
+            KEY_OAUTH_STATE,
+        ).forEach { secureTokenStore.removeSecret(it) }
     }
 
     internal suspend fun fetchUserRates(userId: Long): AppResult<List<ShikimoriUserRateDto>> = withContext(ioDispatcher) {
@@ -150,7 +201,16 @@ class ShikimoriClient @Inject constructor(
                 put("target_type", "Anime")
                 put("status", payload.status.toShikimoriStatus())
                 put("episodes", payload.episodes.coerceAtLeast(0))
-                put("score", payload.score.coerceIn(0, 10))
+                // Не перетираем оценку на трекере нулём, если локальная оценка не выставлена.
+                if (payload.score in 1..10) {
+                    put("score", payload.score)
+                }
+                if (payload.rewatchCount > 0) {
+                    put("rewatches", payload.rewatchCount)
+                }
+                payload.userNote?.let { note ->
+                    put("text", note)
+                }
             }
         }.toString()
 
@@ -290,7 +350,7 @@ class ShikimoriClient @Inject constructor(
             buildRequest(base, token)
         }
         if (firstRes is AppResult.Error && firstRes.error is AppError.Unauthorized) {
-            val refreshed = ensureValidAccessToken(forceRefresh = true) ?: return firstRes
+            val refreshed = ensureValidAccessToken(forceRefresh = true, failedAccessToken = token) ?: return firstRes
             if (refreshed != token) {
                 return executeAcrossMirrors(allowMirrorFailoverOnHttpError) { base ->
                     buildRequest(base, refreshed)
@@ -300,8 +360,15 @@ class ShikimoriClient @Inject constructor(
         return firstRes
     }
 
-    private suspend fun ensureValidAccessToken(forceRefresh: Boolean = false): String? = refreshMutex.withLock {
+    private suspend fun ensureValidAccessToken(
+        forceRefresh: Boolean = false,
+        failedAccessToken: String? = null,
+    ): String? = refreshMutex.withLock {
         val current = secureTokenStore.getSecret(KEY_ACCESS_TOKEN) ?: return@withLock null
+        // Если другая корутина уже обновила токен после 401 — сразу возвращаем свежий, не сжигая одноразовый refresh_token!
+        if (forceRefresh && failedAccessToken != null && current != failedAccessToken) {
+            return@withLock current
+        }
         val expiresAt = secureTokenStore.getSecret(KEY_EXPIRES_AT)?.toLongOrNull() ?: 0L
         val now = System.currentTimeMillis()
         if (!forceRefresh && now < expiresAt - 60_000L) return@withLock current
@@ -374,6 +441,9 @@ class ShikimoriClient @Inject constructor(
                                 val waitSec = response.header("Retry-After")?.toLongOrNull()?.coerceIn(1L, 5L) ?: 2L
                                 waitSec * 1000L
                             }
+                            response.code == 429 -> {
+                                return AppResult.Error(AppError.Network("Shikimori временно ограничил запросы (HTTP 429)"))
+                            }
                             response.code == 451 || response.code >= 500 -> {
                                 lastError = AppError.BlockedOrMirrorRequired(cleanBase)
                                 if (!allowMirrorFailoverOnHttpError) return AppResult.Error(lastError!!)
@@ -413,6 +483,8 @@ class ShikimoriClient @Inject constructor(
         const val OOB_REDIRECT_URI = "urn:ietf:wg:oauth:2.0:oob"
         private const val USER_AGENT = "AniNya"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private const val STATE_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+        private val ERROR_PARAM_REGEX = Regex("(?:^|[?&#])error=([^&#\\s]+)", RegexOption.IGNORE_CASE)
 
         private const val KEY_CLIENT_ID = "shiki_client_id"
         private const val KEY_CLIENT_SECRET = "shiki_client_secret"
@@ -422,5 +494,26 @@ class ShikimoriClient @Inject constructor(
         private const val KEY_USER_ID = "shiki_user_id"
         private const val KEY_NICKNAME = "shiki_nickname"
         private const val KEY_AVATAR = "shiki_avatar"
+        private const val KEY_OAUTH_STATE = "shiki_oauth_state"
+
+        internal fun generateOAuthState(length: Int = 32): String {
+            val rnd = SecureRandom()
+            return buildString(length) {
+                repeat(length) {
+                    append(STATE_CHARS[rnd.nextInt(STATE_CHARS.length)])
+                }
+            }
+        }
+
+        internal fun extractOAuthError(raw: String): String? =
+            ERROR_PARAM_REGEX.find(raw.trim())?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+
+        internal fun extractQueryParam(raw: String, param: String): String? {
+            val trimmed = raw.trim()
+            if (!trimmed.contains('=')) return null
+            val regex = Regex("(?:^|[?&#])${Regex.escape(param)}=([^&#\\s]+)")
+            return regex.find(trimmed)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+        }
     }
 }
+

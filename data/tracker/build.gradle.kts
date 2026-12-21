@@ -16,6 +16,7 @@ dependencies {
     implementation(projects.core.network)
     implementation(projects.provider.api)
     implementation(projects.data.catalog)
+    implementation(projects.data.download)
 
     implementation(libs.androidx.room.ktx)
     implementation(libs.okhttp)

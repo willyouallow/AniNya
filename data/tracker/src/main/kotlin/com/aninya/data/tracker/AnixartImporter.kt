@@ -6,15 +6,17 @@ import com.aninya.core.common.IoDispatcher
 import com.aninya.core.common.TitleNormalizer
 import com.aninya.core.database.dao.AnimeDao
 import com.aninya.core.database.dao.LibraryDao
+import com.aninya.core.database.entity.AnimeEntity
 import com.aninya.core.database.entity.LibraryEntryEntity
 import com.aninya.core.model.Anime
+import com.aninya.core.model.CatalogFilter
+import com.aninya.core.model.CatalogSourceMode
 import com.aninya.core.model.WatchStatus
 import com.aninya.data.catalog.CatalogRepository
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -48,13 +50,13 @@ data class AnixartImportPreview(
 /**
  * Мастер импорта списков из Anixart:
  * - Парсит JSON-выгрузки (форматы anixart-to-shikimori, списки по статусам и плоский массив закладок).
- * - Сопоставляет тайтлы с локальной базой Room и каталогом AniLiberty через Jaro-Winkler.
- * - Позволяет показать превью совпадений до записи в Room и опционально поставить в очередь Shikimori Sync.
+ * - Сопоставляет тайтлы по `shikimoriId` / `malId`, локальному кэшу, AniLiberty и с фоллбэком на поиск Shikimori через Jaro-Winkler.
+ * - Сохраняет настройки уведомлений, пересмотры и заметки существующих записей и умеет ставить импорт в очередь ВСЕХ подключённых трекеров.
  */
 @Singleton
 class AnixartImporter @Inject constructor(
     private val catalogRepository: CatalogRepository,
-    private val shikimoriSyncRepository: ShikimoriSyncRepository,
+    private val multiTrackerSyncCoordinator: MultiTrackerSyncCoordinator,
     private val animeDao: AnimeDao,
     private val libraryDao: LibraryDao,
     private val json: Json,
@@ -71,47 +73,67 @@ class AnixartImporter @Inject constructor(
             return@withContext AppResult.Error(AppError.Parsing("В JSON не найдено ни одного тайтла Anixart"))
         }
 
-        val cachedByShiki = animeDao.getAll().mapNotNull { e -> e.shikimoriId?.let { it to e } }.toMap()
+        // Предзагружаем все известные Shikimori/MAL ID пакетно в anime_cache.
+        val knownIds = parsed.mapNotNull { it.shikimoriId ?: it.malId }.filter { it > 0L }.distinct()
+        if (knownIds.isNotEmpty()) {
+            runCatching { catalogRepository.ensureShikimoriAnimesCached(knownIds) }
+        }
+
+        val allCached = animeDao.getAll()
+        val cachedByShiki = allCached.mapNotNull { e -> e.shikimoriId?.let { it to e } }.toMap()
+        val cachedByMal = allCached.mapNotNull { e -> e.malId?.let { it to e } }.toMap()
         val matched = mutableListOf<AnixartMatchedItem>()
         val unmatched = mutableListOf<AnixartRawItem>()
 
         parsed.forEachIndexed { idx, item ->
             onProgress(idx + 1, parsed.size)
 
-            val localShiki = item.shikimoriId?.let { cachedByShiki[it] }
-            if (localShiki != null) {
+            val localMatch = item.shikimoriId?.let { cachedByShiki[it] }
+                ?: item.malId?.let { cachedByMal[it] ?: cachedByShiki[it] }
+                ?: item.shikimoriId?.let { cachedByMal[it] }
+            if (localMatch != null) {
                 matched += AnixartMatchedItem(
                     raw = item,
-                    anime = Anime(
-                        id = localShiki.id,
-                        shikimoriId = localShiki.shikimoriId,
-                        malId = localShiki.malId,
-                        anilibertyId = localShiki.anilibertyId,
-                        titleRu = localShiki.titleRu,
-                        titleEn = localShiki.titleEn,
-                        titleRomaji = localShiki.titleRomaji,
-                        posterUrl = localShiki.posterUrl,
-                        year = localShiki.year,
-                    ),
+                    anime = localMatch.toBriefAnime(),
                     confidence = 1.0,
                 )
                 return@forEachIndexed
             }
 
             val query = item.title.ifBlank { item.originalTitle.orEmpty() }
-            val candidates = (catalogRepository.search(query) as? AppResult.Success)?.data.orEmpty()
-            val best = candidates
-                .map { cand ->
-                    val scoreRu = TitleNormalizer.jaroWinklerSimilarity(item.title, cand.titleRu)
-                    val scoreEn = item.originalTitle?.let { orig ->
-                        maxOf(
-                            cand.titleEn?.let { TitleNormalizer.jaroWinklerSimilarity(orig, it) } ?: 0.0,
-                            cand.titleRomaji?.let { TitleNormalizer.jaroWinklerSimilarity(orig, it) } ?: 0.0,
-                        )
-                    } ?: 0.0
-                    cand to maxOf(scoreRu, scoreEn)
+            val libriaCandidates = (catalogRepository.search(query) as? AppResult.Success)?.data.orEmpty()
+            var best = findBestMatch(item, libriaCandidates)
+
+            // Фоллбэк на поиск по полной базе Shikimori, если AniLiberty не нашёл подходящий тайтл.
+            if (best == null || best.second < 0.72) {
+                val shikiCandidates = (
+                    catalogRepository.loadCatalog(
+                        filter = CatalogFilter(sourceMode = CatalogSourceMode.SHIKIMORI, query = query),
+                        page = 1,
+                        limit = 10,
+                    ) as? AppResult.Success
+                )?.data.orEmpty()
+                val shikiBest = findBestMatch(item, shikiCandidates)
+                if (shikiBest != null && (best == null || shikiBest.second > best.second)) {
+                    best = shikiBest
                 }
-                .maxByOrNull { it.second }
+            }
+
+            // Если есть оригинальное название и совпадение всё ещё слабое — пробуем поиск на Shikimori по оригиналу.
+            val origQuery = item.originalTitle?.takeIf { it.isNotBlank() && !it.equals(query, ignoreCase = true) }
+            if ((best == null || best.second < 0.72) && origQuery != null) {
+                val origCandidates = (
+                    catalogRepository.loadCatalog(
+                        filter = CatalogFilter(sourceMode = CatalogSourceMode.SHIKIMORI, query = origQuery),
+                        page = 1,
+                        limit = 10,
+                    ) as? AppResult.Success
+                )?.data.orEmpty()
+                val origBest = findBestMatch(item, origCandidates)
+                if (origBest != null && (best == null || origBest.second > best.second)) {
+                    best = origBest
+                }
+            }
 
             if (best != null && best.second >= 0.72) {
                 matched += AnixartMatchedItem(raw = item, anime = best.first, confidence = best.second)
@@ -147,22 +169,60 @@ class AnixartImporter @Inject constructor(
                     watchedEpisodesCount = mergedEpisodes,
                     preferredProviderId = existing?.preferredProviderId ?: "aniliberty",
                     preferredVoiceover = existing?.preferredVoiceover ?: "AniLiberty",
+                    notifyNewEpisodes = existing?.notifyNewEpisodes ?: true,
+                    lastNotifiedEpisode = existing?.lastNotifiedEpisode ?: 0,
+                    rewatchCount = existing?.rewatchCount ?: 0,
+                    userNote = existing?.userNote,
                     updatedAt = now,
                 ),
             )
             if (alsoSyncShikimori) {
-                shikimoriSyncRepository.enqueueRateUpsert(
+                multiTrackerSyncCoordinator.enqueueRateUpsertAll(
                     animeId = item.anime.id,
-                    shikimoriId = item.anime.shikimoriId ?: item.raw.shikimoriId,
+                    shikimoriId = item.anime.shikimoriId ?: item.raw.shikimoriId ?: item.raw.malId,
+                    malId = item.anime.malId ?: item.raw.malId ?: item.anime.shikimoriId ?: item.raw.shikimoriId,
+                    anilistId = item.anime.anilistId,
                     status = item.raw.status,
                     episodes = mergedEpisodes,
                     score = mergedScore,
+                    rewatchCount = existing?.rewatchCount ?: 0,
+                    userNote = existing?.userNote,
                 )
             }
             imported++
         }
         imported
     }
+
+    private fun findBestMatch(item: AnixartRawItem, candidates: List<Anime>): Pair<Anime, Double>? =
+        candidates
+            .map { cand ->
+                val scoreRu = TitleNormalizer.jaroWinklerSimilarity(item.title, cand.titleRu)
+                val scoreEn = item.originalTitle?.let { orig ->
+                    maxOf(
+                        cand.titleEn?.let { TitleNormalizer.jaroWinklerSimilarity(orig, it) } ?: 0.0,
+                        cand.titleRomaji?.let { TitleNormalizer.jaroWinklerSimilarity(orig, it) } ?: 0.0,
+                    )
+                } ?: maxOf(
+                    cand.titleEn?.let { TitleNormalizer.jaroWinklerSimilarity(item.title, it) } ?: 0.0,
+                    cand.titleRomaji?.let { TitleNormalizer.jaroWinklerSimilarity(item.title, it) } ?: 0.0,
+                )
+                cand to maxOf(scoreRu, scoreEn)
+            }
+            .maxByOrNull { it.second }
+
+    private fun AnimeEntity.toBriefAnime(): Anime = Anime(
+        id = id,
+        shikimoriId = shikimoriId,
+        malId = malId,
+        anilistId = anilistId,
+        anilibertyId = anilibertyId,
+        titleRu = titleRu,
+        titleEn = titleEn,
+        titleRomaji = titleRomaji,
+        posterUrl = posterUrl,
+        year = year,
+    )
 
     companion object {
         internal fun parseAnixartJson(json: Json, rawJson: String): List<AnixartRawItem> {
@@ -243,9 +303,10 @@ class AnixartImporter @Inject constructor(
                 ?: obj.str("user_status")?.let(::mapStatusStringOrNull)
                 ?: obj.str("status")?.let(::mapStatusStringOrNull)
             val status = explicitListStatus ?: defaultStatus ?: WatchStatus.PLANNED
-            val episodes = obj.int("episodes")
-                ?: obj.int("watched_episodes")
+            // Предпочитаем явный счётчик просмотренных серий перед общим `episodes` релиза.
+            val episodes = obj.int("watched_episodes")
                 ?: obj.int("episodes_watched")
+                ?: obj.int("episodes")
                 ?: 0
             val rawScore = obj.int("score") ?: obj.int("my_vote") ?: obj.int("grade") ?: 0
             // В Anixart оценки часто в 5-балльной шкале (1..5) → аккуратно приводим к 10-балльной (2..10), если <= 5.
@@ -295,3 +356,4 @@ class AnixartImporter @Inject constructor(
             (this[key] as? JsonPrimitive)?.longOrNull
     }
 }
+

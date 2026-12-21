@@ -27,14 +27,23 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -46,6 +55,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
@@ -57,6 +68,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,9 +76,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -80,27 +96,18 @@ import com.aninya.core.designsystem.theme.AniNyaTokens
 import com.aninya.core.designsystem.theme.DynamicPosterTheme
 import com.aninya.core.model.Anime
 import com.aninya.core.model.AnimeStatus
+import com.aninya.core.model.DownloadStatus
 import com.aninya.core.model.Episode
 import com.aninya.core.model.EpisodeProgress
 import com.aninya.core.model.WatchStatus
 import com.aninya.data.catalog.EpisodeMetadataEnricher
+import com.aninya.provider.api.ProviderSearchHit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.DownloadDone
-import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.window.Dialog
-import com.aninya.core.model.DownloadStatus
-import com.aninya.provider.api.ProviderSearchHit
+private const val EPISODE_RANGE_SIZE = 50
 
 private val WATCH_STATUS_LABELS = mapOf(
     WatchStatus.WATCHING to "Смотрю",
@@ -118,6 +125,7 @@ fun DetailsScreen(
     onWatchEpisode: (animeId: String, episodeNumber: Int, providerId: String, voiceover: String) -> Unit,
     onOpenAnime: (String) -> Unit = {},
     onOpenExtensions: (() -> Unit)? = null,
+    onOpenTrackers: (() -> Unit)? = null,
     viewModel: DetailsViewModel = hiltViewModel(),
 ) {
     LaunchedEffect(animeId) {
@@ -130,6 +138,8 @@ fun DetailsScreen(
         seedColorArgb = state.seedColorArgb,
         enabled = state.dynamicPosterThemeEnabled,
         oledDarkMode = state.oledDarkMode,
+        trueAmoledBlack = state.trueAmoledBlack,
+        palette = state.themePalette,
     ) {
         Surface(
             modifier = Modifier.fillMaxSize(),
@@ -142,8 +152,23 @@ fun DetailsScreen(
                     }
                 }
                 state.error != null && state.anime == null -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .statusBarsPadding()
+                                .padding(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Назад",
+                            )
+                        }
                         Column(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(24.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -165,26 +190,33 @@ fun DetailsScreen(
                         },
                         onOpenAnime = onOpenAnime,
                         onOpenExtensions = onOpenExtensions,
+                        onOpenTrackers = onOpenTrackers,
                         onDownloadEpisode = viewModel::downloadEpisode,
                         onDownloadAll = viewModel::downloadAllRemainingEpisodes,
+                        onToggleSingleWatched = viewModel::toggleSingleEpisodeWatched,
                         onMarkWatchedUpTo = viewModel::markWatchedUpTo,
                         onToggleAntiSpoiler = { viewModel.toggleAntiSpoilerMode(!state.antiSpoilerMode) },
+                        onToggleHideFillers = { viewModel.toggleHideFillers(!state.hideFillers) },
                         onToggleCollection = viewModel::toggleCollection,
                         onCreateCollection = viewModel::createCollectionAndAdd,
                         onClearActionMessage = viewModel::clearActionMessage,
                         onSelectTab = viewModel::selectTab,
-                        onSelectProvider = viewModel::selectProvider,
+                        onSelectProvider = { pid -> viewModel.selectProvider(pid) },
                         onSelectVoiceover = viewModel::selectVoiceover,
                         onSelectUnifiedVoiceover = viewModel::selectUnifiedVoiceover,
                         onPinFavoriteStudio = viewModel::pinFavoriteStudio,
                         onSearchManualBind = viewModel::searchManualBind,
                         onBindManualMatch = viewModel::bindManualMatch,
+                        onUnbindSource = viewModel::unbindCurrentSource,
                         onSetWatchStatus = viewModel::setWatchStatus,
                         onUpdateRatingAndEpisodes = viewModel::updateRatingAndEpisodes,
                         onPosterColorExtracted = viewModel::onPosterColorExtracted,
                         onLoadMoreComments = { viewModel.loadComments(reset = false) },
                         onRetryComments = { viewModel.loadComments(reset = true) },
                         onPostComment = viewModel::postComment,
+                        onClickStudio = viewModel::openStudioFilmography,
+                        onClickSeiyuu = viewModel::openSeiyuuFilmography,
+                        onDismissFilmography = viewModel::dismissFilmographySheet,
                     )
                 }
             }
@@ -201,10 +233,13 @@ private fun DetailsContent(
     onWatchEpisode: (Int) -> Unit,
     onOpenAnime: (String) -> Unit,
     onOpenExtensions: (() -> Unit)?,
+    onOpenTrackers: (() -> Unit)?,
     onDownloadEpisode: (Int) -> Unit,
     onDownloadAll: () -> Unit,
+    onToggleSingleWatched: (Int) -> Unit,
     onMarkWatchedUpTo: (Int) -> Unit,
     onToggleAntiSpoiler: () -> Unit,
+    onToggleHideFillers: () -> Unit,
     onToggleCollection: (Long) -> Unit,
     onCreateCollection: (String, String) -> Unit,
     onClearActionMessage: () -> Unit,
@@ -215,21 +250,27 @@ private fun DetailsContent(
     onPinFavoriteStudio: (String) -> Unit,
     onSearchManualBind: (String) -> Unit,
     onBindManualMatch: (ProviderSearchHit) -> Unit,
+    onUnbindSource: () -> Unit,
     onSetWatchStatus: (WatchStatus?) -> Unit,
-    onUpdateRatingAndEpisodes: (WatchStatus, Int, Int) -> Unit,
+    onUpdateRatingAndEpisodes: (WatchStatus, Int, Int, Int, String?, Boolean) -> Unit,
     onPosterColorExtracted: (Int) -> Unit,
     onLoadMoreComments: () -> Unit,
     onRetryComments: () -> Unit,
     onPostComment: (String) -> Unit,
+    onClickStudio: (String) -> Unit,
+    onClickSeiyuu: (String, Long?) -> Unit,
+    onDismissFilmography: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
     var paletteExtracted by remember(anime.id) { mutableStateOf(false) }
     var manualBindDialogOpen by remember { mutableStateOf(false) }
     var ratingDialogOpen by remember { mutableStateOf(false) }
     var collectionsDialogOpen by remember { mutableStateOf(false) }
     var episodesGridMode by rememberSaveable { mutableStateOf(false) }
     var episodesDescending by rememberSaveable { mutableStateOf(false) }
+    var selectedRangeIndex by rememberSaveable(anime.id) { mutableIntStateOf(0) }
     var askedNotificationPermission by rememberSaveable { mutableStateOf(false) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -261,6 +302,14 @@ private fun DetailsContent(
             .build()
     }
 
+    state.filmographySheet?.let { sheet ->
+        FilmographyBottomSheet(
+            state = sheet,
+            onOpenAnime = onOpenAnime,
+            onDismiss = onDismissFilmography,
+        )
+    }
+
     if (collectionsDialogOpen) {
         AnimeCollectionsDialog(
             collections = state.collections,
@@ -273,12 +322,16 @@ private fun DetailsContent(
 
     if (manualBindDialogOpen) {
         ManualBindDialog(
-            initialQuery = anime.titleRu,
+            anime = anime,
             state = state,
             onSearch = onSearchManualBind,
             onSelectHit = { hit ->
                 manualBindDialogOpen = false
                 onBindManualMatch(hit)
+            },
+            onUnbind = {
+                manualBindDialogOpen = false
+                onUnbindSource()
             },
             onDismiss = { manualBindDialogOpen = false },
         )
@@ -290,9 +343,9 @@ private fun DetailsContent(
             anime = anime,
             initialEntry = state.libraryEntry,
             defaultWatchedCount = watchedFromPlayer,
-            onSave = { st, score, eps ->
+            onSave = { st, score, eps, rewatches, note, notify ->
                 ratingDialogOpen = false
-                onUpdateRatingAndEpisodes(st, score, eps)
+                onUpdateRatingAndEpisodes(st, score, eps, rewatches, note, notify)
             },
             onRemove = {
                 ratingDialogOpen = false
@@ -303,6 +356,7 @@ private fun DetailsContent(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .navigationBarsPadding(),
@@ -370,7 +424,7 @@ private fun DetailsContent(
                         contentDescription = anime.titleRu,
                         contentScale = ContentScale.Crop,
                         onSuccess = { success ->
-                            if (!paletteExtracted && state.dynamicPosterThemeEnabled) {
+                            if (!paletteExtracted && state.seedColorArgb == null && state.dynamicPosterThemeEnabled) {
                                 paletteExtracted = true
                                 val img = success.result.image
                                 scope.launch(Dispatchers.Default) {
@@ -558,6 +612,16 @@ private fun DetailsContent(
                                 Spacer(Modifier.width(4.dp))
                                 Text("Привязать", style = MaterialTheme.typography.labelSmall)
                             }
+                        } else if (!anime.id.startsWith("libria:") && anime.anilibertyId != null && state.episodes.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = onUnbindSource,
+                                shape = RoundedCornerShape(999.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            ) {
+                                Icon(Icons.Rounded.LinkOff, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Отвязать", style = MaterialTheme.typography.labelSmall)
+                            }
                         }
                     }
                 }
@@ -737,23 +801,80 @@ private fun DetailsContent(
                         }
                     }
                 } else {
-                    val displayedEpisodes = if (episodesDescending) state.episodes.reversed() else state.episodes
+                    val fillerCount = state.episodes.count { it.isFiller }
+                    val filteredEpisodes = if (state.hideFillers) {
+                        state.episodes.filterNot { it.isFiller }
+                    } else {
+                        state.episodes
+                    }
+                    val orderedEpisodes = if (episodesDescending) filteredEpisodes.reversed() else filteredEpisodes
+                    val useRanges = orderedEpisodes.size > EPISODE_RANGE_SIZE
+                    val chunks = if (useRanges) orderedEpisodes.chunked(EPISODE_RANGE_SIZE) else listOf(orderedEpisodes)
+                    val safeRangeIdx = selectedRangeIndex.coerceIn(0, (chunks.size - 1).coerceAtLeast(0))
+                    val rangeLabels = if (useRanges) {
+                        chunks.map { chunk ->
+                            val first = chunk.first().number
+                            val last = chunk.last().number
+                            if (first <= last) "$first–$last" else "$first–$last"
+                        }
+                    } else {
+                        emptyList()
+                    }
+                    val displayedEpisodes = chunks.getOrElse(safeRangeIdx) { emptyList() }
+
                     item(key = "episodes_toolbar") {
                         EpisodesToolbar(
                             totalCount = state.episodes.size,
+                            visibleCount = filteredEpisodes.size,
+                            fillerCount = fillerCount,
                             isGridMode = episodesGridMode,
                             isDescending = episodesDescending,
                             antiSpoilerMode = state.antiSpoilerMode,
+                            hideFillers = state.hideFillers,
+                            rangeLabels = rangeLabels,
+                            selectedRangeIndex = safeRangeIdx,
+                            onSelectRange = { selectedRangeIndex = it },
+                            onJumpToEpisode = { targetEp ->
+                                val chunkIdx = chunks.indexOfFirst { chunk -> chunk.any { it.number == targetEp } }
+                                if (chunkIdx >= 0) {
+                                    selectedRangeIndex = chunkIdx
+                                    val posInChunk = chunks[chunkIdx].indexOfFirst { it.number == targetEp }
+                                    if (posInChunk >= 0) {
+                                        val lazyIdx = if (episodesGridMode) 4 + (posInChunk / 5) else 4 + posInChunk
+                                        scope.launch {
+                                            runCatching { listState.animateScrollToItem(lazyIdx) }
+                                        }
+                                    }
+                                } else {
+                                    onWatchEpisode(targetEp)
+                                }
+                            },
                             onToggleGridMode = { episodesGridMode = !episodesGridMode },
-                            onToggleSort = { episodesDescending = !episodesDescending },
+                            onToggleSort = {
+                                episodesDescending = !episodesDescending
+                                selectedRangeIndex = 0
+                            },
                             onToggleAntiSpoiler = onToggleAntiSpoiler,
+                            onToggleHideFillers = {
+                                onToggleHideFillers()
+                                selectedRangeIndex = 0
+                            },
                             onDownloadAll = {
                                 ensureNotificationPermissionHint()
                                 onDownloadAll()
                             },
                         )
                     }
-                    if (episodesGridMode) {
+                    if (displayedEpisodes.isEmpty()) {
+                        item(key = "episodes_all_filtered") {
+                            Text(
+                                text = "Все серии скрыты фильтром «Скрыть филлеры».",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(16.dp),
+                            )
+                        }
+                    } else if (episodesGridMode) {
                         val gridRows = displayedEpisodes.chunked(5)
                         items(
                             items = gridRows,
@@ -784,6 +905,7 @@ private fun DetailsContent(
                                     ensureNotificationPermissionHint()
                                     onDownloadEpisode(ep.number)
                                 },
+                                onToggleSingleWatched = { onToggleSingleWatched(ep.number) },
                                 onMarkWatchedUpTo = { onMarkWatchedUpTo(ep.number) },
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp),
                             )
@@ -796,8 +918,11 @@ private fun DetailsContent(
                     RichOverviewSection(
                         anime = anime,
                         extras = state.richExtras,
+                        isLoadingExtras = state.isLoadingExtras,
                         onOpenAnime = onOpenAnime,
                         onOpenTrailer = { url -> openExternalUrl(context, url) },
+                        onClickStudio = onClickStudio,
+                        onClickSeiyuu = onClickSeiyuu,
                     )
                 }
             }
@@ -806,9 +931,29 @@ private fun DetailsContent(
                     ShikimoriCommentComposer(
                         isSignedIn = state.isShikimoriSignedIn,
                         isPosting = state.isPostingComment,
+                        commentPostedSeq = state.commentPostedSeq,
                         onPost = onPostComment,
+                        onOpenTrackers = onOpenTrackers,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     )
+                }
+                if (state.commentsError != null && state.comments.isNotEmpty()) {
+                    item(key = "comments_inline_error") {
+                        Card(
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = state.commentsError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(12.dp),
+                            )
+                        }
+                    }
                 }
                 if (state.isLoadingComments && state.comments.isEmpty()) {
                     item(key = "comments_loading") {
@@ -877,11 +1022,13 @@ private fun EpisodeRowCard(
     antiSpoilerMode: Boolean,
     onClick: () -> Unit,
     onDownload: () -> Unit,
+    onToggleSingleWatched: () -> Unit,
     onMarkWatchedUpTo: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val isWatched = progress?.isWatched == true
     val hideSpoiler = antiSpoilerMode && !isWatched
+    var watchMenuExpanded by remember { mutableStateOf(false) }
 
     Card(
         onClick = onClick,
@@ -1005,10 +1152,41 @@ private fun EpisodeRowCard(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    Text(
-                        text = "${episode.number} серия",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "${episode.number} серия",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        if (episode.isFiller) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = AniNyaTokens.OpeningAmber.copy(alpha = 0.22f),
+                            ) {
+                                Text(
+                                    text = "ФИЛЛЕР",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = AniNyaTokens.OpeningAmber,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
+                        if (episode.isRecap) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            ) {
+                                Text(
+                                    text = "РЕКАП",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
+                    }
                     if (hideSpoiler) {
                         Text(
                             text = "Скрыто (Анти-спойлер)",
@@ -1035,13 +1213,41 @@ private fun EpisodeRowCard(
                         )
                     }
                 }
-                if (!isWatched) {
-                    IconButton(onClick = onMarkWatchedUpTo) {
+                Box {
+                    IconButton(onClick = { watchMenuExpanded = true }) {
                         Icon(
                             imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = "Просмотрено до ${episode.number} серии",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            contentDescription = "Отметить просмотр",
+                            tint = if (isWatched) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                            },
                             modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = watchMenuExpanded,
+                        onDismissRequest = { watchMenuExpanded = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (isWatched) "Снять отметку с ${episode.number} серии"
+                                    else "Отметить только ${episode.number} серию",
+                                )
+                            },
+                            onClick = {
+                                watchMenuExpanded = false
+                                onToggleSingleWatched()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Отметить просмотренным до ${episode.number}-й") },
+                            onClick = {
+                                watchMenuExpanded = false
+                                onMarkWatchedUpTo()
+                            },
                         )
                     }
                 }
@@ -1092,15 +1298,28 @@ private fun EpisodeRowCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ManualBindDialog(
-    initialQuery: String,
+    anime: Anime,
     state: DetailsUiState,
     onSearch: (String) -> Unit,
     onSelectHit: (ProviderSearchHit) -> Unit,
+    onUnbind: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var query by remember(initialQuery) { mutableStateOf(initialQuery) }
+    val focusManager = LocalFocusManager.current
+    var query by remember(anime.id) { mutableStateOf(anime.titleRu) }
+    val suggestions = remember(anime.id, anime.titleRu, anime.titleEn, anime.titleRomaji) {
+        listOfNotNull(
+            anime.titleRu.takeIf { it.isNotBlank() },
+            anime.titleEn?.takeIf { it.isNotBlank() },
+            anime.titleRomaji?.takeIf { it.isNotBlank() },
+        ).distinctBy { it.lowercase() }
+    }
+    val dedupedHits = remember(state.manualBindHits) {
+        state.manualBindHits.distinctBy { it.remoteIdOrUrl }
+    }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -1125,10 +1344,42 @@ private fun ManualBindDialog(
                         onValueChange = { query = it },
                         label = { Text("Поиск в источнике") },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                focusManager.clearFocus()
+                                if (query.isNotBlank() && !state.manualBindSearching) {
+                                    onSearch(query)
+                                }
+                            },
+                        ),
                         modifier = Modifier.weight(1f),
                     )
-                    IconButton(onClick = { onSearch(query) }, enabled = query.isNotBlank() && !state.manualBindSearching) {
+                    IconButton(
+                        onClick = {
+                            focusManager.clearFocus()
+                            onSearch(query)
+                        },
+                        enabled = query.isNotBlank() && !state.manualBindSearching,
+                    ) {
                         Icon(Icons.Rounded.Search, contentDescription = "Найти")
+                    }
+                }
+                if (suggestions.size > 1) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        suggestions.forEach { alt ->
+                            FilterChip(
+                                selected = query.equals(alt, ignoreCase = true),
+                                onClick = {
+                                    query = alt
+                                    onSearch(alt)
+                                },
+                                label = { Text(alt, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            )
+                        }
                     }
                 }
                 if (state.manualBindSearching) {
@@ -1147,10 +1398,10 @@ private fun ManualBindDialog(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(240.dp),
+                        .height(230.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    items(state.manualBindHits, key = { it.remoteIdOrUrl }) { hit ->
+                    items(dedupedHits, key = { it.remoteIdOrUrl }) { hit ->
                         Card(
                             shape = RoundedCornerShape(12.dp),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -1176,15 +1427,33 @@ private fun ManualBindDialog(
                         }
                     }
                 }
-                OutlinedButton(
-                    onClick = onDismiss,
-                    shape = RoundedCornerShape(999.dp),
-                    modifier = Modifier.align(Alignment.End),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Закрыть")
+                    if (state.matchedRemoteTitle != null) {
+                        OutlinedButton(
+                            onClick = onUnbind,
+                            shape = RoundedCornerShape(999.dp),
+                        ) {
+                            Icon(Icons.Rounded.LinkOff, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Отвязать", color = AniNyaTokens.ErrorRed)
+                        }
+                    } else {
+                        Spacer(Modifier.width(1.dp))
+                    }
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(999.dp),
+                    ) {
+                        Text("Закрыть")
+                    }
                 }
             }
         }
     }
 }
+
 

@@ -17,6 +17,7 @@ import com.aninya.data.tracker.ShikimoriSyncRepository
 import com.aninya.data.tracker.TrackerAccount
 import com.aninya.data.tracker.WebDavConfig
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -24,6 +25,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 data class PendingTrackerAuth(
@@ -36,6 +38,10 @@ data class SyncBackupUiState(
     val aniListAccount: TrackerAccount? = null,
     val malAccount: TrackerAccount? = null,
     val pendingSyncCount: Int = 0,
+    val shikimoriPendingCount: Int = 0,
+    val aniListPendingCount: Int = 0,
+    val malPendingCount: Int = 0,
+    val failedSyncCount: Int = 0,
     val hasBuiltInOAuth: Boolean = false,
     val hasBuiltInAniListOAuth: Boolean = false,
     val hasBuiltInMalOAuth: Boolean = false,
@@ -67,32 +73,70 @@ class SyncAndBackupViewModel @Inject constructor(
             hasBuiltInOAuth = shikimoriSyncRepository.hasBuiltInCredentials,
             hasBuiltInAniListOAuth = multiTrackerSyncCoordinator.hasBuiltInAniListClientId,
             hasBuiltInMalOAuth = multiTrackerSyncCoordinator.hasBuiltInMalClientId,
-            clientId = shikimoriSyncRepository.getClientCredentials().first,
-            clientSecret = shikimoriSyncRepository.getClientCredentials().second,
-            aniListClientId = multiTrackerSyncCoordinator.getAniListClientId(),
-            malClientId = multiTrackerSyncCoordinator.getMalClientId(),
-            webDavConfig = backupManager.getWebDavConfig(),
         ),
     )
+
+    init {
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                val (customShikiId, customShikiSecret) = shikimoriSyncRepository.getCustomClientCredentials()
+                LoadedCredentials(
+                    shikiClientId = customShikiId,
+                    shikiClientSecret = customShikiSecret,
+                    aniListClientId = multiTrackerSyncCoordinator.getCustomAniListClientId(),
+                    malClientId = multiTrackerSyncCoordinator.getCustomMalClientId(),
+                    webDavConfig = backupManager.getWebDavConfig(),
+                )
+            }
+            localState.update {
+                it.copy(
+                    clientId = loaded.shikiClientId,
+                    clientSecret = loaded.shikiClientSecret,
+                    aniListClientId = loaded.aniListClientId,
+                    malClientId = loaded.malClientId,
+                    webDavConfig = loaded.webDavConfig,
+                )
+            }
+        }
+    }
+
+    private val queueCountsFlow = combine(
+        multiTrackerSyncCoordinator.shikimoriPendingCount,
+        multiTrackerSyncCoordinator.aniListPendingCount,
+        multiTrackerSyncCoordinator.malPendingCount,
+        multiTrackerSyncCoordinator.failedSyncCount,
+    ) { shikiPending, aniListPending, malPending, failed ->
+        QueueCountsSnapshot(
+            shikimoriPending = shikiPending,
+            aniListPending = aniListPending,
+            malPending = malPending,
+            failed = failed,
+        )
+    }
 
     private val accountsFlow = combine(
         shikimoriSyncRepository.account,
         multiTrackerSyncCoordinator.aniListAccount,
         multiTrackerSyncCoordinator.malAccount,
-        shikimoriSyncRepository.pendingSyncCount,
-    ) { shiki, anilist, mal, pending ->
-        AccountsSnapshot(shiki, anilist, mal, pending)
+        queueCountsFlow,
+    ) { shiki, anilist, mal, counts ->
+        AccountsSnapshot(shiki, anilist, mal, counts)
     }
 
     val uiState: StateFlow<SyncBackupUiState> = combine(
         accountsFlow,
         localState,
     ) { acc, local ->
+        val c = acc.counts
         local.copy(
             account = acc.shiki,
             aniListAccount = acc.aniList,
             malAccount = acc.mal,
-            pendingSyncCount = acc.pending,
+            pendingSyncCount = c.shikimoriPending + c.aniListPending + c.malPending,
+            shikimoriPendingCount = c.shikimoriPending,
+            aniListPendingCount = c.aniListPending,
+            malPendingCount = c.malPending,
+            failedSyncCount = c.failed,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -103,7 +147,9 @@ class SyncAndBackupViewModel @Inject constructor(
     fun syncAllTrackersNow() {
         viewModelScope.launch {
             localState.update { it.copy(isBusy = true, statusMessage = "Синхронизируем подключённые трекеры…") }
-            val report = multiTrackerSyncCoordinator.syncAllConnected()
+            val report = withContext(Dispatchers.IO) {
+                multiTrackerSyncCoordinator.syncAllConnected()
+            }
             localState.update {
                 it.copy(
                     isBusy = false,
@@ -113,17 +159,61 @@ class SyncAndBackupViewModel @Inject constructor(
         }
     }
 
+    fun retryFailedSyncs() {
+        viewModelScope.launch {
+            localState.update { it.copy(isBusy = true, statusMessage = "Повторяем неудачные синхронизации…") }
+            val report = withContext(Dispatchers.IO) {
+                multiTrackerSyncCoordinator.retryFailedSyncs()
+            }
+            localState.update {
+                it.copy(
+                    isBusy = false,
+                    statusMessage = if (report.isEmpty()) {
+                        "Нет подключённых трекеров"
+                    } else {
+                        "Повтор выполнен:\n" + report.joinToString("\n")
+                    },
+                )
+            }
+        }
+    }
+
     // --- Shikimori ---
 
-    fun openShikimoriOAuth(context: Context, clientId: String = "", useOob: Boolean = false) {
-        val effectiveId = clientId.trim().ifBlank { shikimoriSyncRepository.getClientCredentials().first }
-        if (effectiveId.isBlank()) {
-            localState.update { it.copy(statusMessage = "Введите Client ID приложения Shikimori") }
-            return
-        }
+    fun openShikimoriOAuth(
+        context: Context,
+        clientId: String = "",
+        clientSecret: String = "",
+        useOob: Boolean = false,
+    ) {
+        val trimmedId = clientId.trim()
+        val trimmedSecret = clientSecret.trim()
+        val prevState = localState.value
+        val shouldPersistCredentials = trimmedId.isNotBlank() ||
+            trimmedSecret.isNotBlank() ||
+            trimmedId != prevState.clientId ||
+            trimmedSecret != prevState.clientSecret
+
         viewModelScope.launch {
-            val redirect = if (useOob) ShikimoriClient.OOB_REDIRECT_URI else ShikimoriClient.DEFAULT_REDIRECT_URI
-            val url = shikimoriSyncRepository.buildAuthorizeUrl(effectiveId, redirect)
+            val result = withContext(Dispatchers.IO) {
+                if (shouldPersistCredentials) {
+                    shikimoriSyncRepository.saveClientCredentials(trimmedId, trimmedSecret)
+                }
+                val effectiveId = trimmedId.ifBlank { shikimoriSyncRepository.getClientCredentials().first }
+                if (effectiveId.isBlank()) {
+                    return@withContext null
+                }
+                val redirect = if (useOob) ShikimoriClient.OOB_REDIRECT_URI else ShikimoriClient.DEFAULT_REDIRECT_URI
+                val url = shikimoriSyncRepository.buildAuthorizeUrl(effectiveId, redirect)
+                val (customId, customSecret) = shikimoriSyncRepository.getCustomClientCredentials()
+                Triple(url, customId, customSecret)
+            }
+            if (result == null) {
+                localState.update { it.copy(statusMessage = "Введите Client ID приложения Shikimori") }
+                return@launch
+            }
+            val (url, customId, customSecret) = result
+            localState.update { it.copy(clientId = customId, clientSecret = customSecret) }
             openUrlInBrowser(context, url)
         }
     }
@@ -134,23 +224,29 @@ class SyncAndBackupViewModel @Inject constructor(
         clientSecret: String = "",
         useOob: Boolean = false,
     ) {
-        val defaults = shikimoriSyncRepository.getClientCredentials()
-        val effectiveId = clientId.trim().ifBlank { defaults.first }
-        val effectiveSecret = clientSecret.trim().ifBlank { defaults.second }
-
         viewModelScope.launch {
             localState.update { it.copy(isBusy = true, statusMessage = "Выполняем вход в Shikimori...") }
+            val (effectiveId, effectiveSecret) = withContext(Dispatchers.IO) {
+                val defaults = shikimoriSyncRepository.getClientCredentials()
+                clientId.trim().ifBlank { defaults.first } to clientSecret.trim().ifBlank { defaults.second }
+            }
             val redirect = if (useOob) ShikimoriClient.OOB_REDIRECT_URI else ShikimoriClient.DEFAULT_REDIRECT_URI
-            when (val res = shikimoriSyncRepository.completeOAuthLogin(code, effectiveId, effectiveSecret, redirect)) {
+            val res = withContext(Dispatchers.IO) {
+                shikimoriSyncRepository.completeOAuthLogin(code, effectiveId, effectiveSecret, redirect)
+            }
+            when (res) {
                 is AppResult.Success -> {
+                    val (customId, customSecret) = withContext(Dispatchers.IO) {
+                        shikimoriSyncRepository.getCustomClientCredentials()
+                    }
                     localState.update {
                         it.copy(
-                            clientId = effectiveId,
-                            clientSecret = effectiveSecret,
+                            clientId = customId,
+                            clientSecret = customSecret,
                             statusMessage = "Вход выполнен: ${res.data.nickname}. Синхронизируем списки...",
                         )
                     }
-                    when (val sync = shikimoriSyncRepository.syncTwoWay()) {
+                    when (val sync = withContext(Dispatchers.IO) { shikimoriSyncRepository.syncTwoWay() }) {
                         is AppResult.Success -> localState.update {
                             it.copy(
                                 isBusy = false,
@@ -175,7 +271,7 @@ class SyncAndBackupViewModel @Inject constructor(
     fun syncShikimoriNow() {
         viewModelScope.launch {
             localState.update { it.copy(isBusy = true, statusMessage = null) }
-            val res = shikimoriSyncRepository.syncTwoWay()
+            val res = withContext(Dispatchers.IO) { shikimoriSyncRepository.syncTwoWay() }
             localState.update {
                 when (res) {
                     is AppResult.Success -> it.copy(
@@ -189,30 +285,55 @@ class SyncAndBackupViewModel @Inject constructor(
     }
 
     fun logoutShikimori() {
-        shikimoriSyncRepository.logout()
-        localState.update { it.copy(statusMessage = "Вышли из аккаунта Shikimori") }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { shikimoriSyncRepository.logout() }
+            localState.update { it.copy(statusMessage = "Вышли из аккаунта Shikimori") }
+        }
     }
 
     // --- AniList ---
 
     fun openAniListOAuth(context: Context, clientId: String = "") {
-        val effectiveId = clientId.trim().ifBlank { multiTrackerSyncCoordinator.getAniListClientId() }
-        if (effectiveId.isBlank()) {
-            localState.update { it.copy(statusMessage = "Укажите AniList Client ID (создаётся за 10 сек на anilist.co/settings/developer с Redirect URL aninya://auth/anilist)") }
-            return
+        val trimmedId = clientId.trim()
+        val clearedCustom = trimmedId.isBlank() && localState.value.aniListClientId.isNotBlank()
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val effectiveId = when {
+                    trimmedId.isNotBlank() -> trimmedId
+                    clearedCustom && multiTrackerSyncCoordinator.hasBuiltInAniListClientId -> ""
+                    else -> multiTrackerSyncCoordinator.getAniListClientId()
+                }
+                if (effectiveId.isBlank() && !multiTrackerSyncCoordinator.hasBuiltInAniListClientId) {
+                    return@withContext null
+                }
+                val url = multiTrackerSyncCoordinator.buildAniListAuthUrl(effectiveId)
+                val customId = multiTrackerSyncCoordinator.getCustomAniListClientId()
+                url to customId
+            }
+            if (result == null) {
+                localState.update {
+                    it.copy(
+                        statusMessage = "Укажите AniList Client ID (создаётся за 10 сек на anilist.co/settings/developer с Redirect URL aninya://auth/anilist)",
+                    )
+                }
+                return@launch
+            }
+            val (url, customId) = result
+            localState.update { it.copy(aniListClientId = customId) }
+            openUrlInBrowser(context, url)
         }
-        val url = multiTrackerSyncCoordinator.buildAniListAuthUrl(effectiveId)
-        localState.update { it.copy(aniListClientId = effectiveId) }
-        openUrlInBrowser(context, url)
     }
 
     fun completeAniListLogin(rawTokenOrUri: String) {
         viewModelScope.launch {
             localState.update { it.copy(isBusy = true, statusMessage = "Подключаем AniList…") }
-            when (val res = multiTrackerSyncCoordinator.completeAniListLogin(rawTokenOrUri)) {
+            val res = withContext(Dispatchers.IO) {
+                multiTrackerSyncCoordinator.completeAniListLogin(rawTokenOrUri)
+            }
+            when (res) {
                 is AppResult.Success -> {
                     localState.update { it.copy(statusMessage = "Вход AniList (${res.data.username}). Синхронизируем…") }
-                    when (val sync = multiTrackerSyncCoordinator.syncAniListTwoWay()) {
+                    when (val sync = withContext(Dispatchers.IO) { multiTrackerSyncCoordinator.syncAniListTwoWay() }) {
                         is AppResult.Success -> localState.update {
                             it.copy(
                                 isBusy = false,
@@ -232,7 +353,7 @@ class SyncAndBackupViewModel @Inject constructor(
     fun syncAniListNow() {
         viewModelScope.launch {
             localState.update { it.copy(isBusy = true, statusMessage = null) }
-            when (val res = multiTrackerSyncCoordinator.syncAniListTwoWay()) {
+            when (val res = withContext(Dispatchers.IO) { multiTrackerSyncCoordinator.syncAniListTwoWay() }) {
                 is AppResult.Success -> localState.update {
                     it.copy(
                         isBusy = false,
@@ -245,30 +366,50 @@ class SyncAndBackupViewModel @Inject constructor(
     }
 
     fun logoutAniList() {
-        multiTrackerSyncCoordinator.logoutAniList()
-        localState.update { it.copy(statusMessage = "Вышли из аккаунта AniList") }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { multiTrackerSyncCoordinator.logoutAniList() }
+            localState.update { it.copy(statusMessage = "Вышли из аккаунта AniList") }
+        }
     }
 
     // --- MyAnimeList ---
 
     fun openMalOAuth(context: Context, clientId: String = "") {
-        val effectiveId = clientId.trim().ifBlank { multiTrackerSyncCoordinator.getMalClientId() }
-        if (effectiveId.isBlank()) {
-            localState.update { it.copy(statusMessage = "Укажите MAL Client ID (myanimelist.net/apiconfig, Redirect URL: aninya://auth/mal)") }
-            return
+        val trimmedId = clientId.trim()
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val effectiveId = trimmedId.ifBlank { multiTrackerSyncCoordinator.getMalClientId() }
+                if (effectiveId.isBlank()) {
+                    return@withContext null
+                }
+                val url = multiTrackerSyncCoordinator.buildMalAuthUrl(effectiveId)
+                val customId = multiTrackerSyncCoordinator.getCustomMalClientId()
+                url to customId
+            }
+            if (result == null) {
+                localState.update {
+                    it.copy(
+                        statusMessage = "Укажите MAL Client ID (myanimelist.net/apiconfig, Redirect URL: aninya://auth/mal)",
+                    )
+                }
+                return@launch
+            }
+            val (url, customId) = result
+            localState.update { it.copy(malClientId = customId) }
+            openUrlInBrowser(context, url)
         }
-        val url = multiTrackerSyncCoordinator.buildMalAuthUrl(effectiveId)
-        localState.update { it.copy(malClientId = effectiveId) }
-        openUrlInBrowser(context, url)
     }
 
     fun completeMalLogin(code: String, clientId: String = "") {
         viewModelScope.launch {
             localState.update { it.copy(isBusy = true, statusMessage = "Подключаем MyAnimeList…") }
-            when (val res = multiTrackerSyncCoordinator.completeMalLogin(code, clientId)) {
+            val res = withContext(Dispatchers.IO) {
+                multiTrackerSyncCoordinator.completeMalLogin(code, clientId)
+            }
+            when (res) {
                 is AppResult.Success -> {
                     localState.update { it.copy(statusMessage = "Вход MAL (${res.data.username}). Синхронизируем…") }
-                    when (val sync = multiTrackerSyncCoordinator.syncMalTwoWay()) {
+                    when (val sync = withContext(Dispatchers.IO) { multiTrackerSyncCoordinator.syncMalTwoWay() }) {
                         is AppResult.Success -> localState.update {
                             it.copy(
                                 isBusy = false,
@@ -288,7 +429,7 @@ class SyncAndBackupViewModel @Inject constructor(
     fun syncMalNow() {
         viewModelScope.launch {
             localState.update { it.copy(isBusy = true, statusMessage = null) }
-            when (val res = multiTrackerSyncCoordinator.syncMalTwoWay()) {
+            when (val res = withContext(Dispatchers.IO) { multiTrackerSyncCoordinator.syncMalTwoWay() }) {
                 is AppResult.Success -> localState.update {
                     it.copy(
                         isBusy = false,
@@ -301,8 +442,10 @@ class SyncAndBackupViewModel @Inject constructor(
     }
 
     fun logoutMal() {
-        multiTrackerSyncCoordinator.logoutMal()
-        localState.update { it.copy(statusMessage = "Вышли из аккаунта MyAnimeList") }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { multiTrackerSyncCoordinator.logoutMal() }
+            localState.update { it.copy(statusMessage = "Вышли из аккаунта MyAnimeList") }
+        }
     }
 
     // --- MAL XML Export & Import ---
@@ -310,16 +453,19 @@ class SyncAndBackupViewModel @Inject constructor(
     fun exportMalXmlToUri(context: Context, uri: Uri) {
         viewModelScope.launch {
             localState.update { it.copy(isBusy = true, statusMessage = "Формируем MAL XML…") }
-            val stream = runCatching { context.contentResolver.openOutputStream(uri) }.getOrNull()
-            if (stream == null) {
-                localState.update { it.copy(isBusy = false, statusMessage = "Не удалось открыть файл для записи") }
-                return@launch
-            }
             val username = uiState.value.malAccount?.username
                 ?: uiState.value.account?.nickname
                 ?: uiState.value.aniListAccount?.username
                 ?: "AniNyaUser"
-            val res = stream.use { malXmlExporter.exportToStream(it, username) }
+            val res = withContext(Dispatchers.IO) {
+                val stream = runCatching { context.contentResolver.openOutputStream(uri) }.getOrNull()
+                    ?: return@withContext null
+                stream.use { malXmlExporter.exportToStream(it, username) }
+            }
+            if (res == null) {
+                localState.update { it.copy(isBusy = false, statusMessage = "Не удалось открыть файл для записи") }
+                return@launch
+            }
             localState.update {
                 when (res) {
                     is AppResult.Success -> it.copy(
@@ -336,14 +482,19 @@ class SyncAndBackupViewModel @Inject constructor(
     fun importMalXmlFromUri(context: Context, uri: Uri) {
         viewModelScope.launch {
             localState.update { it.copy(isBusy = true, statusMessage = "Импортируем MAL XML…") }
-            val bytes = runCatching {
-                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            }.getOrNull()
-            if (bytes == null || bytes.isEmpty()) {
+            val res = withContext(Dispatchers.IO) {
+                val bytes = runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                }.getOrNull()
+                if (bytes == null || bytes.isEmpty()) {
+                    return@withContext null
+                }
+                malXmlExporter.importFromBytes(bytes)
+            }
+            if (res == null) {
                 localState.update { it.copy(isBusy = false, statusMessage = "Файл XML пуст или недоступен") }
                 return@launch
             }
-            val res = malXmlExporter.importFromBytes(bytes)
             localState.update {
                 when (res) {
                     is AppResult.Success -> it.copy(
@@ -361,15 +512,20 @@ class SyncAndBackupViewModel @Inject constructor(
     fun analyzeAnixartUri(context: Context, uri: Uri) {
         viewModelScope.launch {
             localState.update { it.copy(isBusy = true, statusMessage = null, anixartProgressText = "Чтение JSON…", anixartPreview = null) }
-            val rawText = runCatching {
-                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-            }.getOrNull()
-            if (rawText.isNullOrBlank()) {
+            val res = withContext(Dispatchers.IO) {
+                val rawText = runCatching {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                }.getOrNull()
+                if (rawText.isNullOrBlank()) {
+                    return@withContext null
+                }
+                anixartImporter.analyzeExportJson(rawText) { done, total ->
+                    localState.update { it.copy(anixartProgressText = "Сопоставление тайтлов: $done / $total") }
+                }
+            }
+            if (res == null) {
                 localState.update { it.copy(isBusy = false, anixartProgressText = null, statusMessage = "Файл пуст или не удалось прочитать") }
                 return@launch
-            }
-            val res = anixartImporter.analyzeExportJson(rawText) { done, total ->
-                localState.update { it.copy(anixartProgressText = "Сопоставление тайтлов: $done / $total") }
             }
             localState.update {
                 when (res) {
@@ -393,7 +549,9 @@ class SyncAndBackupViewModel @Inject constructor(
         val preview = localState.value.anixartPreview ?: return
         viewModelScope.launch {
             localState.update { it.copy(isBusy = true) }
-            val count = anixartImporter.commitImport(preview, alsoSyncShikimori)
+            val count = withContext(Dispatchers.IO) {
+                anixartImporter.commitImport(preview, alsoSyncShikimori)
+            }
             localState.update {
                 it.copy(
                     isBusy = false,
@@ -412,12 +570,15 @@ class SyncAndBackupViewModel @Inject constructor(
     fun exportBackupToUri(context: Context, uri: Uri) {
         viewModelScope.launch {
             localState.update { it.copy(isBusy = true, statusMessage = null) }
-            val stream = runCatching { context.contentResolver.openOutputStream(uri) }.getOrNull()
-            if (stream == null) {
+            val res = withContext(Dispatchers.IO) {
+                val stream = runCatching { context.contentResolver.openOutputStream(uri) }.getOrNull()
+                    ?: return@withContext null
+                stream.use { backupManager.exportToStream(it) }
+            }
+            if (res == null) {
                 localState.update { it.copy(isBusy = false, statusMessage = "Не удалось открыть файл для записи") }
                 return@launch
             }
-            val res = stream.use { backupManager.exportToStream(it) }
             localState.update {
                 when (res) {
                     is AppResult.Success -> it.copy(
@@ -433,12 +594,15 @@ class SyncAndBackupViewModel @Inject constructor(
     fun importBackupFromUri(context: Context, uri: Uri) {
         viewModelScope.launch {
             localState.update { it.copy(isBusy = true, statusMessage = null) }
-            val stream = runCatching { context.contentResolver.openInputStream(uri) }.getOrNull()
-            if (stream == null) {
+            val res = withContext(Dispatchers.IO) {
+                val stream = runCatching { context.contentResolver.openInputStream(uri) }.getOrNull()
+                    ?: return@withContext null
+                stream.use { backupManager.importFromStream(it) }
+            }
+            if (res == null) {
                 localState.update { it.copy(isBusy = false, statusMessage = "Не удалось открыть файл бекапа") }
                 return@launch
             }
-            val res = stream.use { backupManager.importFromStream(it) }
             localState.update {
                 when (res) {
                     is AppResult.Success -> it.copy(
@@ -454,7 +618,9 @@ class SyncAndBackupViewModel @Inject constructor(
     fun uploadWebDav(config: WebDavConfig) {
         viewModelScope.launch {
             localState.update { it.copy(isBusy = true, statusMessage = null, webDavConfig = config) }
-            val res = backupManager.uploadToWebDav(config)
+            val res = withContext(Dispatchers.IO) {
+                backupManager.uploadToWebDav(config)
+            }
             localState.update {
                 when (res) {
                     is AppResult.Success -> it.copy(
@@ -470,7 +636,9 @@ class SyncAndBackupViewModel @Inject constructor(
     fun downloadWebDav(config: WebDavConfig) {
         viewModelScope.launch {
             localState.update { it.copy(isBusy = true, statusMessage = null, webDavConfig = config) }
-            val res = backupManager.downloadFromWebDav(config)
+            val res = withContext(Dispatchers.IO) {
+                backupManager.downloadFromWebDav(config)
+            }
             localState.update {
                 when (res) {
                     is AppResult.Success -> it.copy(
@@ -493,10 +661,25 @@ class SyncAndBackupViewModel @Inject constructor(
         }
     }
 
+    private data class LoadedCredentials(
+        val shikiClientId: String,
+        val shikiClientSecret: String,
+        val aniListClientId: String,
+        val malClientId: String,
+        val webDavConfig: WebDavConfig,
+    )
+
+    private data class QueueCountsSnapshot(
+        val shikimoriPending: Int,
+        val aniListPending: Int,
+        val malPending: Int,
+        val failed: Int,
+    )
+
     private data class AccountsSnapshot(
         val shiki: ShikimoriAccount?,
         val aniList: TrackerAccount?,
         val mal: TrackerAccount?,
-        val pending: Int,
+        val counts: QueueCountsSnapshot,
     )
 }

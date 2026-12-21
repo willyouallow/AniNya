@@ -8,10 +8,12 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.aninya.core.model.Anime4kPreset
+import com.aninya.core.model.AnimePlayerOverride
 import com.aninya.core.model.DohProvider
 import com.aninya.core.model.MirrorConfig
 import com.aninya.core.model.NetworkSettings
 import com.aninya.core.model.ProxyConfig
+import com.aninya.core.model.ThemePalette
 import com.aninya.core.model.UserPreferences
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
@@ -53,9 +55,11 @@ class SettingsRepository @Inject constructor(
             if (e is IOException) emit(androidx.datastore.preferences.core.emptyPreferences())
             else throw e
         }
-        .map { prefs ->
-            val decoded = prefs[Keys.NETWORK_SETTINGS_JSON]?.let { raw ->
-                runCatching { json.decodeFromString<NetworkSettings>(raw) }.getOrNull()
+        .map { prefs -> prefs[Keys.NETWORK_SETTINGS_JSON] to prefs[Keys.PROXY_CREDS_REVISION] }
+        .distinctUntilChanged()
+        .map { (raw, _) ->
+            val decoded = raw?.let {
+                runCatching { json.decodeFromString<NetworkSettings>(it) }.getOrNull()
             } ?: NetworkSettings()
             attachSecureProxyCredentials(decoded)
         }
@@ -66,9 +70,11 @@ class SettingsRepository @Inject constructor(
             if (e is IOException) emit(androidx.datastore.preferences.core.emptyPreferences())
             else throw e
         }
-        .map { prefs ->
-            prefs[Keys.USER_PREFERENCES_JSON]?.let { raw ->
-                runCatching { json.decodeFromString<UserPreferences>(raw) }.getOrNull()
+        .map { prefs -> prefs[Keys.USER_PREFERENCES_JSON] }
+        .distinctUntilChanged()
+        .map { raw ->
+            raw?.let {
+                runCatching { json.decodeFromString<UserPreferences>(it) }.getOrNull()
             } ?: UserPreferences()
         }
         .distinctUntilChanged()
@@ -105,7 +111,8 @@ class SettingsRepository @Inject constructor(
             val currentDecoded = if (raw.isNullOrBlank()) {
                 NetworkSettings()
             } else {
-                runCatching { json.decodeFromString<NetworkSettings>(raw) }.getOrNull() ?: return@edit
+                // Самовосстановление при повреждении JSON вместо вечной блокировки записи.
+                runCatching { json.decodeFromString<NetworkSettings>(raw) }.getOrDefault(NetworkSettings())
             }
             val updated = transform(attachSecureProxyCredentials(currentDecoded))
             persistProxyCredentials(updated.proxy)
@@ -117,7 +124,14 @@ class SettingsRepository @Inject constructor(
     }
 
     suspend fun setDohProvider(provider: DohProvider, customUrl: String = "") {
-        updateNetworkSettings { it.copy(dohProvider = provider, customDohUrl = customUrl) }
+        updateNetworkSettings { current ->
+            val nextCustomUrl = when {
+                provider == DohProvider.CUSTOM -> customUrl.trim()
+                customUrl.isNotBlank() -> customUrl.trim()
+                else -> current.customDohUrl
+            }
+            current.copy(dohProvider = provider, customDohUrl = nextCustomUrl)
+        }
     }
 
     suspend fun setProxyConfig(proxy: ProxyConfig) {
@@ -134,23 +148,53 @@ class SettingsRepository @Inject constructor(
             val current = if (raw.isNullOrBlank()) {
                 UserPreferences()
             } else {
-                runCatching { json.decodeFromString<UserPreferences>(raw) }.getOrNull() ?: return@edit
+                runCatching { json.decodeFromString<UserPreferences>(raw) }.getOrDefault(UserPreferences())
             }
             prefs[Keys.USER_PREFERENCES_JSON] = json.encodeToString(transform(current))
         }
     }
 
     suspend fun setOledDarkMode(enabled: Boolean) = updateUserPreferences { it.copy(oledDarkMode = enabled) }
+    suspend fun setTrueAmoledBlack(enabled: Boolean) = updateUserPreferences { it.copy(trueAmoledBlack = enabled) }
+    suspend fun setThemePalette(palette: ThemePalette) = updateUserPreferences { it.copy(themePalette = palette) }
     suspend fun setDynamicPosterTheme(enabled: Boolean) = updateUserPreferences { it.copy(dynamicPosterTheme = enabled) }
     suspend fun setAnime4kPreset(preset: Anime4kPreset) = updateUserPreferences { it.copy(anime4kPreset = preset) }
+    suspend fun setDebandEnabled(enabled: Boolean) = updateUserPreferences { it.copy(debandEnabled = enabled) }
+    suspend fun setAudioBoostPercent(percent: Int) = updateUserPreferences {
+        it.copy(audioBoostPercent = percent.coerceIn(100, 200))
+    }
+    suspend fun setNightAudioMode(enabled: Boolean) = updateUserPreferences { it.copy(nightAudioMode = enabled) }
+    suspend fun setSubFontScale(scale: Float) = updateUserPreferences {
+        it.copy(subFontScale = scale.coerceIn(0.6f, 2.0f))
+    }
+    suspend fun setBackgroundAudioEnabled(enabled: Boolean) = updateUserPreferences { it.copy(backgroundAudioEnabled = enabled) }
     suspend fun setAutoSkipOpening(enabled: Boolean) = updateUserPreferences { it.copy(autoSkipOpening = enabled) }
     suspend fun setAutoSkipEnding(enabled: Boolean) = updateUserPreferences { it.copy(autoSkipEnding = enabled) }
     suspend fun setMarkWatchedThresholdPercent(percent: Int) = updateUserPreferences {
         it.copy(markWatchedThresholdPercent = percent.coerceIn(50, 99))
     }
     suspend fun setAntiSpoilerMode(enabled: Boolean) = updateUserPreferences { it.copy(antiSpoilerMode = enabled) }
+    suspend fun setHideFillers(enabled: Boolean) = updateUserPreferences { it.copy(hideFillers = enabled) }
+    suspend fun setIncognitoMode(enabled: Boolean) = updateUserPreferences { it.copy(incognitoMode = enabled) }
+    suspend fun setAppLockEnabled(enabled: Boolean) = updateUserPreferences { it.copy(appLockEnabled = enabled) }
+    suspend fun setHideRecentPreview(enabled: Boolean) = updateUserPreferences { it.copy(hideRecentPreview = enabled) }
     suspend fun setOnboardingCompleted(completed: Boolean) = updateUserPreferences { it.copy(onboardingCompleted = completed) }
     suspend fun setVoiceoverPriority(studios: List<String>) = updateUserPreferences { it.copy(voiceoverPriority = studios) }
+
+    suspend fun setAnimePlayerOverride(animeId: String, override: AnimePlayerOverride) = updateUserPreferences { prefs ->
+        val next = LinkedHashMap(prefs.perAnimeOverrides)
+        next[animeId] = override
+        // Ограничиваем карту 100 последними тайтлами, чтобы DataStore оставался компактным.
+        while (next.size > 100) {
+            val firstKey = next.keys.firstOrNull() ?: break
+            next.remove(firstKey)
+        }
+        prefs.copy(perAnimeOverrides = next)
+    }
+
+    suspend fun clearAnimePlayerOverride(animeId: String) = updateUserPreferences { prefs ->
+        prefs.copy(perAnimeOverrides = prefs.perAnimeOverrides - animeId)
+    }
 
     suspend fun addExtensionRepoUrl(url: String) = updateUserPreferences { prefs ->
         val normalized = url.trim()

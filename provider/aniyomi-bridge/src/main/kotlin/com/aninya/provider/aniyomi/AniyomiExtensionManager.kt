@@ -8,10 +8,12 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
+import android.view.ContextThemeWrapper
 import androidx.core.content.FileProvider
 import androidx.preference.EditTextPreference
 import androidx.preference.ListPreference
 import androidx.preference.MultiSelectListPreference
+import androidx.preference.Preference
 import androidx.preference.PreferenceGroup
 import androidx.preference.PreferenceManager
 import androidx.preference.TwoStatePreference
@@ -19,6 +21,7 @@ import com.aninya.core.common.AppError
 import com.aninya.core.common.AppResult
 import com.aninya.core.common.ApplicationScope
 import com.aninya.core.common.IoDispatcher
+import com.aninya.core.database.dao.SourceMappingDao
 import com.aninya.core.datastore.SettingsRepository
 import com.aninya.provider.api.AnimeProvider
 import com.aninya.provider.api.AvailableExtension
@@ -31,6 +34,8 @@ import dalvik.system.PathClassLoader
 import eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
 import eu.kanade.tachiyomi.animesource.AnimeSourceFactory
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
+import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -47,6 +52,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -57,6 +63,25 @@ import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+
+enum class BrowseMode {
+    POPULAR,
+    LATEST,
+    SEARCH,
+}
+
+data class BrowseAnimeItem(
+    val title: String,
+    val url: String,
+    val posterUrl: String?,
+    val sourcePackage: String,
+    val sourceName: String,
+)
+
+data class BrowsePage(
+    val items: List<BrowseAnimeItem>,
+    val hasNextPage: Boolean,
+)
 
 @Serializable
 internal data class RepoExtensionIndexDto(
@@ -80,10 +105,11 @@ internal data class RepoSourceDto(
 
 /**
  * Полноценный менеджер APK-расширений Aniyomi для `full`-флейвора AniNya:
- * - Загружает и парсит пользовательские `index.min.json` репозитории расширений.
+ * - Загружает и парсит пользовательские `index.min.json` репозитории расширений (только HTTPS).
  * - Сканирует установленные пакеты с `tachiyomi.animeextension` и проверяет SHA-256 подпись APK.
  * - Кэширует `PathClassLoader` по (pkg, versionCode, signature) без утечек памяти, под Mutex.
  * - Поддерживает настройки расширений (`ConfigurableAnimeSource`) поверх `SharedPreferences` (`source_<id>`).
+ * - Поддерживает прямой обзор источников (`browseSource`) и автоочистку привязок `SourceMappingDao`.
  */
 @Singleton
 class AniyomiExtensionManager @Inject constructor(
@@ -91,6 +117,7 @@ class AniyomiExtensionManager @Inject constructor(
     private val okHttpClient: OkHttpClient,
     private val json: Json,
     private val settingsRepository: SettingsRepository,
+    private val sourceMappingDao: SourceMappingDao,
     private val bridgeInitializer: AniyomiBridgeInitializer,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
     @ApplicationScope private val applicationScope: CoroutineScope,
@@ -118,6 +145,7 @@ class AniyomiExtensionManager @Inject constructor(
     )
 
     private val refreshMutex = Mutex()
+    private val prefUpdateMutex = Mutex()
     private val loadedCache = ConcurrentHashMap<String, LoadedExtensionCache>()
 
     init {
@@ -194,7 +222,10 @@ class AniyomiExtensionManager @Inject constructor(
     }
 
     override suspend fun untrustExtension(pkg: String) {
-        loadedCache.remove(pkg)
+        val removed = loadedCache.remove(pkg)
+        if (removed != null) {
+            clearProviderMappings(removed.adapters.map { it.id })
+        }
         settingsRepository.untrustExtensionSignature(pkg)
     }
 
@@ -206,9 +237,12 @@ class AniyomiExtensionManager @Inject constructor(
         try {
             val parsedUrl = ext.apkUrl.toHttpUrlOrNull()
                 ?: return@withContext AppResult.Error(AppError.Parsing("Некорректный URL APK: ${ext.apkUrl}"))
+            if (!parsedUrl.isHttps) {
+                return@withContext AppResult.Error(AppError.Parsing("Скачивание APK разрешено только по HTTPS: ${ext.apkUrl}"))
+            }
             val request = Request.Builder()
                 .url(parsedUrl)
-                .header("User-Agent", "AniNya-Android/0.4")
+                .header("User-Agent", "AniNya-Android/0.5")
                 .get()
                 .build()
             okHttpClient.newCall(request).execute().use { response ->
@@ -269,15 +303,90 @@ class AniyomiExtensionManager @Inject constructor(
         true
     }.getOrDefault(false)
 
+    suspend fun browseSource(
+        packageName: String,
+        mode: BrowseMode,
+        query: String = "",
+        page: Int = 1,
+    ): AppResult<BrowsePage> = withContext(ioDispatcher) {
+        val cached = loadedCache[packageName]
+            ?: return@withContext AppResult.Error(
+                AppError.ProviderUnavailable(
+                    providerId = "aniyomi:$packageName",
+                    message = "Расширение не активно или не загружено",
+                ),
+            )
+        val source = cached.sources.firstOrNull()
+            ?: return@withContext AppResult.Error(
+                AppError.ProviderUnavailable(
+                    providerId = "aniyomi:$packageName",
+                    message = "В расширении не найдено доступных источников",
+                ),
+            )
+        val httpBaseUrl = (source as? AnimeHttpSource)?.baseUrl.orEmpty()
+        val safePage = page.coerceAtLeast(1)
+        try {
+            val animesPage = withTimeout(BROWSE_TIMEOUT_MS) {
+                when (mode) {
+                    BrowseMode.POPULAR -> source.getPopularAnime(safePage)
+                    BrowseMode.LATEST -> {
+                        if (source.supportsLatest) {
+                            source.getLatestUpdates(safePage)
+                        } else {
+                            source.getPopularAnime(safePage)
+                        }
+                    }
+                    BrowseMode.SEARCH -> {
+                        val trimmed = query.trim()
+                        if (trimmed.isEmpty()) {
+                            source.getPopularAnime(safePage)
+                        } else {
+                            val filters = runCatching { source.getFilterList() }.getOrDefault(AnimeFilterList())
+                            source.getSearchAnime(safePage, trimmed, filters)
+                        }
+                    }
+                }
+            }
+            val items = animesPage.animes.mapNotNull { anime ->
+                val url = anime.url.trim()
+                val title = anime.title.trim()
+                if (url.isEmpty() || title.isEmpty()) return@mapNotNull null
+                BrowseAnimeItem(
+                    title = title,
+                    url = url,
+                    posterUrl = resolveBrowsePosterUrl(anime.thumbnail_url, httpBaseUrl),
+                    sourcePackage = packageName,
+                    sourceName = source.name,
+                )
+            }
+            AppResult.Success(BrowsePage(items = items, hasNextPage = animesPage.hasNextPage))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            Log.w(TAG, "Failed to browse source $packageName ($mode, page=$safePage)", err)
+            AppResult.Error(
+                AppError.ProviderUnavailable(
+                    providerId = "aniyomi:$packageName:${source.id}",
+                    message = "Ошибка обзора ${source.name}: ${err.message ?: err.javaClass.simpleName}",
+                    cause = err,
+                ),
+            )
+        }
+    }
+
+    private fun themedPreferenceContext(): Context =
+        ContextThemeWrapper(context, R.style.Theme_AniyomiBridge_Preferences)
+
     override suspend fun getExtensionPreferences(pkg: String): List<ExtensionPrefItem> = withContext(Dispatchers.Main) {
         val cached = loadedCache[pkg] ?: return@withContext emptyList()
+        val themedCtx = themedPreferenceContext()
         val items = mutableListOf<ExtensionPrefItem>()
         for (src in cached.sources) {
             val configurable = src as? ConfigurableAnimeSource ?: continue
             runCatching {
-                val prefManager = PreferenceManager(context)
+                val prefManager = PreferenceManager(themedCtx)
                 prefManager.sharedPreferencesName = "source_${src.id}"
-                val screen = prefManager.createPreferenceScreen(context)
+                val screen = prefManager.createPreferenceScreen(themedCtx)
                 configurable.setupPreferenceScreen(screen)
                 val prefs = context.getSharedPreferences("source_${src.id}", Context.MODE_PRIVATE)
                 collectPreferences(src.id, screen, prefs, items)
@@ -289,35 +398,68 @@ class AniyomiExtensionManager @Inject constructor(
     }
 
     override suspend fun updateExtensionPreference(pkg: String, sourceId: Long, key: String, value: Any?) {
-        withContext(Dispatchers.Main) {
-            val prefs = context.getSharedPreferences("source_$sourceId", Context.MODE_PRIVATE)
-            prefs.edit().apply {
-                when (value) {
-                    is Boolean -> putBoolean(key, value)
-                    is String -> putString(key, value)
-                    is Set<*> -> putStringSet(key, value.mapNotNull { it?.toString() }.toSet())
-                    null -> remove(key)
-                    else -> putString(key, value.toString())
+        prefUpdateMutex.withLock {
+            val shouldPersist = withContext(Dispatchers.Main) {
+                val cached = loadedCache[pkg]
+                val src = cached?.sources?.firstOrNull { it.id == sourceId } as? ConfigurableAnimeSource
+                var accepted = true
+                if (src != null) {
+                    val themedCtx = themedPreferenceContext()
+                    runCatching {
+                        val prefManager = PreferenceManager(themedCtx)
+                        prefManager.sharedPreferencesName = "source_$sourceId"
+                        val screen = prefManager.createPreferenceScreen(themedCtx)
+                        src.setupPreferenceScreen(screen)
+                        val pref = screen.findPreference<Preference>(key)
+                        val listener = pref?.onPreferenceChangeListener
+                        if (listener != null) {
+                            accepted = listener.onPreferenceChange(pref, value)
+                        }
+                    }.onFailure { err ->
+                        Log.w(TAG, "Preference change listener failed for $pkg/$key", err)
+                    }
                 }
-            }.apply()
-
-            // Пробуем уведомить OnPreferenceChangeListener расширения, если он задан, и пересоздать источник при необходимости.
-            val cached = loadedCache[pkg]
-            val src = cached?.sources?.firstOrNull { it.id == sourceId } as? ConfigurableAnimeSource
-            if (src != null) {
-                runCatching {
-                    val prefManager = PreferenceManager(context)
-                    prefManager.sharedPreferencesName = "source_$sourceId"
-                    val screen = prefManager.createPreferenceScreen(context)
-                    src.setupPreferenceScreen(screen)
-                    val pref = screen.findPreference<androidx.preference.Preference>(key)
-                    pref?.onPreferenceChangeListener?.onPreferenceChange(pref, value)
+                if (accepted) {
+                    val prefs = context.getSharedPreferences("source_$sourceId", Context.MODE_PRIVATE)
+                    prefs.edit().apply {
+                        when (value) {
+                            is Boolean -> putBoolean(key, value)
+                            is String -> putString(key, value)
+                            is Set<*> -> putStringSet(key, value.mapNotNull { it?.toString() }.toSet())
+                            null -> remove(key)
+                            else -> putString(key, value.toString())
+                        }
+                    }.apply()
                 }
+                accepted
+            }
+            if (shouldPersist) {
+                // Сбрасываем кэш экземпляра расширения, чтобы новый домен/зеркало/хостер сразу подхватились.
+                loadedCache.remove(pkg)
+                refreshInstalled()
             }
         }
-        // Сбрасываем кэш экземпляра расширения, чтобы новый домен/зеркало/хостер сразу подхватились.
-        loadedCache.remove(pkg)
-        refreshInstalled()
+    }
+
+    private suspend fun clearProviderMappings(providerIds: List<String>) {
+        if (providerIds.isEmpty()) return
+        withContext(ioDispatcher) {
+            for (providerId in providerIds) {
+                runCatching { sourceMappingDao.deleteByProvider(providerId) }
+                    .onFailure { err -> Log.w(TAG, "Failed to clear mappings for $providerId", err) }
+            }
+        }
+    }
+
+    private fun resolveBrowsePosterUrl(raw: String?, baseUrl: String): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        return when {
+            trimmed.startsWith("http://") || trimmed.startsWith("https://") -> trimmed
+            trimmed.startsWith("//") -> "https:$trimmed"
+            baseUrl.isNotBlank() -> "${baseUrl.trimEnd('/')}/${trimmed.trimStart('/')}"
+            else -> trimmed
+        }
     }
 
     private fun collectPreferences(
@@ -392,7 +534,10 @@ class AniyomiExtensionManager @Inject constructor(
                 val isTrusted = signatureSha256.isNotEmpty() && trustedMap[pkg] == signatureSha256
 
                 if (!isTrusted) {
-                    loadedCache.remove(pkg)
+                    val removed = loadedCache.remove(pkg)
+                    if (removed != null) {
+                        clearProviderMappings(removed.adapters.map { it.id })
+                    }
                     installedList += InstalledExtension(
                         pkg = pkg,
                         name = label,
@@ -467,8 +612,17 @@ class AniyomiExtensionManager @Inject constructor(
                 )
             }
 
-            // Удаляем из кэша удалённые с устройства расширения.
-            loadedCache.keys.retainAll(seenTrustedPkgs)
+            // Удаляем из кэша удалённые с устройства расширения и очищаем их привязки в БД.
+            val stalePkgs = loadedCache.keys.filter { it !in seenTrustedPkgs }
+            val removedProviderIds = mutableListOf<String>()
+            for (stalePkg in stalePkgs) {
+                loadedCache.remove(stalePkg)?.adapters?.forEach { adapter ->
+                    removedProviderIds += adapter.id
+                }
+            }
+            if (removedProviderIds.isNotEmpty()) {
+                clearProviderMappings(removedProviderIds)
+            }
             _installedExtensions.value = installedList.sortedBy { it.name }
             _activeProviders.value = providers
         }
@@ -549,10 +703,13 @@ class AniyomiExtensionManager @Inject constructor(
         try {
             val parsedUrl = repo.indexUrl.toHttpUrlOrNull()
                 ?: return@withContext AppResult.Error(AppError.Parsing("Некорректный URL репозитория: ${repo.indexUrl}"))
+            if (!parsedUrl.isHttps) {
+                return@withContext AppResult.Error(AppError.Parsing("Поддерживаются только HTTPS-репозитории: ${repo.indexUrl}"))
+            }
             val request = Request.Builder()
                 .url(parsedUrl)
                 .header("Accept", "application/json")
-                .header("User-Agent", "AniNya-Android/0.4")
+                .header("User-Agent", "AniNya-Android/0.5")
                 .get()
                 .build()
 
@@ -601,11 +758,12 @@ class AniyomiExtensionManager @Inject constructor(
     companion object {
         private const val TAG = "AniyomiExtMgr"
         private const val METADATA_EXT_CLASS = "tachiyomi.animeextension.class"
+        private const val BROWSE_TIMEOUT_MS = 25_000L
 
         internal fun normalizeIndexUrl(raw: String): String? {
             val trimmed = raw.trim()
             val parsed = trimmed.toHttpUrlOrNull() ?: return null
-            if (parsed.scheme != "https" && parsed.scheme != "http") return null
+            if (!parsed.scheme.equals("https", ignoreCase = true)) return null
             if (parsed.encodedPath.endsWith(".json", ignoreCase = true)) return trimmed
             val builder = parsed.newBuilder()
             val cleanPath = parsed.encodedPath.trimEnd('/')

@@ -1,0 +1,6 @@
+AniNya 0.5.0:
+• Player Pro: 200% boost, night audio, Deband, Color EQ, sub/audio delay, dual subs, MKV chapters, frame step, per-anime presets, +85s skip
+• Local Wi-Fi Web-Cast & DLNA TV cast + local video playback
+• Filler/Recap badges (Jikan), episode ranges, extension browser, studio & VA filmography
+• Incognito, App Lock, FLAG_SECURE, 5 palettes + #000000 AMOLED, Home widget & NavigationRail
+• Major stability fixes for backups, trackers & downloads

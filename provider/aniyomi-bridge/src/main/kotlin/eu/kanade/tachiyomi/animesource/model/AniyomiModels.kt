@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.animesource.model
 
+import kotlinx.serialization.json.JsonObject
 import okhttp3.Headers
 
 enum class AnimeUpdateStrategy {
@@ -26,6 +27,9 @@ interface SAnime {
     var fetch_type: FetchType
     var season_number: Double
     var initialized: Boolean
+    var memo: JsonObject
+        get() = JsonObject(emptyMap())
+        set(_) = Unit
 
     fun copyFrom(other: SAnime) {
         if (other.author != null) author = other.author
@@ -35,6 +39,9 @@ interface SAnime {
         if (other.thumbnail_url != null) thumbnail_url = other.thumbnail_url
         if (other.background_url != null) background_url = other.background_url
         status = other.status
+        fetch_type = other.fetch_type
+        if (other.season_number >= 0.0) season_number = other.season_number
+        if (other.memo.isNotEmpty()) memo = other.memo
         if (!initialized) initialized = other.initialized
     }
 
@@ -65,6 +72,7 @@ class SAnimeImpl : SAnime {
     override var fetch_type: FetchType = FetchType.Episodes
     override var season_number: Double = -1.0
     override var initialized: Boolean = false
+    override var memo: JsonObject = JsonObject(emptyMap())
 }
 
 interface SEpisode {
@@ -130,7 +138,7 @@ data class TimeStamp(
 )
 
 data class Video(
-    val videoUrl: String = "",
+    var videoUrl: String = "",
     val videoTitle: String = "",
     val resolution: Int? = null,
     val bitrate: Int? = null,
@@ -144,8 +152,13 @@ data class Video(
     val ffmpegVideoArgs: List<Pair<String, String>> = emptyList(),
     val internalData: String = "",
     val initialized: Boolean = videoUrl.isNotBlank(),
-    val pageUrl: String = "",
+    val memo: JsonObject = JsonObject(emptyMap()),
 ) {
+    var pageUrl: String = ""
+
+    @Suppress("unused")
+    var status: State = State.QUEUE
+
     @Suppress("unused")
     val url: String
         get() = pageUrl.ifBlank { videoUrl }
@@ -154,6 +167,48 @@ data class Video(
     val quality: String
         get() = videoTitle
 
+    enum class State {
+        QUEUE,
+        LOAD_VIDEO,
+        READY,
+        ERROR,
+    }
+
+    /** Backward-compatible 14-arg constructor for extensions compiled before `memo` was added. */
+    constructor(
+        videoUrl: String,
+        videoTitle: String,
+        resolution: Int?,
+        bitrate: Int?,
+        headers: Headers?,
+        preferred: Boolean,
+        subtitleTracks: List<Track>,
+        audioTracks: List<Track>,
+        timestamps: List<TimeStamp>,
+        mpvArgs: List<Pair<String, String>>,
+        ffmpegStreamArgs: List<Pair<String, String>>,
+        ffmpegVideoArgs: List<Pair<String, String>>,
+        internalData: String,
+        initialized: Boolean,
+    ) : this(
+        videoUrl = videoUrl,
+        videoTitle = videoTitle,
+        resolution = resolution,
+        bitrate = bitrate,
+        headers = headers,
+        preferred = preferred,
+        subtitleTracks = subtitleTracks,
+        audioTracks = audioTracks,
+        timestamps = timestamps,
+        mpvArgs = mpvArgs,
+        ffmpegStreamArgs = ffmpegStreamArgs,
+        ffmpegVideoArgs = ffmpegVideoArgs,
+        internalData = internalData,
+        initialized = initialized,
+        memo = JsonObject(emptyMap()),
+    )
+
+    /** Legacy extensions-lib v14/v15 constructor `(url, quality, videoUrl, headers, subtitleTracks, audioTracks)`. */
     constructor(
         url: String,
         quality: String,
@@ -162,23 +217,42 @@ data class Video(
         subtitleTracks: List<Track> = emptyList(),
         audioTracks: List<Track> = emptyList(),
     ) : this(
-        videoTitle = quality,
         videoUrl = videoUrl.orEmpty(),
+        videoTitle = quality,
         headers = headers,
         subtitleTracks = subtitleTracks,
         audioTracks = audioTracks,
         initialized = !videoUrl.isNullOrBlank(),
-        pageUrl = url,
-    )
+        memo = JsonObject(emptyMap()),
+    ) {
+        this.pageUrl = url
+    }
 }
 
-class Hoster(
+data class Hoster(
     val hosterUrl: String = "",
     val hosterName: String = "",
     val videoList: List<Video>? = null,
     val internalData: String = "",
     val lazy: Boolean = false,
+    val memo: JsonObject = JsonObject(emptyMap()),
 ) {
+    /** Backward-compatible 5-arg constructor for extensions compiled before `memo` was added. */
+    constructor(
+        hosterUrl: String,
+        hosterName: String,
+        videoList: List<Video>?,
+        internalData: String,
+        lazy: Boolean,
+    ) : this(
+        hosterUrl = hosterUrl,
+        hosterName = hosterName,
+        videoList = videoList,
+        internalData = internalData,
+        lazy = lazy,
+        memo = JsonObject(emptyMap()),
+    )
+
     companion object {
         const val NO_HOSTER_LIST = "no_hoster_list"
 

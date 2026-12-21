@@ -37,6 +37,8 @@ data class SyncRatePayload(
     val status: WatchStatus,
     val episodes: Int,
     val score: Int = 0,
+    val rewatchCount: Int = 0,
+    val userNote: String? = null,
 )
 
 @Serializable
@@ -63,6 +65,8 @@ internal data class ShikimoriUserRateDto(
     val status: String = "watching",
     val episodes: Int = 0,
     val score: Int = 0,
+    val rewatches: Int = 0,
+    val text: String? = null,
     @SerialName("updated_at") val updatedAt: String? = null,
 )
 

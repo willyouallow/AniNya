@@ -8,12 +8,15 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,10 +26,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -34,9 +43,11 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Refresh
@@ -50,23 +61,30 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -78,9 +96,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -107,13 +128,16 @@ fun ExtensionsScreen(
     onBack: () -> Unit,
     pendingRepoUrl: String? = null,
     onConsumePendingRepoUrl: () -> Unit = {},
+    onOpenExternalAnime: ((sourcePackage: String, remoteUrl: String, title: String, posterUrl: String?) -> Unit)? = null,
     viewModel: ExtensionsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val configState by viewModel.configState.collectAsStateWithLifecycle()
+    val browseState by viewModel.browseState.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var repoInput by rememberSaveable { mutableStateOf("") }
@@ -125,12 +149,22 @@ fun ExtensionsScreen(
 
     val latestRepos by rememberUpdatedState(state.repos)
 
-    // Пересканируем установленные APK при возврате на экран; буфер читаем ТОЛЬКО после возврата
-    // из браузера (после нажатия «Найти каталоги»), чтобы не спамить системный тост Android 12+.
+    LaunchedEffect(state.statusMessage) {
+        val msg = state.statusMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(
+            message = msg,
+            duration = SnackbarDuration.Long,
+            withDismissAction = true,
+        )
+        viewModel.clearStatusMessage()
+    }
+
+    // Пересканируем установленные APK при возврате на экран (репозитории — с дебаунсом 30с);
+    // буфер читаем ТОЛЬКО после возврата из браузера, чтобы не спамить системный тост Android 12+.
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.refreshAll()
+                viewModel.refreshOnResume()
                 if (awaitingBrowserReturn) {
                     awaitingBrowserReturn = false
                     val candidate = extractRepoUrlFromClipboard(context)
@@ -182,6 +216,29 @@ fun ExtensionsScreen(
         )
     }
 
+    // Прямой обзор источника («Обзор») внутри BottomSheet
+    if (browseState.target != null) {
+        ExtensionBrowserBottomSheet(
+            state = browseState,
+            onSelectTab = viewModel::selectBrowseTab,
+            onQueryChange = viewModel::updateBrowseQuery,
+            onSubmitSearch = viewModel::submitBrowseSearch,
+            onLoadMore = viewModel::loadMoreBrowsePage,
+            onRetry = viewModel::retryBrowse,
+            onOpenItem = { item ->
+                viewModel.closeExtensionBrowser()
+                if (onOpenExternalAnime != null) {
+                    onOpenExternalAnime(item.sourcePackage, item.url, item.title, item.posterUrl)
+                } else {
+                    scope.launch {
+                        snackbarHostState.showSnackbar("Выбрано: ${item.title}")
+                    }
+                }
+            },
+            onDismiss = viewModel::closeExtensionBrowser,
+        )
+    }
+
     // 1-кликовое подтверждение диплинка aniyomi://add-repo?url=...
     if (!pendingRepoUrl.isNullOrBlank() && state.isSupported) {
         AlertDialog(
@@ -228,164 +285,157 @@ fun ExtensionsScreen(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background,
     ) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding(),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Назад")
-                    }
-                    Text(
-                        text = "Расширения и озвучки",
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                    )
-                }
-                IconButton(onClick = viewModel::refreshAll, enabled = !state.isRefreshing) {
-                    if (state.isRefreshing) {
-                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Обновить")
-                    }
-                }
-            }
-
-            // Автоподхват скопированной ссылки на каталог из буфера обмена (после возврата из браузера)
-            detectedClipboardRepo?.let { clipUrl ->
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Назад")
+                        }
+                        Text(
+                            text = "Расширения и озвучки",
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                        )
+                    }
+                    IconButton(onClick = viewModel::refreshAll, enabled = !state.isRefreshing) {
+                        if (state.isRefreshing) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Обновить")
+                        }
+                    }
+                }
+
+                // Автоподхват скопированной ссылки на каталог из буфера обмена (после возврата из браузера)
+                detectedClipboardRepo?.let { clipUrl ->
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
                     ) {
-                        Text(
-                            text = "📋 Найдена ссылка на каталог в буфере обмена",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        )
-                        Text(
-                            text = clipUrl,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = {
-                                    viewModel.addRepo(clipUrl)
-                                    detectedClipboardRepo = null
-                                    selectedTab = 0
-                                },
-                                shape = RoundedCornerShape(999.dp),
-                            ) {
-                                Text("Подключить в 1 клик")
-                            }
-                            TextButton(
-                                onClick = {
-                                    dismissedClipboardRepo = clipUrl
-                                    detectedClipboardRepo = null
-                                },
-                            ) {
-                                Text("Скрыть")
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "📋 Найдена ссылка на каталог в буфере обмена",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                            Text(
+                                text = clipUrl,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = {
+                                        viewModel.addRepo(clipUrl)
+                                        detectedClipboardRepo = null
+                                        selectedTab = 0
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                ) {
+                                    Text("Подключить в 1 клик")
+                                }
+                                TextButton(
+                                    onClick = {
+                                        dismissedClipboardRepo = clipUrl
+                                        detectedClipboardRepo = null
+                                    },
+                                ) {
+                                    Text("Скрыть")
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            state.statusMessage?.let { msg ->
-                Card(
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                val tabs = listOf("Расширения", "Репозитории", "Приоритет озвучек")
+                PrimaryTabRow(
+                    selectedTabIndex = selectedTab,
+                    containerColor = MaterialTheme.colorScheme.background,
                 ) {
-                    Text(
-                        text = msg,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(12.dp),
+                    tabs.forEachIndexed { idx, label ->
+                        Tab(
+                            selected = selectedTab == idx,
+                            onClick = { selectedTab = idx },
+                            text = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        )
+                    }
+                }
+
+                when (selectedTab) {
+                    0 -> ExtensionsListTab(
+                        state = state,
+                        searchQuery = searchQuery,
+                        onSearchChange = { searchQuery = it },
+                        langFilter = langFilter,
+                        onLangFilterChange = { langFilter = it },
+                        onTrust = viewModel::trustExtension,
+                        onUntrust = viewModel::untrustExtension,
+                        onBrowse = viewModel::openExtensionBrowser,
+                        onOpenSettings = viewModel::openExtensionConfig,
+                        onInstall = viewModel::installExtension,
+                        onUninstall = viewModel::uninstallExtension,
+                        onFindReposInBrowser = openRepoSearchInBrowser,
+                        onPickLocalApk = {
+                            localApkPicker.launch(arrayOf("application/vnd.android.package-archive", "*/*"))
+                        },
+                        onOpenReposTab = { selectedTab = 1 },
+                    )
+                    1 -> ReposTab(
+                        state = state,
+                        repoInput = repoInput,
+                        onRepoInputChange = { repoInput = it },
+                        onFindReposInBrowser = openRepoSearchInBrowser,
+                        onPasteClipboard = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            val pasted = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+                            if (pasted.isNotBlank()) repoInput = pasted
+                        },
+                        onAddRepo = { url ->
+                            viewModel.addRepo(url)
+                            repoInput = ""
+                            selectedTab = 0
+                        },
+                        onPickLocalApk = {
+                            localApkPicker.launch(arrayOf("application/vnd.android.package-archive", "*/*"))
+                        },
+                        onRemoveRepo = viewModel::removeRepo,
+                    )
+                    else -> VoiceoverPriorityTab(
+                        studios = state.voiceoverPriority,
+                        onAddStudio = viewModel::addCustomVoiceoverStudio,
+                        onRemoveStudio = viewModel::removeVoiceoverStudio,
+                        onMoveUp = viewModel::moveVoiceoverUp,
+                        onMoveDown = viewModel::moveVoiceoverDown,
                     )
                 }
             }
 
-            val tabs = listOf("Расширения", "Репозитории", "Приоритет озвучек")
-            PrimaryTabRow(
-                selectedTabIndex = selectedTab,
-                containerColor = MaterialTheme.colorScheme.background,
-            ) {
-                tabs.forEachIndexed { idx, label ->
-                    Tab(
-                        selected = selectedTab == idx,
-                        onClick = { selectedTab = idx },
-                        text = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    )
-                }
-            }
-
-            when (selectedTab) {
-                0 -> ExtensionsListTab(
-                    state = state,
-                    searchQuery = searchQuery,
-                    onSearchChange = { searchQuery = it },
-                    langFilter = langFilter,
-                    onLangFilterChange = { langFilter = it },
-                    onTrust = viewModel::trustExtension,
-                    onUntrust = viewModel::untrustExtension,
-                    onOpenSettings = viewModel::openExtensionConfig,
-                    onInstall = viewModel::installExtension,
-                    onUninstall = viewModel::uninstallExtension,
-                    onFindReposInBrowser = openRepoSearchInBrowser,
-                    onPickLocalApk = {
-                        localApkPicker.launch(arrayOf("application/vnd.android.package-archive", "*/*"))
-                    },
-                    onOpenReposTab = { selectedTab = 1 },
-                )
-                1 -> ReposTab(
-                    state = state,
-                    repoInput = repoInput,
-                    onRepoInputChange = { repoInput = it },
-                    onFindReposInBrowser = openRepoSearchInBrowser,
-                    onPasteClipboard = {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        val pasted = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
-                        if (pasted.isNotBlank()) repoInput = pasted
-                    },
-                    onAddRepo = { url ->
-                        viewModel.addRepo(url)
-                        repoInput = ""
-                        selectedTab = 0
-                    },
-                    onPickLocalApk = {
-                        localApkPicker.launch(arrayOf("application/vnd.android.package-archive", "*/*"))
-                    },
-                    onRemoveRepo = viewModel::removeRepo,
-                )
-                else -> VoiceoverPriorityTab(
-                    studios = state.voiceoverPriority,
-                    onAddStudio = viewModel::addCustomVoiceoverStudio,
-                    onRemoveStudio = viewModel::removeVoiceoverStudio,
-                    onMoveUp = viewModel::moveVoiceoverUp,
-                    onMoveDown = viewModel::moveVoiceoverDown,
-                )
-            }
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            )
         }
     }
 }
@@ -429,7 +479,11 @@ private fun ExtensionPreferencesDialog(
                         when (pref) {
                             is ExtensionPrefItem.SwitchPref -> {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onUpdatePref(pref, !pref.checked) }
+                                        .padding(vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
@@ -474,16 +528,24 @@ private fun ExtensionPreferencesDialog(
                                     pref.summary?.takeIf { it.isNotBlank() }?.let {
                                         Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    pref.entries.forEach { (label, entryVal) ->
+                                    pref.entries.forEach { (entryVal, label) ->
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.fillMaxWidth(),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable { onUpdatePref(pref, entryVal) }
+                                                .padding(vertical = 2.dp),
                                         ) {
                                             RadioButton(
                                                 selected = pref.selectedValue == entryVal,
                                                 onClick = { onUpdatePref(pref, entryVal) },
                                             )
-                                            Text(label, style = MaterialTheme.typography.bodySmall)
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                modifier = Modifier.weight(1f),
+                                            )
                                         }
                                     }
                                 }
@@ -494,20 +556,29 @@ private fun ExtensionPreferencesDialog(
                                     pref.summary?.takeIf { it.isNotBlank() }?.let {
                                         Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    pref.entries.forEach { (label, entryVal) ->
+                                    pref.entries.forEach { (entryVal, label) ->
                                         val isChecked = entryVal in pref.selectedValues
+                                        val toggle: () -> Unit = {
+                                            val next = if (!isChecked) pref.selectedValues + entryVal else pref.selectedValues - entryVal
+                                            onUpdatePref(pref, next)
+                                        }
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.fillMaxWidth(),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable(onClick = toggle)
+                                                .padding(vertical = 2.dp),
                                         ) {
                                             Checkbox(
                                                 checked = isChecked,
-                                                onCheckedChange = { checked ->
-                                                    val next = if (checked) pref.selectedValues + entryVal else pref.selectedValues - entryVal
-                                                    onUpdatePref(pref, next)
-                                                },
+                                                onCheckedChange = { toggle() },
                                             )
-                                            Text(label, style = MaterialTheme.typography.bodySmall)
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                modifier = Modifier.weight(1f),
+                                            )
                                         }
                                     }
                                 }
@@ -525,6 +596,256 @@ private fun ExtensionPreferencesDialog(
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ExtensionBrowserBottomSheet(
+    state: ExtensionBrowseState,
+    onSelectTab: (ExtensionBrowseTab) -> Unit,
+    onQueryChange: (String) -> Unit,
+    onSubmitSearch: () -> Unit,
+    onLoadMore: () -> Unit,
+    onRetry: () -> Unit,
+    onOpenItem: (ExtensionBrowseItem) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.88f)
+                .navigationBarsPadding(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = state.target?.name ?: "Обзор источника",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "Прямой каталог источника",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Закрыть")
+                }
+            }
+
+            PrimaryTabRow(
+                selectedTabIndex = ExtensionBrowseTab.entries.indexOf(state.tab).coerceAtLeast(0),
+                containerColor = MaterialTheme.colorScheme.surface,
+            ) {
+                ExtensionBrowseTab.entries.forEach { tab ->
+                    Tab(
+                        selected = state.tab == tab,
+                        onClick = { onSelectTab(tab) },
+                        text = { Text(tab.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    )
+                }
+            }
+
+            if (state.tab == ExtensionBrowseTab.SEARCH) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = state.query,
+                        onValueChange = onQueryChange,
+                        placeholder = { Text("Поиск в источнике…") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { onSubmitSearch() }),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Button(
+                        onClick = onSubmitSearch,
+                        enabled = state.query.isNotBlank() && !state.isLoading,
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Icon(Icons.Rounded.Search, contentDescription = "Искать")
+                    }
+                }
+            }
+
+            when {
+                state.isLoading -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator()
+                    }
+                }
+                state.errorMessage != null && state.items.isEmpty() -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.WarningAmber,
+                            contentDescription = null,
+                            tint = AniNyaTokens.ErrorRed,
+                            modifier = Modifier.size(36.dp),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = state.errorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        FilledTonalButton(onClick = onRetry, shape = RoundedCornerShape(999.dp)) {
+                            Text("Повторить")
+                        }
+                    }
+                }
+                state.items.isEmpty() -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (state.tab == ExtensionBrowseTab.SEARCH && state.query.isBlank()) {
+                                "Введи название тайтла для поиска в этом источнике."
+                            } else {
+                                "Ничего не найдено."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                else -> {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 112.dp),
+                        contentPadding = PaddingValues(14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                    ) {
+                        items(state.items, key = { it.url }) { item ->
+                            BrowseAnimeGridCard(
+                                item = item,
+                                onClick = { onOpenItem(item) },
+                            )
+                        }
+                        if (state.errorMessage != null) {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "browse_err") {
+                                Text(
+                                    text = state.errorMessage,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AniNyaTokens.ErrorRed,
+                                    modifier = Modifier.padding(vertical = 4.dp),
+                                )
+                            }
+                        }
+                        if (state.hasNextPage) {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "browse_more") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (state.isLoadingMore) {
+                                        CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+                                    } else {
+                                        FilledTonalButton(
+                                            onClick = onLoadMore,
+                                            shape = RoundedCornerShape(999.dp),
+                                        ) {
+                                            Text("Ещё")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrowseAnimeGridCard(
+    item: ExtensionBrowseItem,
+    onClick: () -> Unit,
+) {
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(2f / 3f),
+        ) {
+            AsyncImage(
+                model = item.posterUrl,
+                contentDescription = item.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.82f),
+                            ),
+                        ),
+                    )
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun ExtensionsListTab(
     state: ExtensionsUiState,
@@ -534,6 +855,7 @@ private fun ExtensionsListTab(
     onLangFilterChange: (String) -> Unit,
     onTrust: (InstalledExtension) -> Unit,
     onUntrust: (InstalledExtension) -> Unit,
+    onBrowse: (InstalledExtension) -> Unit,
     onOpenSettings: (InstalledExtension) -> Unit,
     onInstall: (AvailableExtension) -> Unit,
     onUninstall: (String) -> Unit,
@@ -589,6 +911,7 @@ private fun ExtensionsListTab(
                     ext = ext,
                     onTrust = { onTrust(ext) },
                     onUntrust = { onUntrust(ext) },
+                    onBrowse = { onBrowse(ext) },
                     onOpenSettings = { onOpenSettings(ext) },
                     onUninstall = { onUninstall(ext.pkg) },
                 )
@@ -696,6 +1019,7 @@ private fun InstalledExtensionCard(
     ext: InstalledExtension,
     onTrust: () -> Unit,
     onUntrust: () -> Unit,
+    onBrowse: () -> Unit,
     onOpenSettings: () -> Unit,
     onUninstall: () -> Unit,
 ) {
@@ -811,8 +1135,23 @@ private fun InstalledExtensionCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    OutlinedButton(onClick = onUntrust, shape = RoundedCornerShape(999.dp)) {
-                        Text("Отозвать")
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilledTonalButton(
+                            onClick = onBrowse,
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Icon(Icons.Rounded.Explore, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.size(4.dp))
+                            Text("Обзор")
+                        }
+                        OutlinedButton(
+                            onClick = onUntrust,
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text("Отозвать")
+                        }
                     }
                 }
             }
@@ -1134,8 +1473,8 @@ private fun extractRepoUrlFromClipboard(context: Context): String? = runCatching
     val scheme = uri.scheme?.lowercase().orEmpty()
     when {
         (scheme == "aniyomi" || scheme == "tachiyomi" || scheme == "aninya") && uri.host == "add-repo" ->
-            uri.getQueryParameter("url")?.trim()?.takeIf { it.startsWith("http") }
-        (scheme == "https" || scheme == "http") && text.contains(".json", ignoreCase = true) ->
+            uri.getQueryParameter("url")?.trim()?.takeIf { it.startsWith("https://", ignoreCase = true) }
+        scheme == "https" && text.contains(".json", ignoreCase = true) ->
             text.takeIf { it.length <= 512 && !it.contains(' ') }
         else -> null
     }

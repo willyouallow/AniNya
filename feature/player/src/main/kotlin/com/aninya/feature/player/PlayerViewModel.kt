@@ -12,15 +12,18 @@ import com.aninya.core.database.entity.AnimeEntity
 import com.aninya.core.datastore.SettingsRepository
 import com.aninya.core.model.Anime
 import com.aninya.core.model.Anime4kPreset
+import com.aninya.core.model.AnimePlayerOverride
 import com.aninya.core.model.DownloadStatus
 import com.aninya.core.model.Episode
 import com.aninya.core.model.ProxyConfig
 import com.aninya.core.model.VideoStream
 import com.aninya.core.model.WatchStatus
 import com.aninya.core.network.DynamicProxySelector
+import com.aninya.core.player.PlayerChapter
 import com.aninya.data.catalog.CatalogRepository
 import com.aninya.data.catalog.EpisodeMetadataEnricher
 import com.aninya.data.download.DownloadRepository
+import com.aninya.data.skip.ChapterMarker
 import com.aninya.data.skip.EpisodeSkipTimes
 import com.aninya.data.skip.SkipRepository
 import com.aninya.data.tracker.MultiTrackerSyncCoordinator
@@ -57,18 +60,32 @@ data class PlayerScreenUiState(
     val preferredAnime4kPreset: Anime4kPreset = Anime4kPreset.OFF,
     val autoSkipOpening: Boolean = false,
     val autoSkipEnding: Boolean = false,
+    val debandEnabled: Boolean = false,
+    val audioBoostPercent: Int = 100,
+    val nightAudioMode: Boolean = false,
+    val subFontScale: Float = 1.0f,
+    val backgroundAudioEnabled: Boolean = false,
+    val incognitoMode: Boolean = false,
+    val activeAnimeOverride: AnimePlayerOverride? = null,
+    val isLocalVideo: Boolean = false,
+    val localVideoTitle: String? = null,
 ) {
     val hasNextEpisode: Boolean
         get() {
+            if (isLocalVideo) return false
             val cur = currentEpisode ?: return false
             return episodes.any { it.number > cur.number }
         }
 
     val hasPreviousEpisode: Boolean
         get() {
+            if (isLocalVideo) return false
             val cur = currentEpisode ?: return false
             return episodes.any { it.number < cur.number }
         }
+
+    val hasAnimeOverride: Boolean
+        get() = activeAnimeOverride != null
 }
 
 @HiltViewModel
@@ -97,35 +114,100 @@ class PlayerViewModel @Inject constructor(
     private var builtInStreamsByEpisode: Map<Int, List<VideoStream>> = emptyMap()
     private var loadedKey: String? = null
     private var lastLoadArgs: LoadArgs? = null
+    private var loadJob: Job? = null
     private var skipLoadJob: Job? = null
     private var smartDownloadTriggeredForEp: Int? = null
+    private val pendingDeleteLock = Any()
+    private val pendingWatchedDeletes = mutableSetOf<WatchedDownloadKey>()
 
     private data class LoadArgs(
         val animeId: String,
         val episodeNumber: Int,
         val providerId: String,
         val voiceover: String?,
+        val initialPositionMs: Long,
+    )
+
+    private data class WatchedDownloadKey(
+        val animeId: String,
+        val episodeNumber: Int,
+        val voiceover: String?,
     )
 
     init {
         settingsRepository.userPreferences
             .onEach { prefs ->
-                _uiState.update {
-                    it.copy(
+                _uiState.update { state ->
+                    val currentAnimeId = state.anime?.id ?: lastLoadArgs?.animeId
+                    state.copy(
                         watchedThresholdPercent = prefs.markWatchedThresholdPercent,
                         preferredAnime4kPreset = prefs.anime4kPreset,
                         autoSkipOpening = prefs.autoSkipOpening,
                         autoSkipEnding = prefs.autoSkipEnding,
+                        debandEnabled = prefs.debandEnabled,
+                        audioBoostPercent = prefs.audioBoostPercent,
+                        nightAudioMode = prefs.nightAudioMode,
+                        subFontScale = prefs.subFontScale,
+                        backgroundAudioEnabled = prefs.backgroundAudioEnabled,
+                        incognitoMode = prefs.incognitoMode,
+                        activeAnimeOverride = if (!state.isLocalVideo && currentAnimeId != null) {
+                            prefs.perAnimeOverrides[currentAnimeId]
+                        } else {
+                            null
+                        },
                     )
                 }
             }
             .launchIn(viewModelScope)
     }
 
-    fun retryLoad() {
+    fun retryLoad(currentPositionMs: Long = 0L) {
         val args = lastLoadArgs ?: return
         loadedKey = null
-        load(args.animeId, args.episodeNumber, args.providerId, args.voiceover)
+        val preservedPos = maxOf(currentPositionMs, _uiState.value.resumePositionMs)
+        load(
+            animeId = args.animeId,
+            episodeNumber = args.episodeNumber,
+            providerId = args.providerId,
+            voiceover = args.voiceover,
+            initialPositionMs = preservedPos,
+        )
+    }
+
+    fun loadLocalVideo(
+        resolvedUrl: String,
+        title: String?,
+        initialPositionMs: Long = 0L,
+    ) {
+        loadJob?.cancel()
+        skipLoadJob?.cancel()
+        loadedKey = "local:$resolvedUrl"
+        smartDownloadTriggeredForEp = null
+        val displayTitle = title?.takeIf { it.isNotBlank() } ?: "Локальное видео"
+        val stream = VideoStream(
+            url = resolvedUrl,
+            quality = "Локальный",
+            providerId = "local",
+            voiceover = "Локальный файл",
+        )
+        _uiState.update {
+            it.copy(
+                isLoading = false,
+                error = null,
+                anime = null,
+                providerId = "local",
+                voiceover = "Локальный файл",
+                episodes = emptyList(),
+                currentEpisode = null,
+                availableStreams = listOf(stream),
+                activeStream = stream,
+                resumePositionMs = initialPositionMs.coerceAtLeast(0L),
+                skipTimes = EpisodeSkipTimes(),
+                activeAnimeOverride = null,
+                isLocalVideo = true,
+                localVideoTitle = displayTitle,
+            )
+        }
     }
 
     fun load(
@@ -133,20 +215,31 @@ class PlayerViewModel @Inject constructor(
         episodeNumber: Int,
         providerId: String = "aniliberty",
         voiceover: String? = null,
+        initialPositionMs: Long = 0L,
     ) {
         val normalizedProvider = providerId.ifBlank { "aniliberty" }
-        lastLoadArgs = LoadArgs(animeId, episodeNumber, normalizedProvider, voiceover)
+        lastLoadArgs = LoadArgs(animeId, episodeNumber, normalizedProvider, voiceover, initialPositionMs)
         val key = "$animeId:$episodeNumber:$normalizedProvider:${voiceover.orEmpty()}"
         if (loadedKey == key && _uiState.value.activeStream != null) return
         loadedKey = key
         smartDownloadTriggeredForEp = null
 
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, error = null) }
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isLoading = true,
+                    error = null,
+                    isLocalVideo = false,
+                    localVideoTitle = null,
+                )
+            }
             val prefs = settingsRepository.userPreferences.first()
             val savedProgress = catalogRepository.observeEpisodeProgress(animeId).first()
             val epProgress = savedProgress[episodeNumber]
-            val startMs = if (epProgress != null && !epProgress.isWatched) epProgress.positionMs else 0L
+            val dbStartMs = if (epProgress != null && !epProgress.isWatched) epProgress.positionMs else 0L
+            val startMs = if (initialPositionMs > 0L) initialPositionMs else dbStartMs
+            val animeOverride = prefs.perAnimeOverrides[animeId]
 
             // 1. Проверяем наличие скачанного локального файла/HLS (работает даже в авиарежиме для shiki:* и libria:*!).
             val offlineStream = downloadRepository.findOfflineEpisodeStream(animeId, episodeNumber, voiceover)
@@ -182,7 +275,15 @@ class PlayerViewModel @Inject constructor(
                         preferredAnime4kPreset = prefs.anime4kPreset,
                         autoSkipOpening = prefs.autoSkipOpening,
                         autoSkipEnding = prefs.autoSkipEnding,
+                        debandEnabled = prefs.debandEnabled,
+                        audioBoostPercent = prefs.audioBoostPercent,
+                        nightAudioMode = prefs.nightAudioMode,
+                        subFontScale = prefs.subFontScale,
+                        backgroundAudioEnabled = prefs.backgroundAudioEnabled,
+                        incognitoMode = prefs.incognitoMode,
+                        activeAnimeOverride = animeOverride,
                         skipTimes = EpisodeSkipTimes(),
+                        isLocalVideo = false,
                     )
                 }
             }
@@ -192,7 +293,7 @@ class PlayerViewModel @Inject constructor(
                     applyOfflineFallback(fallbackAnime = null)
                     return@launch
                 }
-                _uiState.update { it.copy(isLoading = false, error = detailsRes.error.message) }
+                _uiState.update { it.copy(isLoading = false, error = detailsRes.error.message, resumePositionMs = startMs) }
                 return@launch
             }
             val bundle = (detailsRes as AppResult.Success).data
@@ -208,7 +309,7 @@ class PlayerViewModel @Inject constructor(
                             applyOfflineFallback(fallbackAnime = bundle.anime)
                             return@launch
                         } else {
-                            _uiState.update { it.copy(isLoading = false, error = srcRes.error.message) }
+                            _uiState.update { it.copy(isLoading = false, error = srcRes.error.message, resumePositionMs = startMs) }
                             return@launch
                         }
                     }
@@ -224,13 +325,11 @@ class PlayerViewModel @Inject constructor(
             val targetEpisode = sourceEpisodes.firstOrNull { it.number == episodeNumber }
                 ?: sourceEpisodes.firstOrNull()
             if (targetEpisode == null) {
-                // В авиарежиме для кешированных shiki:* loadAnimeDetails возвращает Success с пустым списком серий —
-                // при наличии скачанной серии всё равно запускаем офлайн-воспроизведение!
                 if (offlineStream != null) {
                     applyOfflineFallback(fallbackAnime = bundle.anime)
                     return@launch
                 }
-                _uiState.update { it.copy(isLoading = false, error = "Серия #$episodeNumber не найдена") }
+                _uiState.update { it.copy(isLoading = false, error = "Серия #$episodeNumber не найдена", resumePositionMs = startMs) }
                 return@launch
             }
 
@@ -250,7 +349,13 @@ class PlayerViewModel @Inject constructor(
             }
             val selected = combinedStreams.firstOrNull()
             if (selected == null) {
-                _uiState.update { it.copy(isLoading = false, error = "Нет доступных потоков для серии #${targetEpisode.number}") }
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        error = "Нет доступных потоков для серии #${targetEpisode.number}",
+                        resumePositionMs = startMs,
+                    )
+                }
                 return@launch
             }
 
@@ -271,7 +376,15 @@ class PlayerViewModel @Inject constructor(
                     preferredAnime4kPreset = prefs.anime4kPreset,
                     autoSkipOpening = prefs.autoSkipOpening,
                     autoSkipEnding = prefs.autoSkipEnding,
+                    debandEnabled = prefs.debandEnabled,
+                    audioBoostPercent = prefs.audioBoostPercent,
+                    nightAudioMode = prefs.nightAudioMode,
+                    subFontScale = prefs.subFontScale,
+                    backgroundAudioEnabled = prefs.backgroundAudioEnabled,
+                    incognitoMode = prefs.incognitoMode,
+                    activeAnimeOverride = prefs.perAnimeOverrides[bundle.anime.id],
                     skipTimes = EpisodeSkipTimes(),
+                    isLocalVideo = false,
                 )
             }
             loadSkipTimes(skipEpisode, bundle.anime.malId)
@@ -289,6 +402,7 @@ class PlayerViewModel @Inject constructor(
 
     fun playNextEpisode() {
         val st = _uiState.value
+        if (st.isLocalVideo) return
         val cur = st.currentEpisode ?: return
         val next = st.episodes.firstOrNull { it.number > cur.number } ?: return
         switchToEpisode(next)
@@ -296,12 +410,14 @@ class PlayerViewModel @Inject constructor(
 
     fun playPreviousEpisode() {
         val st = _uiState.value
+        if (st.isLocalVideo) return
         val cur = st.currentEpisode ?: return
         val prev = st.episodes.lastOrNull { it.number < cur.number } ?: return
         switchToEpisode(prev)
     }
 
     fun playEpisode(episode: Episode) {
+        if (_uiState.value.isLocalVideo) return
         if (_uiState.value.currentEpisode?.number == episode.number) return
         switchToEpisode(episode)
     }
@@ -324,16 +440,80 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    fun setDebandEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setDebandEnabled(enabled)
+        }
+    }
+
+    fun setAudioBoostPercent(percent: Int) {
+        viewModelScope.launch {
+            settingsRepository.setAudioBoostPercent(percent)
+        }
+    }
+
+    fun setNightAudioMode(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setNightAudioMode(enabled)
+        }
+    }
+
+    fun setSubFontScale(scale: Float) {
+        viewModelScope.launch {
+            settingsRepository.setSubFontScale(scale)
+        }
+    }
+
+    fun setBackgroundAudioEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setBackgroundAudioEnabled(enabled)
+        }
+    }
+
+    fun saveAnimeOverride(override: AnimePlayerOverride) {
+        val animeId = _uiState.value.anime?.id ?: return
+        if (_uiState.value.isLocalVideo) return
+        viewModelScope.launch {
+            settingsRepository.setAnimePlayerOverride(animeId, override)
+        }
+    }
+
+    fun clearAnimeOverride() {
+        val animeId = _uiState.value.anime?.id ?: return
+        if (_uiState.value.isLocalVideo) return
+        viewModelScope.launch {
+            settingsRepository.clearAnimePlayerOverride(animeId)
+        }
+    }
+
     fun refreshSkipTimesWithDuration(durationMs: Long) {
         val st = _uiState.value
+        if (st.isLocalVideo) return
         val ep = st.currentEpisode ?: return
         val malId = st.anime?.malId ?: return
         if (durationMs <= 0L || (st.skipTimes.opening != null && st.skipTimes.ending != null)) return
         loadSkipTimes(ep, malId, episodeLengthSec = durationMs / 1000.0)
     }
 
+    fun applyChapterSkipFallback(chapters: List<PlayerChapter>, durationMs: Long) {
+        val st = _uiState.value
+        if (chapters.isEmpty() || st.skipTimes.segments.isNotEmpty()) return
+        val markers = chapters.map { ChapterMarker(title = it.title, startSec = it.startSec) }
+        val fallbackSegments = skipRepository.chaptersToSkipSegments(markers, durationMs / 1000.0)
+        if (fallbackSegments.isEmpty()) return
+        _uiState.update { current ->
+            if (current.skipTimes.segments.isEmpty()) {
+                current.copy(skipTimes = EpisodeSkipTimes(fallbackSegments))
+            } else {
+                current
+            }
+        }
+    }
+
     fun saveProgress(positionMs: Long, durationMs: Long) {
         val st = _uiState.value
+        // В режиме Инкогнито или при воспроизведении локального файла не пишем прогресс, библиотеку и трекеры!
+        if (st.isLocalVideo || st.incognitoMode) return
         val anime = st.anime ?: return
         val epNumber = st.currentEpisode?.number ?: return
         val stream = st.activeStream ?: return
@@ -349,6 +529,12 @@ class PlayerViewModel @Inject constructor(
         val providerId = st.providerId
         val voiceover = st.voiceover ?: stream.voiceover
         val watchedThreshold = st.watchedThresholdPercent
+
+        if (shouldTriggerWatched) {
+            synchronized(pendingDeleteLock) {
+                pendingWatchedDeletes += WatchedDownloadKey(anime.id, epNumber, voiceover)
+            }
+        }
 
         // Используем applicationScope + NonCancellable, чтобы выход из плеера (popBackStack)
         // никогда не обрывал запись последнего прогресса и авто-скробблинг трекеров.
@@ -390,16 +576,46 @@ class PlayerViewModel @Inject constructor(
                         episodes = nextWatched,
                         score = score,
                     )
+                    // Отложенное удаление (C3): deleteWatchedNow = false — файл удалится только при смене серии или выходе.
                     downloadRepository.onEpisodeWatched(
                         anime = anime,
                         watchedEpisodeNumber = epNumber,
                         availableEpisodeNumbers = availableEpisodeNumbers,
                         providerId = providerId,
                         voiceover = voiceover,
+                        deleteWatchedNow = false,
                     )
                 }
             }
         }
+    }
+
+    /**
+     * Выполняет отложенное авто-удаление скачанных просмотренных серий (при переключении серии или выходе из плеера).
+     */
+    fun flushPendingWatchedDownloadDeletes(excludeEpisodeNumber: Int? = null) {
+        val toDelete = synchronized(pendingDeleteLock) {
+            val matched = pendingWatchedDeletes.filter { excludeEpisodeNumber == null || it.episodeNumber != excludeEpisodeNumber }
+            pendingWatchedDeletes.removeAll(matched.toSet())
+            matched
+        }
+        if (toDelete.isEmpty()) return
+        applicationScope.launch {
+            withContext(NonCancellable) {
+                for (item in toDelete) {
+                    downloadRepository.deleteWatchedDownloadIfEnabled(
+                        animeId = item.animeId,
+                        episodeNumber = item.episodeNumber,
+                        voiceover = item.voiceover,
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        flushPendingWatchedDownloadDeletes()
+        super.onCleared()
     }
 
     private fun switchToEpisode(target: Episode) {
@@ -407,9 +623,13 @@ class PlayerViewModel @Inject constructor(
         val anime = st.anime ?: return
         val preferredQuality = st.activeStream?.quality
         smartDownloadTriggeredForEp = null
-        lastLoadArgs = LoadArgs(anime.id, target.number, st.providerId, st.voiceover)
+        lastLoadArgs = LoadArgs(anime.id, target.number, st.providerId, st.voiceover, 0L)
 
-        viewModelScope.launch {
+        // Удаляем завершённые офлайн-загрузки предыдущей просмотренной серии при переключении.
+        flushPendingWatchedDownloadDeletes(excludeEpisodeNumber = target.number)
+
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
             val epProgress = episodeProgressDao.getForEpisode(anime.id, target.number)
             val resumeMs = if (epProgress != null && !epProgress.isWatched) epProgress.positionMs else 0L
@@ -430,7 +650,7 @@ class PlayerViewModel @Inject constructor(
             }
             val nextStream = streams.firstOrNull { it.quality == preferredQuality } ?: streams.firstOrNull()
             if (nextStream == null) {
-                _uiState.update { it.copy(isLoading = false, error = "Нет потоков для серии #${target.number}") }
+                _uiState.update { it.copy(isLoading = false, error = "Нет потоков для серии #${target.number}", resumePositionMs = resumeMs) }
                 return@launch
             }
             loadedKey = "${anime.id}:${target.number}:${st.providerId}:${st.voiceover.orEmpty()}"
@@ -485,7 +705,11 @@ class PlayerViewModel @Inject constructor(
             )
             _uiState.update { state ->
                 if (state.currentEpisode?.number == episode.number) {
-                    state.copy(skipTimes = skipTimes)
+                    if (skipTimes.segments.isNotEmpty() || state.skipTimes.segments.isEmpty()) {
+                        state.copy(skipTimes = skipTimes)
+                    } else {
+                        state
+                    }
                 } else {
                     state
                 }

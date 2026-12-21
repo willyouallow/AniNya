@@ -18,7 +18,9 @@ data class AppUpdateInfo(
     val apkDownloadUrl: String,
     val apkSizeBytes: Long,
     val expectedSha256: String?,
-)
+) {
+    val releaseNotes: String get() = changelog
+}
 
 interface AppUpdater {
     val isSupported: Boolean
@@ -42,6 +44,7 @@ object ReleaseUpdateLogic {
 
     private val REPO_SLUG_REGEX = Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
     private val HEX_64_REGEX = Regex("(?i)\\b([a-f0-9]{64})\\b")
+    private val KNOWN_ABI_TAGS = listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
 
     fun normalizeRepoSlug(raw: String): String? {
         val trimmed = raw.trim()
@@ -87,23 +90,29 @@ object ReleaseUpdateLogic {
         val apks = assets.filter { it.name.endsWith(".apk", ignoreCase = true) }
         if (apks.isEmpty()) return null
 
+        // Строгая фильтрация флейвора (full vs store): никогда не подсовываем store-APK вместо full и наоборот
         val flavorFiltered = if (preferFullFlavor) {
-            val nonStore = apks.filterNot { it.name.contains("store", ignoreCase = true) }
-            nonStore.ifEmpty { apks }
+            val explicitFull = apks.filter { it.name.contains("full", ignoreCase = true) }
+            if (explicitFull.isNotEmpty()) explicitFull
+            else apks.filterNot { it.name.contains("store", ignoreCase = true) }
         } else {
-            val storeOnly = apks.filter { it.name.contains("store", ignoreCase = true) }
-            storeOnly.ifEmpty { apks }
+            val explicitStore = apks.filter { it.name.contains("store", ignoreCase = true) }
+            if (explicitStore.isNotEmpty()) explicitStore
+            else apks.filterNot { it.name.contains("full", ignoreCase = true) }
         }
+        if (flavorFiltered.isEmpty()) return null
 
-        // Сначала ищем точное совпадение по приоритету ABI устройства (arm64-v8a → armeabi-v7a → x86_64)
+        // 1. Точное совпадение по приоритету ABI устройства (arm64-v8a → armeabi-v7a → x86_64)
         for (abi in supportedAbis) {
             val match = flavorFiltered.firstOrNull { it.name.contains(abi, ignoreCase = true) }
             if (match != null) return match
         }
 
-        // Фоллбэк: universal APK или первый доступный APK
+        // 2. Фоллбэк: только universal APK или APK без ABI-суффикса (но никогда чужой ABI!)
         return flavorFiltered.firstOrNull { it.name.contains("universal", ignoreCase = true) }
-            ?: flavorFiltered.firstOrNull()
+            ?: flavorFiltered.firstOrNull { asset ->
+                KNOWN_ABI_TAGS.none { tag -> asset.name.contains(tag, ignoreCase = true) }
+            }
     }
 
     /**

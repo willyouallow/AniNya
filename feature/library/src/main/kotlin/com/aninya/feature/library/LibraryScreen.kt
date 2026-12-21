@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -44,6 +45,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -63,6 +65,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import com.aninya.core.database.dao.CollectionWithCountRow
 import com.aninya.core.model.WatchStatus
 
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -88,6 +91,32 @@ fun LibraryScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var createCollectionDialogOpen by remember { mutableStateOf(false) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
+    var pendingDeleteCollection by remember { mutableStateOf<CollectionWithCountRow?>(null) }
+
+    pendingDeleteCollection?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteCollection = null },
+            title = { Text("Удалить коллекцию?") },
+            text = {
+                Text("Папка «${target.emoji} ${target.name}» будет удалена. Сами тайтлы останутся в твоей библиотеке.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deleteCollection(target.id)
+                        pendingDeleteCollection = null
+                    },
+                ) {
+                    Text("Удалить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteCollection = null }) {
+                    Text("Отмена")
+                }
+            },
+        )
+    }
 
     if (createCollectionDialogOpen) {
         var name by remember { mutableStateOf("") }
@@ -284,7 +313,7 @@ fun LibraryScreen(
                                 contentDescription = "Удалить папку",
                                 modifier = Modifier
                                     .size(16.dp)
-                                    .clickable { viewModel.deleteCollection(col.id) },
+                                    .clickable { pendingDeleteCollection = col },
                             )
                         }
                     } else null,
@@ -295,7 +324,7 @@ fun LibraryScreen(
         PullToRefreshBox(
             isRefreshing = state.isSyncing,
             onRefresh = {
-                if (state.shikimoriAccount != null) viewModel.syncNow()
+                if (state.hasAnyConnectedTracker) viewModel.syncNow()
             },
             modifier = Modifier.fillMaxSize(),
         ) {

@@ -47,8 +47,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -147,6 +149,11 @@ data class MoodSwiperUiState(
     val lastActionHint: String? = null,
 )
 
+private data class SwipeHistoryEntry(
+    val anime: Anime,
+    val wasPlanned: Boolean,
+)
+
 @HiltViewModel
 class MoodSwiperViewModel @Inject constructor(
     private val catalogRepository: CatalogRepository,
@@ -158,14 +165,16 @@ class MoodSwiperViewModel @Inject constructor(
     val uiState: StateFlow<MoodSwiperUiState> = _uiState.asStateFlow()
 
     private val seenIds = HashSet<String>()
-    private val undoStack = ArrayDeque<Anime>()
+    private val undoStack = ArrayDeque<SwipeHistoryEntry>()
     private var currentPage = 1
+    private var loadJob: kotlinx.coroutines.Job? = null
 
     init {
         selectMood(MoodPreset.MASTERPIECES)
     }
 
     fun selectMood(mood: MoodPreset) {
+        loadJob?.cancel()
         currentPage = (1..3).random()
         seenIds.clear()
         undoStack.clear()
@@ -183,7 +192,7 @@ class MoodSwiperViewModel @Inject constructor(
     }
 
     fun swipeRightPlan(anime: Anime) {
-        popTopAndRefill(anime)
+        popTopAndRefill(anime, wasPlanned = true)
         _uiState.update {
             it.copy(
                 plannedThisSession = it.plannedThisSession + 1,
@@ -210,27 +219,50 @@ class MoodSwiperViewModel @Inject constructor(
     }
 
     fun swipeLeftSkip(anime: Anime) {
-        popTopAndRefill(anime)
+        popTopAndRefill(anime, wasPlanned = false)
         _uiState.update { it.copy(lastActionHint = "Пропущено: ${anime.titleRu}") }
     }
 
     fun undoLast() {
         val last = undoStack.removeLastOrNull() ?: return
+        seenIds.remove(last.anime.id)
+        if (last.wasPlanned) {
+            viewModelScope.launch {
+                catalogRepository.setWatchStatus(last.anime, status = null)
+            }
+        }
         _uiState.update { st ->
             st.copy(
-                deck = listOf(last) + st.deck,
+                deck = listOf(last.anime) + st.deck.filterNot { it.id == last.anime.id },
+                plannedThisSession = if (last.wasPlanned) (st.plannedThisSession - 1).coerceAtLeast(0) else st.plannedThisSession,
                 canUndo = undoStack.isNotEmpty(),
-                lastActionHint = "Вернули «${last.titleRu}»",
+                lastActionHint = if (last.wasPlanned) {
+                    "Отменено добавление «${last.anime.titleRu}»"
+                } else {
+                    "Вернули «${last.anime.titleRu}»"
+                },
             )
         }
     }
 
     fun reload() {
-        loadNextBatch(_uiState.value.selectedMood)
+        val mood = _uiState.value.selectedMood
+        loadJob?.cancel()
+        seenIds.clear()
+        currentPage = (1..4).random()
+        _uiState.update {
+            it.copy(
+                deck = emptyList(),
+                isLoading = true,
+                error = null,
+                lastActionHint = null,
+            )
+        }
+        loadNextBatch(mood)
     }
 
-    private fun popTopAndRefill(anime: Anime) {
-        undoStack.addLast(anime)
+    private fun popTopAndRefill(anime: Anime, wasPlanned: Boolean) {
+        undoStack.addLast(SwipeHistoryEntry(anime = anime, wasPlanned = wasPlanned))
         if (undoStack.size > 15) undoStack.removeFirst()
         _uiState.update { st ->
             st.copy(
@@ -238,39 +270,65 @@ class MoodSwiperViewModel @Inject constructor(
                 canUndo = undoStack.isNotEmpty(),
             )
         }
-        if (_uiState.value.deck.size <= 4 && !_uiState.value.isLoading) {
+        if (_uiState.value.deck.size <= 4 && !_uiState.value.isLoading && loadJob?.isActive != true) {
             currentPage += 1
             loadNextBatch(_uiState.value.selectedMood)
         }
     }
 
     private fun loadNextBatch(mood: MoodPreset) {
-        viewModelScope.launch {
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = it.deck.isEmpty(), error = null) }
             val libraryIds = libraryDao.getAll().map { it.animeId }.toHashSet()
-            when (val res = catalogRepository.loadCatalog(mood.filter, page = currentPage, limit = 24)) {
-                is AppResult.Success -> {
-                    val fresh = res.data
-                        .filter { a ->
-                            val epTotal = a.episodesTotal
-                            a.id !in seenIds &&
-                                a.id !in libraryIds &&
-                                !a.posterUrl.isNullOrBlank() &&
-                                (mood.maxEpisodesHint == null || (epTotal != null && epTotal in 1..mood.maxEpisodesHint))
+            var attempts = 0
+            var accumulated = emptyList<Anime>()
+            var lastError: String? = null
+
+            // Автоматически пролистываем пустые после фильтрации страницы (до 4 страниц подряд)
+            while (attempts < 4 && accumulated.isEmpty()) {
+                when (val res = catalogRepository.loadCatalog(mood.filter, page = currentPage, limit = 24)) {
+                    is AppResult.Success -> {
+                        val raw = res.data
+                        val fresh = raw
+                            .filter { a ->
+                                val epTotal = a.episodesTotal
+                                a.id !in seenIds &&
+                                    a.id !in libraryIds &&
+                                    !a.posterUrl.isNullOrBlank() &&
+                                    (mood.maxEpisodesHint == null || (epTotal != null && epTotal in 1..mood.maxEpisodesHint))
+                            }
+                            .shuffled()
+                        if (fresh.isNotEmpty()) {
+                            fresh.forEach { seenIds.add(it.id) }
+                            accumulated = fresh
+                            break
                         }
-                        .shuffled()
-                    fresh.forEach { seenIds.add(it.id) }
-                    _uiState.update { st ->
-                        if (st.selectedMood != mood) st
-                        else st.copy(
-                            deck = st.deck + fresh,
-                            isLoading = false,
-                            error = if (st.deck.isEmpty() && fresh.isEmpty()) "Карточки для этого настроения закончились — попробуй другое или нажми обновить!" else null,
-                        )
+                        if (raw.isEmpty()) break
+                        currentPage += 1
+                        attempts += 1
+                    }
+                    is AppResult.Error -> {
+                        lastError = res.error.message
+                        break
                     }
                 }
-                is AppResult.Error -> {
-                    _uiState.update { it.copy(isLoading = false, error = res.error.message) }
+            }
+
+            _uiState.update { st ->
+                if (st.selectedMood != mood) {
+                    st
+                } else {
+                    val nextDeck = st.deck + accumulated
+                    st.copy(
+                        deck = nextDeck,
+                        isLoading = false,
+                        error = when {
+                            lastError != null && nextDeck.isEmpty() -> lastError
+                            nextDeck.isEmpty() -> "Карточки для этого настроения закончились — попробуй другое или нажми обновить!"
+                            else -> null
+                        },
+                    )
                 }
             }
         }
@@ -285,6 +343,7 @@ fun MoodSwiperScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
+    var isAnimatingCard by remember { mutableStateOf(false) }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -416,12 +475,22 @@ fun MoodSwiperScreen(
                                             scope.launch {
                                                 when {
                                                     offsetX.value > 220f -> {
-                                                        offsetX.animateTo(1100f, tween(200))
-                                                        viewModel.swipeRightPlan(topCard)
+                                                        isAnimatingCard = true
+                                                        try {
+                                                            offsetX.animateTo(1100f, tween(200))
+                                                            viewModel.swipeRightPlan(topCard)
+                                                        } finally {
+                                                            isAnimatingCard = false
+                                                        }
                                                     }
                                                     offsetX.value < -220f -> {
-                                                        offsetX.animateTo(-1100f, tween(200))
-                                                        viewModel.swipeLeftSkip(topCard)
+                                                        isAnimatingCard = true
+                                                        try {
+                                                            offsetX.animateTo(-1100f, tween(200))
+                                                            viewModel.swipeLeftSkip(topCard)
+                                                        } finally {
+                                                            isAnimatingCard = false
+                                                        }
                                                     }
                                                     offsetY.value < -220f && abs(offsetX.value) < 180f -> {
                                                         offsetY.animateTo(0f, spring())
@@ -442,6 +511,7 @@ fun MoodSwiperScreen(
                                             }
                                         },
                                         onDrag = { change, dragAmount ->
+                                            if (isAnimatingCard) return@detectDragGestures
                                             change.consume()
                                             scope.launch {
                                                 offsetX.snapTo(offsetX.value + dragAmount.x)
@@ -505,6 +575,7 @@ fun MoodSwiperScreen(
 
             // Action buttons row
             val top = state.deck.firstOrNull()
+            val controlsEnabled = top != null && !isAnimatingCard
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -514,14 +585,14 @@ fun MoodSwiperScreen(
             ) {
                 FilledTonalIconButton(
                     onClick = { viewModel.undoLast() },
-                    enabled = state.canUndo,
+                    enabled = state.canUndo && !isAnimatingCard,
                     modifier = Modifier.size(48.dp),
                 ) {
                     Icon(Icons.Rounded.Undo, contentDescription = "Отменить")
                 }
                 FilledIconButton(
                     onClick = { top?.let(viewModel::swipeLeftSkip) },
-                    enabled = top != null,
+                    enabled = controlsEnabled,
                     colors = IconButtonDefaults.filledIconButtonColors(
                         containerColor = Color(0xFFEF4444).copy(alpha = 0.18f),
                         contentColor = Color(0xFFEF4444),
@@ -532,7 +603,7 @@ fun MoodSwiperScreen(
                 }
                 FilledIconButton(
                     onClick = { top?.let { onOpenAnime(it.id) } },
-                    enabled = top != null,
+                    enabled = controlsEnabled,
                     colors = IconButtonDefaults.filledIconButtonColors(
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -543,7 +614,7 @@ fun MoodSwiperScreen(
                 }
                 FilledIconButton(
                     onClick = { top?.let(viewModel::swipeRightPlan) },
-                    enabled = top != null,
+                    enabled = controlsEnabled,
                     colors = IconButtonDefaults.filledIconButtonColors(
                         containerColor = Color(0xFF22C55E).copy(alpha = 0.2f),
                         contentColor = Color(0xFF22C55E),

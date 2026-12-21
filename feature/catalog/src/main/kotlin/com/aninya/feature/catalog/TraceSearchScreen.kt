@@ -3,6 +3,8 @@ package com.aninya.feature.catalog
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -31,6 +33,8 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ImageSearch
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -39,6 +43,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -71,6 +76,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import javax.inject.Inject
 import kotlin.math.max
@@ -94,9 +100,9 @@ class TraceSearchViewModel @Inject constructor(
 
     private var lastProcessedUri: String? = null
 
-    fun searchFromUri(uriString: String) {
+    fun searchFromUri(uriString: String, force: Boolean = false) {
         if (uriString.isBlank()) return
-        if (uriString == lastProcessedUri && (_uiState.value.isSearching || _uiState.value.matches.isNotEmpty())) {
+        if (!force && uriString == lastProcessedUri && (_uiState.value.isSearching || _uiState.value.matches.isNotEmpty())) {
             return
         }
         lastProcessedUri = uriString
@@ -140,10 +146,25 @@ class TraceSearchViewModel @Inject constructor(
         }
     }
 
+    fun retryLastSearch() {
+        val uri = _uiState.value.selectedImageUri ?: lastProcessedUri ?: return
+        searchFromUri(uri, force = true)
+    }
+
     private fun decodeAndCompressJpeg(uri: Uri): ByteArray {
         val resolver = context.contentResolver
+        // Читаем поток один раз в память — это позволяет прочитать EXIF-ориентацию и декодировать кадр без повторного открытия URI.
+        val rawBytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: error("Cannot read image stream")
+        if (rawBytes.isEmpty()) error("Empty image stream")
+
+        val orientation = runCatching {
+            ExifInterface(ByteArrayInputStream(rawBytes))
+                .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, boundsOpts) }
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, boundsOpts)
 
         val maxSide = 1024
         val longest = max(boundsOpts.outWidth, boundsOpts.outHeight).coerceAtLeast(1)
@@ -153,24 +174,49 @@ class TraceSearchViewModel @Inject constructor(
         }
 
         val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-        val raw = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
+        val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
             ?: error("Cannot decode image")
 
-        val scaled = if (max(raw.width, raw.height) > maxSide) {
-            val ratio = maxSide.toFloat() / max(raw.width, raw.height).toFloat()
-            val nw = (raw.width * ratio).toInt().coerceAtLeast(1)
-            val nh = (raw.height * ratio).toInt().coerceAtLeast(1)
-            Bitmap.createScaledBitmap(raw, nw, nh, true).also {
-                if (it != raw) raw.recycle()
+        val oriented = applyExifOrientation(decoded, orientation)
+
+        val scaled = if (max(oriented.width, oriented.height) > maxSide) {
+            val ratio = maxSide.toFloat() / max(oriented.width, oriented.height).toFloat()
+            val nw = (oriented.width * ratio).toInt().coerceAtLeast(1)
+            val nh = (oriented.height * ratio).toInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(oriented, nw, nh, true).also {
+                if (it !== oriented) oriented.recycle()
             }
         } else {
-            raw
+            oriented
         }
 
         val out = ByteArrayOutputStream()
         scaled.compress(Bitmap.CompressFormat.JPEG, 86, out)
         scaled.recycle()
         return out.toByteArray()
+    }
+
+    private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.postScale(-1f, 1f)
+            }
+            else -> return bitmap
+        }
+        val transformed = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        if (transformed !== bitmap) bitmap.recycle()
+        return transformed
     }
 }
 
@@ -179,7 +225,8 @@ fun TraceSearchScreen(
     initialImageUri: String? = null,
     onBack: () -> Unit,
     onOpenAnime: (String) -> Unit,
-    onWatchEpisode: (animeId: String, episodeNumber: Int) -> Unit,
+    onWatchEpisode: (animeId: String, episodeNumber: Int, initialPositionMs: Long) -> Unit,
+    onSearchInCatalog: ((String) -> Unit)? = null,
     viewModel: TraceSearchViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -340,12 +387,29 @@ fun TraceSearchScreen(
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
                     ) {
-                        Text(
-                            text = err,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(14.dp),
-                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = err,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            if (!state.selectedImageUri.isNullOrBlank()) {
+                                OutlinedButton(
+                                    onClick = viewModel::retryLastSearch,
+                                    enabled = !state.isSearching,
+                                    shape = RoundedCornerShape(999.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Повторить поиск")
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -376,7 +440,11 @@ fun TraceSearchScreen(
                         onWatchEpisode = {
                             val id = match.animeId ?: return@TraceMatchCard
                             val ep = match.episode ?: 1
-                            onWatchEpisode(id, ep)
+                            val startMs = (match.fromSec * 1000.0).toLong().coerceAtLeast(0L)
+                            onWatchEpisode(id, ep, startMs)
+                        },
+                        onSearchInCatalog = onSearchInCatalog?.let { cb ->
+                            { cb(match.title) }
                         },
                     )
                 }
@@ -390,6 +458,7 @@ private fun TraceMatchCard(
     match: TraceMoeMatch,
     onOpenAnime: () -> Unit,
     onWatchEpisode: () -> Unit,
+    onSearchInCatalog: (() -> Unit)? = null,
 ) {
     val badgeColor = when {
         match.similarityPercent >= 90 -> Color(0xFF1B8A5A)
@@ -398,7 +467,10 @@ private fun TraceMatchCard(
     }
 
     Card(
-        onClick = { if (match.animeId != null) onOpenAnime() },
+        onClick = {
+            if (match.animeId != null) onOpenAnime()
+            else onSearchInCatalog?.invoke()
+        },
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
@@ -490,6 +562,15 @@ private fun TraceMatchCard(
                         Spacer(Modifier.width(4.dp))
                         Text(match.episode?.let { "Серия $it" } ?: "Смотреть")
                     }
+                }
+            } else if (onSearchInCatalog != null) {
+                FilledTonalButton(
+                    onClick = onSearchInCatalog,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Найти в каталоге")
                 }
             }
         }

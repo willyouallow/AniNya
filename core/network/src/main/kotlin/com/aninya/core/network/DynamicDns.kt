@@ -31,7 +31,7 @@ class DynamicDns @Inject constructor(
                 if (!cfg.isActive || cfg.username.isBlank()) return@Authenticator null
                 if (response.request.header("Proxy-Authorization") != null) return@Authenticator null
                 response.request.newBuilder()
-                    .header("Proxy-Authorization", Credentials.basic(cfg.username, cfg.password))
+                    .header("Proxy-Authorization", Credentials.basic(cfg.username, cfg.password, Charsets.UTF_8))
                     .build()
             },
         )
@@ -55,7 +55,7 @@ class DynamicDns @Inject constructor(
             else -> provider.dohUrl.orEmpty()
         }
         val parsedUrl = rawUrl.toHttpUrlOrNull()
-        if (parsedUrl == null) {
+        if (parsedUrl == null || !parsedUrl.isHttps) {
             activeDoh.set(Dns.SYSTEM)
             return
         }
@@ -80,6 +80,15 @@ class DynamicDns @Inject constructor(
         val delegate = activeDoh.get()
         return try {
             delegate.lookup(hostname)
+        } catch (uhe: java.net.UnknownHostException) {
+            // Если DoH-сервер сам ответил NXDOMAIN (cause == null), не сливаем запрос в DNS провайдера.
+            // Фоллбэк к Dns.SYSTEM делаем только при транспортной ошибке DoH (таймаут/обрыв/SSL).
+            val isTransportFailure = uhe.cause != null || uhe.suppressed.isNotEmpty()
+            if (delegate !== Dns.SYSTEM && isTransportFailure) {
+                Dns.SYSTEM.lookup(hostname)
+            } else {
+                throw uhe
+            }
         } catch (_: Exception) {
             if (delegate !== Dns.SYSTEM) Dns.SYSTEM.lookup(hostname) else throw java.net.UnknownHostException(hostname)
         }

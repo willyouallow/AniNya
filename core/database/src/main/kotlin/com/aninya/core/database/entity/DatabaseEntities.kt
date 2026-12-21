@@ -69,6 +69,8 @@ data class LibraryEntryEntity(
     val preferredVoiceover: String? = null,
     val notifyNewEpisodes: Boolean = true,
     val lastNotifiedEpisode: Int = 0,
+    val rewatchCount: Int = 0,
+    val userNote: String? = null,
     val updatedAt: Long,
 )
 

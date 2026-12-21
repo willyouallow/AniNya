@@ -1,6 +1,7 @@
 package com.aninya.feature.player
 
 import android.app.Activity
+import android.content.ClipData
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -8,6 +9,8 @@ import android.content.pm.ActivityInfo
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
+import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -42,6 +45,8 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BrightnessHigh
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Forward10
@@ -57,6 +62,7 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -103,8 +109,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aninya.core.designsystem.theme.AniNyaTokens
 import com.aninya.core.model.Anime4kPreset
+import com.aninya.core.model.AnimePlayerOverride
 import com.aninya.core.player.AniNyaMpvSurface
 import com.aninya.core.player.ExternalPlayerLauncher
+import com.aninya.core.player.LocalCastServer
 import com.aninya.core.player.MpvPlayerEngine
 import com.aninya.core.player.PlayerMediaSessionController
 import com.aninya.core.player.SyncPlayEventType
@@ -124,12 +132,17 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val SPEED_PRESETS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+private const val QUICK_OP_JUMP_MS = 85_000L
 
 private enum class GestureAxis { NONE, BRIGHTNESS, VOLUME, SEEK }
 
 private data class DoubleTapHud(val label: String, val isLeft: Boolean)
 
-private data class AutoSkipUndoState(val label: String, val restorePositionMs: Long)
+private data class AutoSkipUndoState(
+    val id: Long = System.nanoTime(),
+    val label: String,
+    val restorePositionMs: Long,
+)
 
 @Composable
 fun PlayerScreen(
@@ -141,6 +154,9 @@ fun PlayerScreen(
     onBack: () -> Unit,
     isInPictureInPicture: Boolean = false,
     onRegisterUserLeaveHint: ((() -> Unit)?) -> Unit = {},
+    initialPositionMs: Long = 0L,
+    localVideoUri: String? = null,
+    localVideoTitle: String? = null,
     viewModel: PlayerViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
@@ -151,11 +167,15 @@ fun PlayerScreen(
     val watchTogether = remember(viewModel.sharedOkHttpClient) {
         WatchTogetherClient(baseOkHttpClient = viewModel.sharedOkHttpClient)
     }
+    val castServer = remember(viewModel.sharedOkHttpClient) {
+        LocalCastServer(baseOkHttpClient = viewModel.sharedOkHttpClient)
+    }
     val coroutineScope = rememberCoroutineScope()
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val playerState by engine.state.collectAsStateWithLifecycle()
     val watchTogetherState by watchTogether.state.collectAsStateWithLifecycle()
+    val castState by castServer.state.collectAsStateWithLifecycle()
 
     var controlsVisible by remember { mutableStateOf(true) }
     var isLocked by remember { mutableStateOf(false) }
@@ -164,6 +184,8 @@ fun PlayerScreen(
     var anime4kMenuExpanded by remember { mutableStateOf(false) }
     var overflowMenuExpanded by remember { mutableStateOf(false) }
     var tracksDialogVisible by remember { mutableStateOf(false) }
+    var proDialogVisible by remember { mutableStateOf(false) }
+    var castDialogVisible by remember { mutableStateOf(false) }
     var sleepDialogVisible by remember { mutableStateOf(false) }
     var screenshotDialogVisible by remember { mutableStateOf(false) }
     var episodesDialogVisible by remember { mutableStateOf(false) }
@@ -179,7 +201,7 @@ fun PlayerScreen(
     var sleepTimerOption by remember { mutableStateOf(SleepTimerOption.OFF) }
     var sleepRemainingSec by remember { mutableStateOf<Int?>(null) }
 
-    // Плашка уведомления (скриншот / режим экрана / субтитры / таймер сна)
+    // Плашка уведомления (скриншот / режим экрана / субтитры / таймер сна / Player Pro)
     var playerToastText by remember { mutableStateOf<String?>(null) }
     var lastScreenshotUri by remember { mutableStateOf<Uri?>(null) }
 
@@ -190,19 +212,23 @@ fun PlayerScreen(
 
     // Автоподключение к комнате Watch Together по диплинку aninya://room/NYA-XXXX
     LaunchedEffect(initialRoomCode) {
-        if (!initialRoomCode.isNullOrBlank()) {
+        if (!initialRoomCode.isNullOrBlank() && localVideoUri.isNullOrBlank()) {
             watchTogether.joinRoom(
                 rawCode = initialRoomCode,
                 nickname = "Отаку",
                 animeId = animeId,
                 episodeNumber = episodeNumber,
+                isHost = false,
             )
             playerToastText = "👥 Подключение к комнате ${WatchTogetherClient.normalizeRoomCode(initialRoomCode)}"
         }
     }
 
-    DisposableEffect(watchTogether) {
-        onDispose { watchTogether.release() }
+    DisposableEffect(watchTogether, castServer) {
+        onDispose {
+            watchTogether.release()
+            castServer.release()
+        }
     }
 
     // Приём удалённых событий синхронизации Watch Together
@@ -212,7 +238,6 @@ fun PlayerScreen(
                 SyncPlayEventType.JOIN -> {
                     playerToastText = "👥 ${ev.nickname} зашёл в комнату"
                     lastScreenshotUri = null
-                    // Отдаём новичку нашу текущую позицию
                     watchTogether.broadcastPlaybackState(
                         animeId = uiState.anime?.id ?: animeId,
                         episodeNumber = uiState.currentEpisode?.number ?: episodeNumber,
@@ -284,9 +309,11 @@ fun PlayerScreen(
     var horizontalSeekDeltaMs by remember { mutableLongStateOf(0L) }
     var doubleTapHud by remember { mutableStateOf<DoubleTapHud?>(null) }
 
-    // Кнопка «−5 сек + временные субтитры»
+    // Кнопка «−5 сек + временные субтитры» (с корректным сбросом таймера при повторных нажатиях)
     var tempSubBannerVisible by remember { mutableStateOf(false) }
     var tempSubJob by remember { mutableStateOf<Job?>(null) }
+    var tempSubActiveId by remember { mutableStateOf<Int?>(null) }
+    var tempSubRestoreSid by remember { mutableStateOf<Int?>(null) }
 
     // Автопропуск OP/ED (запоминаем пропущенные сегменты на серию, чтобы не зацикливаться)
     var autoSkippedKeys by remember(uiState.currentEpisode?.number) { mutableStateOf(emptySet<String>()) }
@@ -297,14 +324,15 @@ fun PlayerScreen(
     val latestPlaying by rememberUpdatedState(playerState.isPlaying)
     val latestVideoWidth by rememberUpdatedState(playerState.videoWidth)
     val latestVideoHeight by rememberUpdatedState(playerState.videoHeight)
-    val latestInPip by rememberUpdatedState(isInPictureInPicture)
+    val latestBackgroundAudio by rememberUpdatedState(uiState.backgroundAudioEnabled)
 
-    // Ставим на паузу и сохраняем прогресс при уходе в фон (кроме режима PiP).
+    // На ON_STOP ВСЕГДА ставим на паузу (исправляет звук после закрытия окна PiP!),
+    // кроме случая, когда пользователь явно включил «Фоновый звук».
     DisposableEffect(lifecycleOwner, engine) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP && !latestInPip) {
+            if (event == Lifecycle.Event.ON_STOP) {
                 val st = engine.state.value
-                if (st.isPlaying) {
+                if (!latestBackgroundAudio && st.isPlaying) {
                     engine.setPaused(true)
                 }
                 viewModel.saveProgress(st.positionMs, st.durationMs)
@@ -355,24 +383,26 @@ fun PlayerScreen(
     fun captureCleanFrame(includeSubtitles: Boolean) {
         coroutineScope.launch {
             val outDir = File(context.cacheDir, "screenshots").apply { mkdirs() }
+            withContext(Dispatchers.IO) { pruneOldScreenshots(outDir) }
             val outFile = File(outDir, "frame_${System.currentTimeMillis()}.png")
             val ok = withContext(Dispatchers.IO) {
                 engine.captureScreenshot(outFile, includeSubtitles = includeSubtitles)
             }
             if (ok) {
-                val shareUri = withContext(Dispatchers.IO) {
+                val result = withContext(Dispatchers.IO) {
                     persistScreenshotToGalleryAndGetShareUri(
                         context = context,
                         cacheFile = outFile,
-                        animeTitle = uiState.anime?.titleRu ?: "AniNya",
+                        animeTitle = uiState.anime?.titleRu ?: uiState.localVideoTitle ?: "AniNya",
                         episodeNumber = uiState.currentEpisode?.number,
                     )
                 }
-                lastScreenshotUri = shareUri
-                playerToastText = if (includeSubtitles) {
-                    "Кадр с субтитрами сохранён в Pictures/AniNya"
-                } else {
-                    "Чистый кадр сохранён в Pictures/AniNya"
+                lastScreenshotUri = result.shareUri
+                playerToastText = when {
+                    result.savedToGallery && includeSubtitles -> "Кадр с субтитрами сохранён в Pictures/AniNya"
+                    result.savedToGallery -> "Чистый кадр сохранён в Pictures/AniNya"
+                    includeSubtitles -> "Кадр с субтитрами готов — нажмите «Поделиться»"
+                    else -> "Кадр готов — нажмите «Поделиться»"
                 }
             } else {
                 lastScreenshotUri = null
@@ -423,14 +453,75 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(animeId, episodeNumber, providerId, voiceover) {
-        viewModel.load(animeId, episodeNumber, providerId, voiceover)
+    // Загрузка либо локального видеофайла (content:// -> fdclose://, file:// -> path), либо эпизода аниме
+    LaunchedEffect(localVideoUri, localVideoTitle, animeId, episodeNumber, providerId, voiceover, initialPositionMs) {
+        if (!localVideoUri.isNullOrBlank()) {
+            val resolved = withContext(Dispatchers.IO) {
+                resolveLocalVideoUrl(context, localVideoUri)
+            }
+            val displayTitle = withContext(Dispatchers.IO) {
+                resolveLocalVideoTitle(context, localVideoUri, localVideoTitle)
+            }
+            if (resolved != null) {
+                viewModel.loadLocalVideo(
+                    resolvedUrl = resolved,
+                    title = displayTitle,
+                    initialPositionMs = initialPositionMs,
+                )
+            } else {
+                playerToastText = "Не удалось открыть локальный видеофайл"
+            }
+        } else {
+            viewModel.load(
+                animeId = animeId,
+                episodeNumber = episodeNumber,
+                providerId = providerId,
+                voiceover = voiceover,
+                initialPositionMs = initialPositionMs,
+            )
+        }
     }
 
-    // Синхронизируем сохранённый пресет Anime4K с движком libmpv.
-    LaunchedEffect(uiState.preferredAnime4kPreset) {
-        if (playerState.anime4kPreset != uiState.preferredAnime4kPreset) {
-            engine.setAnime4kPreset(uiState.preferredAnime4kPreset)
+    // Применяем глобальные настройки Player Pro и пер-аниме профиль при загрузке аниме или изменении настроек.
+    var appliedPerAnimeKey by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(
+        uiState.anime?.id,
+        uiState.activeAnimeOverride,
+        uiState.preferredAnime4kPreset,
+        uiState.debandEnabled,
+        uiState.audioBoostPercent,
+        uiState.nightAudioMode,
+        uiState.subFontScale,
+    ) {
+        val ov = uiState.activeAnimeOverride
+        val targetPreset = ov?.anime4kPreset ?: uiState.preferredAnime4kPreset
+        if (engine.state.value.anime4kPreset != targetPreset) {
+            engine.setAnime4kPreset(targetPreset)
+        }
+        val targetDeband = ov?.debandEnabled ?: uiState.debandEnabled
+        if (engine.state.value.debandEnabled != targetDeband) {
+            engine.setDeband(targetDeband)
+        }
+        val targetBoost = ov?.audioBoostPercent ?: uiState.audioBoostPercent
+        if (engine.state.value.audioBoostPercent != targetBoost) {
+            engine.setAudioBoost(targetBoost)
+        }
+        if (engine.state.value.nightAudioMode != uiState.nightAudioMode) {
+            engine.setNightAudioMode(uiState.nightAudioMode)
+        }
+        if (abs(engine.state.value.subtitleScale - uiState.subFontScale) > 0.01f) {
+            engine.setSubFontScale(uiState.subFontScale)
+        }
+
+        val animeKey = "${uiState.anime?.id}:${ov.hashCode()}"
+        if (ov != null && appliedPerAnimeKey != animeKey) {
+            appliedPerAnimeKey = animeKey
+            ov.speed?.let { engine.setSpeed(it) }
+            ov.subDelayMs?.let { engine.setSubDelayMs(it) }
+            ov.audioDelayMs?.let { engine.setAudioDelayMs(it) }
+            ov.aspectMode?.let { modeName ->
+                VideoAspectMode.entries.firstOrNull { it.name == modeName }?.let { engine.setAspectMode(it) }
+            }
         }
     }
 
@@ -438,6 +529,13 @@ fun PlayerScreen(
     LaunchedEffect(uiState.currentEpisode?.number, playerState.durationMs) {
         if (playerState.durationMs > 0L) {
             viewModel.refreshSkipTimesWithDuration(playerState.durationMs)
+        }
+    }
+
+    // Фоллбэк таймкодов OP/ED на MKV-главы, если AniLiberty/AniSkip не вернули сегменты.
+    LaunchedEffect(playerState.chapters, playerState.durationMs, uiState.skipTimes.segments.size) {
+        if (playerState.chapters.isNotEmpty() && uiState.skipTimes.segments.isEmpty()) {
+            viewModel.applyChapterSkipFallback(playerState.chapters, playerState.durationMs)
         }
     }
 
@@ -466,19 +564,15 @@ fun PlayerScreen(
         )
     }
 
-    LaunchedEffect(uiState.anime?.titleRu, uiState.currentEpisode?.number, playerState.durationMs) {
-        val title = uiState.anime?.titleRu ?: "AniNya"
-        val ep = uiState.currentEpisode?.number?.let { "Серия $it" } ?: ""
+    LaunchedEffect(uiState.anime?.titleRu, uiState.localVideoTitle, uiState.currentEpisode?.number, playerState.durationMs) {
+        val title = uiState.anime?.titleRu ?: uiState.localVideoTitle ?: "AniNya"
+        val ep = uiState.currentEpisode?.number?.let { "Серия $it" } ?: if (uiState.isLocalVideo) "Локальный файл" else ""
         mediaSessionController.updateMetadata(title, ep, playerState.durationMs)
     }
 
-    // Запрашиваем/освобождаем AudioFocus только при смене состояния isPlaying (без спама каждую секунду).
+    // Запрашиваем/освобождаем AudioFocus через onPlaybackStateChanged (не сбрасывает фокус при transient loss!).
     LaunchedEffect(playerState.isPlaying) {
-        if (playerState.isPlaying) {
-            mediaSessionController.requestAudioFocus()
-        } else {
-            mediaSessionController.abandonAudioFocus()
-        }
+        mediaSessionController.onPlaybackStateChanged(playerState.isPlaying)
     }
 
     LaunchedEffect(
@@ -487,6 +581,7 @@ fun PlayerScreen(
         playerState.positionMs / 1000L,
         playerState.playbackSpeed,
         uiState.hasNextEpisode,
+        uiState.hasPreviousEpisode,
     ) {
         mediaSessionController.updatePlaybackState(
             isPlaying = playerState.isPlaying,
@@ -494,6 +589,7 @@ fun PlayerScreen(
             positionMs = playerState.positionMs,
             speed = playerState.playbackSpeed,
             hasNext = uiState.hasNextEpisode,
+            hasPrevious = uiState.hasPreviousEpisode,
         )
     }
 
@@ -570,6 +666,8 @@ fun PlayerScreen(
             viewModel.saveProgress(engine.state.value.positionMs, engine.state.value.durationMs)
             mediaSessionController.release()
             engine.release()
+            // Выполняем отложенное авто-удаление скачанных просмотренных серий ПОСЛЕ закрытия файла libmpv!
+            viewModel.flushPendingWatchedDownloadDeletes()
             activity?.requestedOrientation = prevOrientation
             if (window != null) {
                 val lp = window.attributes
@@ -581,9 +679,10 @@ fun PlayerScreen(
         }
     }
 
-    // Загружаем HLS-поток в libmpv при смене серии или качества.
+    // Загружаем HLS/MP4/локальный поток в libmpv при смене серии или качества.
     LaunchedEffect(uiState.activeStream?.url) {
         val stream = uiState.activeStream ?: return@LaunchedEffect
+        engine.setProxyConfig(viewModel.currentProxyConfig, stream.url)
         engine.loadStream(stream, startPositionMs = uiState.resumePositionMs)
     }
 
@@ -611,6 +710,8 @@ fun PlayerScreen(
         anime4kMenuExpanded,
         overflowMenuExpanded,
         tracksDialogVisible,
+        proDialogVisible,
+        castDialogVisible,
     ) {
         if (
             controlsVisible &&
@@ -620,7 +721,9 @@ fun PlayerScreen(
             !speedMenuExpanded &&
             !anime4kMenuExpanded &&
             !overflowMenuExpanded &&
-            !tracksDialogVisible
+            !tracksDialogVisible &&
+            !proDialogVisible &&
+            !castDialogVisible
         ) {
             delay(4_000L)
             controlsVisible = false
@@ -634,9 +737,10 @@ fun PlayerScreen(
             doubleTapHud = null
         }
     }
-    LaunchedEffect(autoSkipUndo) {
-        if (autoSkipUndo != null) {
-            delay(5_000L)
+    LaunchedEffect(autoSkipUndo?.id) {
+        val currentUndo = autoSkipUndo ?: return@LaunchedEffect
+        delay(5_500L)
+        if (autoSkipUndo?.id == currentUndo.id) {
             autoSkipUndo = null
         }
     }
@@ -672,33 +776,57 @@ fun PlayerScreen(
             autoSkippedKeys = autoSkippedKeys + key
             engine.seekTo(targetMs)
             broadcastSyncIfActive(posMs = targetMs)
-            autoSkipUndo = AutoSkipUndoState("${seg.type.labelRu} пропущен", restoreMs)
+            autoSkipUndo = AutoSkipUndoState(
+                label = "${seg.type.labelRu} пропущен",
+                restorePositionMs = restoreMs,
+            )
         }
     }
 
-    // Кнопка «−5 сек + временные субтитры на 8 сек» (возвращает исходный sid, только если пользователь не менял субтитры вручную)
+    // Кнопка «−5 сек + временные субтитры на 8 сек»
+    // Повторное нажатие в течение 8 сек корректно сбрасывает таймер, сохраняя исходный sid!
     fun triggerReplay5WithSubtitles() {
         val targetPos = (engine.state.value.positionMs - 5_000L).coerceAtLeast(0L)
         engine.seekBy(-5_000L)
         broadcastSyncIfActive(posMs = targetPos)
         val subs = engine.state.value.subtitleTracks
-        val previousSid = engine.state.value.selectedSubtitleId
-        if (subs.isNotEmpty() && previousSid == null) {
+        val currentSid = engine.state.value.selectedSubtitleId
+
+        if (tempSubJob?.isActive == true && tempSubActiveId != null) {
+            val activeTempId = tempSubActiveId
+            val restoreSid = tempSubRestoreSid
+            tempSubBannerVisible = true
+            tempSubJob?.cancel()
+            tempSubJob = coroutineScope.launch {
+                delay(8_000L)
+                if (engine.state.value.selectedSubtitleId == activeTempId) {
+                    engine.selectSubtitleTrack(restoreSid)
+                }
+                tempSubBannerVisible = false
+                tempSubActiveId = null
+            }
+            return
+        }
+
+        if (subs.isNotEmpty() && currentSid == null) {
             val preferredSub = subs.firstOrNull { track ->
                 val lang = track.lang?.lowercase().orEmpty()
                 val title = track.title?.lowercase().orEmpty()
                 lang.startsWith("ru") || title.contains("рус") || title.contains("rus")
             } ?: subs.first()
             val tempSubId = preferredSub.id
+            tempSubRestoreSid = currentSid
+            tempSubActiveId = tempSubId
             engine.selectSubtitleTrack(tempSubId)
             tempSubBannerVisible = true
             tempSubJob?.cancel()
             tempSubJob = coroutineScope.launch {
                 delay(8_000L)
                 if (engine.state.value.selectedSubtitleId == tempSubId) {
-                    engine.selectSubtitleTrack(previousSid)
+                    engine.selectSubtitleTrack(tempSubRestoreSid)
                 }
                 tempSubBannerVisible = false
+                tempSubActiveId = null
             }
         }
     }
@@ -778,7 +906,9 @@ fun PlayerScreen(
 
                             var startBrightness = currentWindowBrightness(activity, context)
                             val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                            var currentVolFraction = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVol
+                            var lastAppliedVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                            var currentVolFraction = lastAppliedVol.toFloat() / maxVol
+                            var lastVolIpcMs = 0L
                             val startSeekPosMs = engine.state.value.positionMs
                             val totalDurationMs = engine.state.value.durationMs
 
@@ -831,7 +961,15 @@ fun PlayerScreen(
                                         change.consume()
                                         currentVolFraction = (currentVolFraction - delta.y / (viewHeight * 0.65f)).coerceIn(0f, 1f)
                                         val targetVol = (currentVolFraction * maxVol).roundToInt().coerceIn(0, maxVol)
-                                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                                        val nowMs = SystemClock.uptimeMillis()
+                                        if (
+                                            targetVol != lastAppliedVol &&
+                                            (nowMs - lastVolIpcMs >= 40L || targetVol == 0 || targetVol == maxVol)
+                                        ) {
+                                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                                            lastAppliedVol = targetVol
+                                            lastVolIpcMs = nowMs
+                                        }
                                         volumeHud = currentVolFraction
                                     }
                                     GestureAxis.SEEK -> {
@@ -913,10 +1051,17 @@ fun PlayerScreen(
             )
         }
 
-        // Превью горизонтальной перемотки
-        horizontalSeekTargetMs?.let { targetMs ->
-            val sign = if (horizontalSeekDeltaMs >= 0L) "+" else "−"
-            val deltaLabel = "$sign${formatTime(abs(horizontalSeekDeltaMs))}"
+        // Превью горизонтальной перемотки ИЛИ живого скраббинга полосы прогресса
+        val liveScrubTargetMs = if (isSeeking && playerState.durationMs > 0L) {
+            (seekFraction * playerState.durationMs).toLong().coerceIn(0L, playerState.durationMs)
+        } else {
+            null
+        }
+        val previewTargetMs = horizontalSeekTargetMs ?: liveScrubTargetMs
+        previewTargetMs?.let { targetMs ->
+            val deltaMs = if (horizontalSeekTargetMs != null) horizontalSeekDeltaMs else targetMs - playerState.positionMs
+            val sign = if (deltaMs >= 0L) "+" else "−"
+            val deltaLabel = "$sign${formatTime(abs(deltaMs))}"
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = Color(0xCC09090D),
@@ -940,7 +1085,7 @@ fun PlayerScreen(
             }
         }
 
-        // Индикатор двойного тапа ±10 сек
+        // Индикатор двойного тапа ±10 сек / +85 сек
         doubleTapHud?.let { hud ->
             Surface(
                 shape = RoundedCornerShape(999.dp),
@@ -991,7 +1136,7 @@ fun PlayerScreen(
             }
         }
 
-        // Ошибка загрузки/плеера с кнопкой «Повторить»
+        // Ошибка загрузки/плеера с кнопкой «Повторить» (сохраняет resumePositionMs!)
         val err = uiState.error ?: playerState.error
         if (err != null) {
             Surface(
@@ -1010,11 +1155,22 @@ fun PlayerScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(
                             onClick = {
-                                if (uiState.error != null || uiState.activeStream == null) {
-                                    viewModel.retryLoad()
+                                val resumePos = maxOf(playerState.positionMs, uiState.resumePositionMs)
+                                if (uiState.isLocalVideo && !localVideoUri.isNullOrBlank()) {
+                                    coroutineScope.launch {
+                                        val freshUrl = withContext(Dispatchers.IO) {
+                                            resolveLocalVideoUrl(context, localVideoUri)
+                                        }
+                                        if (freshUrl != null) {
+                                            viewModel.loadLocalVideo(freshUrl, uiState.localVideoTitle, resumePos)
+                                        }
+                                    }
+                                } else if (uiState.error != null || uiState.activeStream == null) {
+                                    viewModel.retryLoad(currentPositionMs = resumePos)
                                 } else {
                                     uiState.activeStream?.let { stream ->
-                                        engine.loadStream(stream, startPositionMs = playerState.positionMs)
+                                        engine.setProxyConfig(viewModel.currentProxyConfig, stream.url)
+                                        engine.loadStream(stream, startPositionMs = resumePos)
                                     }
                                 }
                             },
@@ -1030,7 +1186,7 @@ fun PlayerScreen(
             }
         }
 
-        // Плавающая кнопка пропуска OP/ED/Recap (AniLiberty + AniSkip)
+        // Плавающая кнопка пропуска OP/ED/Recap (AniLiberty + AniSkip + MKV Chapters)
         AnimatedVisibility(
             visible = activeSkipSegment != null && !isLocked,
             enter = fadeIn(),
@@ -1076,10 +1232,10 @@ fun PlayerScreen(
             }
         }
 
-        // Плашка отмены автопропуска OP/ED (со смещением вверх, если активен LiveChat)
+        // Плашка отмены автопропуска OP/ED (на BottomStart — видна надёжно без конфликта с activeSkipSegment)
         val hasLiveChat = watchTogetherState.isConnected && watchTogetherState.messages.isNotEmpty()
         AnimatedVisibility(
-            visible = autoSkipUndo != null && activeSkipSegment == null && !isLocked,
+            visible = autoSkipUndo != null && !isLocked,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -1169,7 +1325,7 @@ fun PlayerScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = buildString {
-                                        append(uiState.anime?.titleRu ?: "AniNya")
+                                        append(uiState.anime?.titleRu ?: uiState.localVideoTitle ?: "AniNya")
                                         uiState.currentEpisode?.let { append(" • Серия ${it.number}") }
                                     },
                                     color = Color.White,
@@ -1193,7 +1349,40 @@ fun PlayerScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            // Активный статус-бейдж комнаты или таймера сна (виден, только когда включён)
+                            // Ненавязчивый индикатор режима Инкогнито
+                            if (uiState.incognitoMode) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = Color(0x991A1A26),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.VisibilityOff,
+                                            contentDescription = "Инкогнито",
+                                            tint = Color(0xFFCBD5E1),
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            text = "Инкогнито",
+                                            color = Color(0xFFCBD5E1),
+                                            style = MaterialTheme.typography.labelSmall,
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Активный статус-бейдж трансляции, комнаты или таймера сна
+                            if (castState.isRunning) {
+                                GlassBadge(
+                                    text = "📺 Cast",
+                                    accent = true,
+                                    onClick = { castDialogVisible = true },
+                                )
+                            }
                             if (watchTogetherState.roomCode != null) {
                                 GlassBadge(
                                     text = "👥 ${watchTogetherState.roomCode} (${watchTogetherState.peerCount})",
@@ -1248,24 +1437,26 @@ fun PlayerScreen(
                                 }
                             }
 
-                            // Выбор качества
-                            Box {
-                                GlassBadge(
-                                    text = uiState.activeStream?.quality ?: "Auto",
-                                    onClick = { qualityMenuExpanded = true },
-                                )
-                                DropdownMenu(
-                                    expanded = qualityMenuExpanded,
-                                    onDismissRequest = { qualityMenuExpanded = false },
-                                ) {
-                                    uiState.availableStreams.forEach { stream ->
-                                        DropdownMenuItem(
-                                            text = { Text(stream.quality) },
-                                            onClick = {
-                                                qualityMenuExpanded = false
-                                                viewModel.selectQuality(stream, playerState.positionMs)
-                                            },
-                                        )
+                            // Выбор качества (скрыт для локального файла с одним потоком)
+                            if (!uiState.isLocalVideo || uiState.availableStreams.size > 1) {
+                                Box {
+                                    GlassBadge(
+                                        text = uiState.activeStream?.quality ?: "Auto",
+                                        onClick = { qualityMenuExpanded = true },
+                                    )
+                                    DropdownMenu(
+                                        expanded = qualityMenuExpanded,
+                                        onDismissRequest = { qualityMenuExpanded = false },
+                                    ) {
+                                        uiState.availableStreams.forEach { stream ->
+                                            DropdownMenuItem(
+                                                text = { Text(stream.quality) },
+                                                onClick = {
+                                                    qualityMenuExpanded = false
+                                                    viewModel.selectQuality(stream, playerState.positionMs)
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1285,7 +1476,7 @@ fun PlayerScreen(
                                 Icon(Icons.Rounded.LockOpen, contentDescription = "Заблокировать", tint = Color.White)
                             }
 
-                            // Компактное меню дополнительных инструментов (не переполняет верхнюю панель)
+                            // Компактное меню дополнительных инструментов
                             Box {
                                 IconButton(onClick = { overflowMenuExpanded = true }) {
                                     Icon(Icons.Rounded.MoreVert, contentDescription = "Ещё", tint = Color.White)
@@ -1295,13 +1486,40 @@ fun PlayerScreen(
                                     onDismissRequest = { overflowMenuExpanded = false },
                                 ) {
                                     DropdownMenuItem(
-                                        text = { Text("Кинотеатр вдвоём") },
-                                        leadingIcon = { Icon(Icons.Rounded.Groups, contentDescription = null) },
+                                        text = { Text("Настройки Player Pro") },
+                                        leadingIcon = { Icon(Icons.Rounded.Equalizer, contentDescription = null) },
                                         onClick = {
                                             overflowMenuExpanded = false
-                                            watchTogetherDialogVisible = true
+                                            engine.refreshTracks()
+                                            engine.refreshChapters()
+                                            proDialogVisible = true
                                         },
                                     )
+                                    DropdownMenuItem(
+                                        text = { Text("Транслировать на ТВ") },
+                                        leadingIcon = { Icon(Icons.Rounded.Cast, contentDescription = null) },
+                                        onClick = {
+                                            overflowMenuExpanded = false
+                                            val stream = uiState.activeStream
+                                            if (stream != null) {
+                                                val title = uiState.anime?.titleRu ?: uiState.localVideoTitle ?: "AniNya"
+                                                val epLabel = uiState.currentEpisode?.number?.let { "Серия $it" }
+                                                castServer.start(stream, title, epLabel)
+                                                coroutineScope.launch { castServer.discoverDlnaDevices() }
+                                            }
+                                            castDialogVisible = true
+                                        },
+                                    )
+                                    if (!uiState.isLocalVideo) {
+                                        DropdownMenuItem(
+                                            text = { Text("Кинотеатр вдвоём") },
+                                            leadingIcon = { Icon(Icons.Rounded.Groups, contentDescription = null) },
+                                            onClick = {
+                                                overflowMenuExpanded = false
+                                                watchTogetherDialogVisible = true
+                                            },
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         text = { Text("Скриншот кадра") },
                                         leadingIcon = { Icon(Icons.Rounded.CameraAlt, contentDescription = null) },
@@ -1323,16 +1541,21 @@ fun PlayerScreen(
                                         leadingIcon = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null) },
                                         onClick = {
                                             overflowMenuExpanded = false
-                                            val stream = uiState.activeStream ?: return@DropdownMenuItem
+                                            val active = uiState.activeStream ?: return@DropdownMenuItem
+                                            val launchStream = if (uiState.isLocalVideo && !localVideoUri.isNullOrBlank()) {
+                                                active.copy(url = localVideoUri)
+                                            } else {
+                                                active
+                                            }
                                             engine.setPaused(true)
                                             viewModel.saveProgress(playerState.positionMs, playerState.durationMs)
                                             val title = buildString {
-                                                append(uiState.anime?.titleRu ?: "AniNya")
+                                                append(uiState.anime?.titleRu ?: uiState.localVideoTitle ?: "AniNya")
                                                 uiState.currentEpisode?.let { append(" - Серия ${it.number}") }
                                             }
                                             ExternalPlayerLauncher.openStream(
                                                 context = context,
-                                                stream = stream,
+                                                stream = launchStream,
                                                 title = title,
                                                 positionMs = playerState.positionMs,
                                             )
@@ -1430,7 +1653,7 @@ fun PlayerScreen(
                         }
                     }
 
-                    // Быстрая полоска реакций поверх плеера (поднимается выше, если видна кнопка пропуска OP/ED)
+                    // Быстрая полоска реакций поверх плеера
                     if (watchTogetherState.isConnected) {
                         Row(
                             modifier = Modifier
@@ -1473,6 +1696,11 @@ fun PlayerScreen(
                             seekFraction
                         } else {
                             (playerState.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                        }
+                        val displayedPosMs = if (isSeeking) {
+                            (seekFraction * durationMs).toLong().coerceIn(0L, durationMs)
+                        } else {
+                            playerState.positionMs
                         }
 
                         Box(
@@ -1534,8 +1762,8 @@ fun PlayerScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = "${formatTime(playerState.positionMs)} / ${formatTime(playerState.durationMs)}",
-                                color = Color.White,
+                                text = "${formatTime(displayedPosMs)} / ${formatTime(playerState.durationMs)}",
+                                color = if (isSeeking) MaterialTheme.colorScheme.primary else Color.White,
                                 style = MaterialTheme.typography.labelLarge,
                             )
 
@@ -1543,6 +1771,18 @@ fun PlayerScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
+                                // Быстрый прыжок +85с (пропуск опенинга без маркеров)
+                                GlassBadge(
+                                    text = "+85с",
+                                    onClick = {
+                                        val targetPos = (playerState.positionMs + QUICK_OP_JUMP_MS)
+                                            .coerceAtMost(playerState.durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE)
+                                        engine.seekBy(QUICK_OP_JUMP_MS)
+                                        broadcastSyncIfActive(posMs = targetPos)
+                                        doubleTapHud = DoubleTapHud("+85 сек (OP)", isLeft = false)
+                                    },
+                                )
+
                                 // Циклическое переключение масштаба Fit / Fill / Stretch / 16:9
                                 GlassBadge(
                                     text = playerState.aspectMode.shortBadge,
@@ -1621,7 +1861,7 @@ fun PlayerScreen(
             )
         }
 
-        // Плашка уведомления (скриншот + кнопка «Поделиться», масштаб, таймер сна, внешние сабы)
+        // Плашка уведомления (скриншот + кнопка «Поделиться» с ClipData permissions, масштаб, таймер сна, внешние сабы)
         AnimatedVisibility(
             visible = playerToastText != null && !isInPictureInPicture,
             enter = fadeIn(),
@@ -1651,9 +1891,14 @@ fun PlayerScreen(
                                     val share = Intent(Intent.ACTION_SEND).apply {
                                         type = "image/png"
                                         putExtra(Intent.EXTRA_STREAM, uri)
+                                        clipData = ClipData.newRawUri("AniNya Screenshot", uri)
                                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     }
-                                    context.startActivity(Intent.createChooser(share, "Поделиться кадром"))
+                                    val chooser = Intent.createChooser(share, "Поделиться кадром").apply {
+                                        clipData = ClipData.newRawUri("AniNya Screenshot", uri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(chooser)
                                 },
                                 shape = RoundedCornerShape(999.dp),
                                 color = MaterialTheme.colorScheme.primary,
@@ -1698,7 +1943,10 @@ fun PlayerScreen(
                     tracksDialogVisible = false
                     externalSubLauncher.launch(arrayOf("*/*"))
                 },
-                onSetSubtitleScale = { engine.setSubtitleScale(it) },
+                onSetSubtitleScale = { scale ->
+                    engine.setSubFontScale(scale)
+                    viewModel.setSubFontScale(scale)
+                },
                 onAdjustSubtitleDelay = { delta -> engine.setSubtitleDelay(playerState.subtitleDelaySec + delta) },
                 onResetSubtitleDelay = { engine.setSubtitleDelay(0.0) },
                 onSelectAspectMode = { mode ->
@@ -1709,6 +1957,112 @@ fun PlayerScreen(
                 onToggleAutoSkipOpening = viewModel::toggleAutoSkipOpening,
                 onToggleAutoSkipEnding = viewModel::toggleAutoSkipEnding,
                 onDismiss = { tracksDialogVisible = false },
+            )
+        }
+
+        // Диалог Player Pro (Audio Boost, Night Audio, Deband, Color EQ, Dual Subs, Chapters, Frame-step, Per-Anime Override)
+        if (proDialogVisible) {
+            PlayerProDialog(
+                playerState = playerState,
+                backgroundAudioEnabled = uiState.backgroundAudioEnabled,
+                isLocalVideo = uiState.isLocalVideo,
+                hasAnimeOverride = uiState.hasAnimeOverride,
+                onAudioBoostChange = { pct ->
+                    engine.setAudioBoost(pct)
+                    viewModel.setAudioBoostPercent(pct)
+                },
+                onNightAudioToggle = { enabled ->
+                    engine.setNightAudioMode(enabled)
+                    viewModel.setNightAudioMode(enabled)
+                },
+                onDebandToggle = { enabled ->
+                    engine.setDeband(enabled)
+                    viewModel.setDebandEnabled(enabled)
+                },
+                onBackgroundAudioToggle = { enabled ->
+                    viewModel.setBackgroundAudioEnabled(enabled)
+                },
+                onColorEqChange = { b, c, s, g ->
+                    engine.setColorEq(b, c, s, g)
+                },
+                onSubDelayMsChange = { ms ->
+                    engine.setSubDelayMs(ms)
+                },
+                onAudioDelayMsChange = { ms ->
+                    engine.setAudioDelayMs(ms)
+                },
+                onSubFontScaleChange = { scale ->
+                    engine.setSubFontScale(scale)
+                    viewModel.setSubFontScale(scale)
+                },
+                onSelectSecondarySubtitle = { sid ->
+                    engine.setSecondarySubTrack(sid)
+                },
+                onFrameStep = { forward ->
+                    engine.frameStep(forward)
+                },
+                onSeekToChapter = { idx ->
+                    engine.seekToChapter(idx)
+                },
+                onSaveAnimeOverride = {
+                    viewModel.saveAnimeOverride(
+                        AnimePlayerOverride(
+                            anime4kPreset = playerState.anime4kPreset,
+                            speed = playerState.playbackSpeed,
+                            subDelayMs = playerState.subDelayMs,
+                            audioDelayMs = playerState.audioDelayMs,
+                            aspectMode = playerState.aspectMode.name,
+                            debandEnabled = playerState.debandEnabled,
+                            audioBoostPercent = playerState.audioBoostPercent,
+                        ),
+                    )
+                    lastScreenshotUri = null
+                    playerToastText = "Настройки сохранены для этого аниме"
+                },
+                onClearAnimeOverride = {
+                    viewModel.clearAnimeOverride()
+                    lastScreenshotUri = null
+                    playerToastText = "Персональные настройки аниме сброшены"
+                },
+                onDismiss = { proDialogVisible = false },
+            )
+        }
+
+        // Диалог «Транслировать на ТВ» (Web-Cast LAN + DLNA/UPnP)
+        if (castDialogVisible) {
+            CastToTvDialog(
+                context = context,
+                state = castState,
+                onStartOrRefresh = {
+                    val stream = uiState.activeStream ?: return@CastToTvDialog
+                    val title = uiState.anime?.titleRu ?: uiState.localVideoTitle ?: "AniNya"
+                    val epLabel = uiState.currentEpisode?.number?.let { "Серия $it" }
+                    castServer.start(stream, title, epLabel)
+                },
+                onDiscoverDevices = {
+                    coroutineScope.launch { castServer.discoverDlnaDevices() }
+                },
+                onCastToDevice = { device ->
+                    coroutineScope.launch {
+                        val res = castServer.castToDlnaDevice(device)
+                        lastScreenshotUri = null
+                        playerToastText = if (res.isSuccess) {
+                            "📺 Трансляция на ${device.friendlyName}"
+                        } else {
+                            "Не удалось подключиться к ${device.friendlyName}"
+                        }
+                    }
+                },
+                onStopCast = {
+                    castServer.stop()
+                    lastScreenshotUri = null
+                    playerToastText = "Трансляция остановлена"
+                },
+                onCopyUrl = {
+                    lastScreenshotUri = null
+                    playerToastText = "Ссылка трансляции скопирована"
+                },
+                onDismiss = { castDialogVisible = false },
             )
         }
 
@@ -1766,6 +2120,7 @@ fun PlayerScreen(
                         nickname = nick,
                         animeId = uiState.anime?.id ?: animeId,
                         episodeNumber = uiState.currentEpisode?.number ?: episodeNumber,
+                        isHost = true,
                     )
                 },
                 onJoinRoom = { code, nick ->
@@ -1774,6 +2129,7 @@ fun PlayerScreen(
                         nickname = nick,
                         animeId = uiState.anime?.id ?: animeId,
                         episodeNumber = uiState.currentEpisode?.number ?: episodeNumber,
+                        isHost = false,
                     )
                 },
                 onLeaveRoom = { watchTogether.leaveRoom() },
@@ -1790,6 +2146,7 @@ fun PlayerScreen(
                 },
                 onSendReaction = { watchTogether.sendReaction(it) },
                 onSendChat = { watchTogether.sendChatMessage(it) },
+                onToggleHostOnlyControl = { enabled -> watchTogether.setHostOnlyControl(enabled) },
                 onDismiss = { watchTogetherDialogVisible = false },
             )
         }
@@ -1855,13 +2212,70 @@ private fun GlassBadge(
     }
 }
 
+private fun resolveLocalVideoUrl(context: Context, rawUri: String): String? {
+    val trimmed = rawUri.trim()
+    return when {
+        trimmed.startsWith("content://", ignoreCase = true) -> runCatching {
+            val uri = Uri.parse(trimmed)
+            val pfd = context.contentResolver.openFileDescriptor(uri, "r") ?: return null
+            "fdclose://${pfd.detachFd()}"
+        }.getOrNull()
+        trimmed.startsWith("file://", ignoreCase = true) -> {
+            runCatching { Uri.parse(trimmed).path }.getOrNull() ?: trimmed.removePrefix("file://")
+        }
+        else -> trimmed.takeIf { it.isNotBlank() }
+    }
+}
+
+private fun resolveLocalVideoTitle(context: Context, rawUri: String, explicitTitle: String?): String {
+    if (!explicitTitle.isNullOrBlank()) return explicitTitle.trim()
+    val uri = runCatching { Uri.parse(rawUri) }.getOrNull()
+    if (uri != null && rawUri.startsWith("content://", ignoreCase = true)) {
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        val name = cursor.getString(idx)
+                        if (!name.isNullOrBlank()) return name
+                    }
+                }
+            }
+        }
+    }
+    return uri?.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "Локальное видео"
+}
+
+/**
+ * Определяет текущую яркость окна динамически без жёсткого деления на 255
+ * (на многих OEM-экранах Settings.System.SCREEN_BRIGHTNESS лежит в диапазоне 0..4095).
+ */
 private fun currentWindowBrightness(activity: Activity?, context: Context): Float {
     val winBrightness = activity?.window?.attributes?.screenBrightness ?: -1f
     if (winBrightness in 0f..1f) return winBrightness
-    val sys = runCatching {
-        Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS)
-    }.getOrDefault(128)
-    return (sys / 255f).coerceIn(0.05f, 1f)
+
+    val floatSetting = runCatching {
+        Settings.System.getFloat(context.contentResolver, "screen_brightness_float")
+    }.getOrNull()
+    if (floatSetting != null && floatSetting in 0f..1f) {
+        return floatSetting.coerceIn(0.05f, 1f)
+    }
+
+    val maxResId = context.resources.getIdentifier("config_screenBrightnessSettingMaximum", "integer", "android")
+    val maxBrightness = if (maxResId > 0) {
+        runCatching { context.resources.getInteger(maxResId) }.getOrDefault(0)
+    } else {
+        0
+    }
+    if (maxBrightness > 0) {
+        val sys = runCatching {
+            Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS)
+        }.getOrNull()
+        if (sys != null && sys in 0..maxBrightness) {
+            return (sys.toFloat() / maxBrightness.toFloat()).coerceIn(0.05f, 1f)
+        }
+    }
+    return 0.5f
 }
 
 private fun formatTime(ms: Long): String {

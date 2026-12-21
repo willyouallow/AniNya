@@ -243,8 +243,8 @@ class AniListClient @Inject constructor(
     }
 
     companion object {
-        private val EPISODE_NUM_REGEX = Regex("""(?i)\b(?:episode|ep\.?|серия)\s*(\d+)""")
-        private val LEADING_NUM_REGEX = Regex("""^\s*(\d+)\s*[-:.–—]""")
+        private val EPISODE_NUM_REGEX = Regex("""(?i)\b(?:episode|ep\.?|серия)\s*(\d+(?:\.\d+)?)""")
+        private val LEADING_NUM_REGEX = Regex("""^\s*(\d+(?:\.\d+)?)\s*[-:.–—]""")
         private val EPISODE_PREFIX_REGEX = Regex("""(?i)^\s*(?:(?:episode|ep\.?|серия)\s*)?\d+\s*[-:.–—]?\s*""")
 
         internal fun parseStreamingEpisodes(
@@ -255,9 +255,12 @@ class AniListClient @Inject constructor(
                 val thumb = rawThumb?.trim()?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
                     ?: continue
                 val title = rawTitle?.trim().orEmpty()
-                val epNum = EPISODE_NUM_REGEX.find(title)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                    ?: LEADING_NUM_REGEX.find(title)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                val rawNum = EPISODE_NUM_REGEX.find(title)?.groupValues?.getOrNull(1)
+                    ?: LEADING_NUM_REGEX.find(title)?.groupValues?.getOrNull(1)
                     ?: continue
+                // Пропускаем дробные спецвыпуски/рекапы (например, "Episode 12.5"), чтобы не перезаписывать целые серии
+                if (rawNum.contains('.')) continue
+                val epNum = rawNum.toIntOrNull() ?: continue
                 if (epNum <= 0) continue
                 val cleanTitle = EPISODE_PREFIX_REGEX.replace(title, "").trim().takeIf { it.isNotBlank() }
                 byNumber.putIfAbsent(

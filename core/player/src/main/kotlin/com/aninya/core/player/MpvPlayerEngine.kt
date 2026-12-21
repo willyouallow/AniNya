@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.aninya.core.model.Anime4kPreset
 import com.aninya.core.model.MediaTrack as StreamMediaTrack
+import com.aninya.core.model.NetworkSettings
 import com.aninya.core.model.ProxyConfig
 import com.aninya.core.model.ProxyType
 import com.aninya.core.model.VideoStream
@@ -19,12 +20,17 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.net.URLEncoder
+import java.net.URI
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.math.roundToInt
 
 /**
  * Реализация PlayerEngine поверх нативного libmpv (io.github.secozzi:mpv-android-lib).
- * Поддерживает аппаратное декодирование (hwdec=auto-safe), GPU-рендер, выбор аудио/ASS-субтитров,
- * live-переключение GLSL-шейдеров Anime4K v4 и авто-фоллбэк при ошибках шейдеров.
+ * Поддерживает аппаратное декодирование (hwdec=auto-safe), GPU-рендер, выбор аудио/ASS/двойных субтитров,
+ * Player Pro (Audio Boost, Night Audio, Deband, Color EQ, покадровый шаг, MKV-главы),
+ * live-переключение GLSL-шейдеров Anime4K v4 и безопасное завершение без гонок с native close().
  */
 class MpvPlayerEngine(
     context: Context,
@@ -33,6 +39,10 @@ class MpvPlayerEngine(
     private val appContext = context.applicationContext
     private val shaderManager = Anime4kShaderManager(appContext)
     private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val mpvLock = ReentrantReadWriteLock()
+    private val released = AtomicBoolean(false)
+    private val loadGeneration = AtomicLong(0L)
 
     private val _state = MutableStateFlow(PlayerState())
     override val state: StateFlow<PlayerState> = _state.asStateFlow()
@@ -56,16 +66,31 @@ class MpvPlayerEngine(
     private var currentFileLoaded: Boolean = false
 
     @Volatile
+    private var eofReachedForCurrentFile: Boolean = false
+
+    @Volatile
     private var replacingFile: Boolean = false
+
+    @Volatile
+    private var activeGeneration: Long = 0L
 
     @Volatile
     private var lastStreamErrorLog: String? = null
 
     @Volatile
-    private var attachedView: BaseMPVView? = null
+    private var lastProxyConfig: ProxyConfig? = null
 
     @Volatile
-    private var released = false
+    private var lastStreamUrl: String? = null
+
+    @Volatile
+    private var baseAudioBoostPercent: Int = 100
+
+    @Volatile
+    private var audioDucked: Boolean = false
+
+    @Volatile
+    private var attachedView: BaseMPVView? = null
 
     val mpv: MPV = MPV(
         context = appContext,
@@ -78,11 +103,10 @@ class MpvPlayerEngine(
             instance.setOptionString("hwdec", "auto-safe")
             instance.setOptionString("hwdec-codecs", "h264,hevc,mpeg4,mpeg2video,vp8,vp9,av1")
             instance.setOptionString("ao", "audiotrack,opensles")
+            instance.setOptionString("volume-max", "200")
             instance.setOptionString("cache", "yes")
             instance.setOptionString("demuxer-max-bytes", "67108864")
             instance.setOptionString("demuxer-max-back-bytes", "33554432")
-            // Разрешаем локальные ключи .bin/.key в офлайн HLS-плейлистах (AES-128).
-            instance.setOptionString("demuxer-lavf-o", "allowed_extensions=ALL")
             instance.setOptionString("save-position-on-quit", "no")
             instance.setOptionString("keep-open", "yes")
             instance.setOptionString("sub-auto", "fuzzy")
@@ -92,9 +116,20 @@ class MpvPlayerEngine(
         },
     )
 
+    private inline fun <T> withMpv(block: () -> T): T? {
+        if (released.get()) return null
+        val readLock = mpvLock.readLock()
+        readLock.lock()
+        return try {
+            if (released.get() || !mpv.isInitialized) null else block()
+        } finally {
+            readLock.unlock()
+        }
+    }
+
     private val logObserver = object : MPV.LogObserver {
         override fun logMessage(prefix: String, level: Int, text: String) {
-            if (released) return
+            if (released.get()) return
             if (level <= MPV.mpvLogLevel.MPV_LOG_LEVEL_ERROR) {
                 Log.w(TAG, "[$prefix] $text")
                 val lowerPrefix = prefix.lowercase()
@@ -120,7 +155,7 @@ class MpvPlayerEngine(
                     }
                     // Не вызываем mpv.command синхронно внутри logObserver (защита от deadlock с nativeDestroy).
                     bgScope.launch {
-                        if (!released && mpv.isInitialized) {
+                        withMpv {
                             runCatching { mpv.command("change-list", "glsl-shaders", "clr", "") }
                         }
                     }
@@ -133,72 +168,107 @@ class MpvPlayerEngine(
         override fun eventProperty(property: String) = Unit
 
         override fun eventProperty(property: String, value: Long) {
+            if (released.get()) return
             when (property) {
                 "track-list/count" -> refreshTracks()
+                "chapter-list/count" -> refreshChapters()
                 "dwidth" -> _state.update { it.copy(videoWidth = value.toInt().coerceAtLeast(0)) }
                 "dheight" -> _state.update { it.copy(videoHeight = value.toInt().coerceAtLeast(0)) }
             }
         }
 
         override fun eventProperty(property: String, value: Boolean) {
+            if (released.get()) return
             when (property) {
                 "pause" -> _state.update { it.copy(isPlaying = !value) }
                 "paused-for-cache" -> _state.update { it.copy(isBuffering = value) }
-                "eof-reached" -> _state.update { it.copy(isEnded = value, isPlaying = if (value) false else it.isPlaying) }
+                "eof-reached" -> {
+                    if (value) eofReachedForCurrentFile = true
+                    _state.update { it.copy(isEnded = value, isPlaying = if (value) false else it.isPlaying) }
+                }
             }
         }
 
         override fun eventProperty(property: String, value: String) {
+            if (released.get()) return
             when (property) {
-                "aid", "sid" -> refreshTracks()
+                "aid", "sid", "secondary-sid" -> refreshTracks()
             }
         }
 
         override fun eventProperty(property: String, value: Double) {
+            if (released.get()) return
             when (property) {
                 "time-pos" -> _state.update { it.copy(positionMs = (value * 1000.0).toLong().coerceAtLeast(0L)) }
                 "duration" -> _state.update { it.copy(durationMs = (value * 1000.0).toLong().coerceAtLeast(0L)) }
                 "speed" -> _state.update { it.copy(playbackSpeed = value.toFloat()) }
                 "sub-scale" -> _state.update { it.copy(subtitleScale = value.toFloat()) }
                 "sub-delay" -> _state.update { it.copy(subtitleDelaySec = value) }
+                "audio-delay" -> _state.update { it.copy(audioDelayMs = (value * 1000.0).roundToInt()) }
             }
         }
 
         override fun eventProperty(property: String, value: MPVNode) = Unit
 
         override fun event(eventId: Int, data: MPVNode) {
+            if (released.get()) return
             when (eventId) {
                 MPV.mpvEvent.MPV_EVENT_START_FILE -> {
+                    activeGeneration = loadGeneration.get()
                     replacingFile = false
                     currentFileLoaded = false
+                    eofReachedForCurrentFile = false
                     lastStreamErrorLog = null
                     _state.update { it.copy(isBuffering = true, isEnded = false, error = null) }
                 }
                 MPV.mpvEvent.MPV_EVENT_FILE_LOADED -> {
+                    val myGen = loadGeneration.get()
+                    if (activeGeneration != myGen) {
+                        activeGeneration = myGen
+                    }
                     currentFileLoaded = true
+                    eofReachedForCurrentFile = false
                     val seekTarget = pendingSeekSec
                     pendingSeekSec = null
-                    if (seekTarget != null && seekTarget > 1.0) {
-                        runCatching { mpv.setPropertyDouble("time-pos", seekTarget) }
-                    }
-                    // Подключаем внешние аудиодорожки и субтитры только после FILE_LOADED,
-                    // иначе libmpv отбрасывает их во время инициализации потока.
-                    val audioToAdd = pendingAudioTracks
-                    val subsToAdd = pendingSubtitleTracks
-                    pendingAudioTracks = emptyList()
-                    pendingSubtitleTracks = emptyList()
-                    audioToAdd.forEach { track ->
-                        runCatching { mpv.command("audio-add", track.url, "auto", track.label) }
-                    }
-                    subsToAdd.forEach { track ->
-                        runCatching { mpv.command("sub-add", track.url, "auto", track.label) }
-                    }
+                    withMpv {
+                        if (seekTarget != null && seekTarget > 0.0) {
+                            runCatching { mpv.setPropertyDouble("time-pos", seekTarget) }
+                        }
+                        // Подключаем внешние аудиодорожки и субтитры только после FILE_LOADED,
+                        // иначе libmpv отбрасывает их во время инициализации потока.
+                        val audioToAdd = pendingAudioTracks
+                        val subsToAdd = pendingSubtitleTracks
+                        pendingAudioTracks = emptyList()
+                        pendingSubtitleTracks = emptyList()
+                        audioToAdd.forEach { track ->
+                            runCatching {
+                                val lang = track.language?.trim()?.takeIf { it.isNotBlank() }
+                                if (lang != null) {
+                                    mpv.command("audio-add", track.url, "auto", track.label, lang)
+                                } else {
+                                    mpv.command("audio-add", track.url, "auto", track.label)
+                                }
+                            }
+                        }
+                        subsToAdd.forEach { track ->
+                            runCatching {
+                                val lang = track.language?.trim()?.takeIf { it.isNotBlank() }
+                                if (lang != null) {
+                                    mpv.command("sub-add", track.url, "auto", track.label, lang)
+                                } else {
+                                    mpv.command("sub-add", track.url, "auto", track.label)
+                                }
+                            }
+                        }
 
-                    val shouldPause = userRequestedPause
-                    runCatching { mpv.setPropertyBoolean("pause", shouldPause) }
+                        val shouldPause = userRequestedPause
+                        runCatching { mpv.setPropertyBoolean("pause", shouldPause) }
+                    }
                     applyAnime4kShadersAsync(pendingPreset)
                     refreshTracks()
+                    refreshChapters()
                     refreshVideoDimensions()
+                    val shouldPause = userRequestedPause
                     _state.update {
                         it.copy(
                             isReady = true,
@@ -213,8 +283,15 @@ class MpvPlayerEngine(
                     refreshVideoDimensions()
                 }
                 MPV.mpvEvent.MPV_EVENT_END_FILE -> {
-                    Log.d(TAG, "MPV_EVENT_END_FILE loaded=$currentFileLoaded replacing=$replacingFile")
-                    if (!currentFileLoaded && !replacingFile && !released) {
+                    val currentGen = loadGeneration.get()
+                    val isStale = replacingFile || activeGeneration != currentGen
+                    Log.d(
+                        TAG,
+                        "MPV_EVENT_END_FILE loaded=$currentFileLoaded eof=$eofReachedForCurrentFile replacing=$replacingFile gen=$activeGeneration/$currentGen",
+                    )
+                    if (released.get() || isStale) return
+
+                    if (!currentFileLoaded) {
                         val reason = lastStreamErrorLog?.takeIf { it.isNotBlank() }
                             ?: "Не удалось воспроизвести поток (ошибка сети, 403/404 или неподдерживаемый формат)"
                         _state.update {
@@ -224,6 +301,21 @@ class MpvPlayerEngine(
                                 isPlaying = false,
                                 error = reason,
                             )
+                        }
+                    } else if (!eofReachedForCurrentFile) {
+                        val cur = _state.value
+                        val droppedMidStream = lastStreamErrorLog != null ||
+                            (cur.durationMs > 0L && cur.positionMs < cur.durationMs - 3_000L)
+                        if (droppedMidStream) {
+                            val reason = lastStreamErrorLog?.takeIf { it.isNotBlank() }
+                                ?: "Соединение с потоком прервано — нажмите «Повторить»"
+                            _state.update {
+                                it.copy(
+                                    isBuffering = false,
+                                    isPlaying = false,
+                                    error = reason,
+                                )
+                            }
                         }
                     }
                 }
@@ -244,18 +336,21 @@ class MpvPlayerEngine(
         mpv.observeProperty("eof-reached", MPV.mpvFormat.MPV_FORMAT_FLAG)
         mpv.observeProperty("speed", MPV.mpvFormat.MPV_FORMAT_DOUBLE)
         mpv.observeProperty("track-list/count", MPV.mpvFormat.MPV_FORMAT_INT64)
+        mpv.observeProperty("chapter-list/count", MPV.mpvFormat.MPV_FORMAT_INT64)
         mpv.observeProperty("aid", MPV.mpvFormat.MPV_FORMAT_STRING)
         mpv.observeProperty("sid", MPV.mpvFormat.MPV_FORMAT_STRING)
+        mpv.observeProperty("secondary-sid", MPV.mpvFormat.MPV_FORMAT_STRING)
         mpv.observeProperty("dwidth", MPV.mpvFormat.MPV_FORMAT_INT64)
         mpv.observeProperty("dheight", MPV.mpvFormat.MPV_FORMAT_INT64)
         mpv.observeProperty("sub-scale", MPV.mpvFormat.MPV_FORMAT_DOUBLE)
         mpv.observeProperty("sub-delay", MPV.mpvFormat.MPV_FORMAT_DOUBLE)
+        mpv.observeProperty("audio-delay", MPV.mpvFormat.MPV_FORMAT_DOUBLE)
         // Фоновая распаковка GLSL-шейдеров, чтобы не блокировать Main Thread при выборе пресета.
         bgScope.launch { shaderManager.ensureExtracted() }
     }
 
     fun attachToView(view: BaseMPVView) {
-        if (released) return
+        if (released.get()) return
         attachedView = view
         view.mpv = mpv
     }
@@ -267,78 +362,111 @@ class MpvPlayerEngine(
         runCatching { view.mpv = null }
     }
 
-    fun setProxyConfig(proxy: ProxyConfig?) {
-        if (released || !mpv.isInitialized) return
-        runCatching {
-            val proxyUrl = if (proxy != null && proxy.isActive && proxy.type == ProxyType.HTTP) {
-                val auth = if (proxy.username.isNotBlank()) {
-                    val u = URLEncoder.encode(proxy.username, "UTF-8")
-                    val p = URLEncoder.encode(proxy.password, "UTF-8")
-                    "$u:$p@"
-                } else {
-                    ""
-                }
-                "http://$auth${proxy.host.trim()}:${proxy.port}"
-            } else {
-                ""
+    fun setProxyConfig(settings: NetworkSettings?, streamUrl: String? = null) {
+        setProxyConfig(settings?.proxy, streamUrl)
+    }
+
+    fun setProxyConfig(proxy: ProxyConfig?, streamUrl: String? = null) {
+        lastProxyConfig = proxy
+        if (streamUrl != null) {
+            lastStreamUrl = streamUrl
+        }
+        val effectiveUrl = streamUrl ?: lastStreamUrl
+        withMpv {
+            runCatching {
+                val proxyUrl = resolveMpvProxyUrl(proxy, effectiveUrl)
+                mpv.setOptionString("http-proxy", proxyUrl)
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to apply http-proxy to libmpv", err)
             }
-            mpv.setOptionString("http-proxy", proxyUrl)
-        }.onFailure { err ->
-            Log.w(TAG, "Failed to apply http-proxy to libmpv", err)
         }
     }
 
     fun setAudioDucking(ducked: Boolean) {
-        if (released || !mpv.isInitialized) return
-        runCatching { mpv.setPropertyDouble("volume", if (ducked) 25.0 else 100.0) }
+        audioDucked = ducked
+        withMpv {
+            val targetVolume = if (ducked) 25.0 else baseAudioBoostPercent.toDouble()
+            runCatching { mpv.setPropertyDouble("volume", targetVolume) }
+        }
     }
 
     override fun loadStream(stream: VideoStream, startPositionMs: Long) {
-        if (released || !mpv.isInitialized) return
+        if (released.get()) return
+        val gen = loadGeneration.incrementAndGet()
+        activeGeneration = gen
         replacingFile = true
         currentFileLoaded = false
-        userRequestedPause = false
+        eofReachedForCurrentFile = false
         lastStreamErrorLog = null
-        _state.update { it.copy(isBuffering = true, isEnded = false, error = null) }
-        pendingSeekSec = if (startPositionMs > 1_000L) startPositionMs / 1000.0 else null
+        lastStreamUrl = stream.url
+        // Сохраняем userRequestedPause (не сбрасываем принудительно) и устанавливаем pendingSeekSec.
+        pendingSeekSec = if (startPositionMs > 0L) startPositionMs / 1000.0 else null
         pendingAudioTracks = stream.audioTrackUrls
         pendingSubtitleTracks = stream.subtitleTrackUrls
+        _state.update {
+            it.copy(
+                isBuffering = true,
+                isEnded = false,
+                error = null,
+                chapters = emptyList(),
+            )
+        }
 
-        runCatching {
-            // Ищем User-Agent регистронезависимо (Headers.toMultimap в Aniyomi возвращает "user-agent").
-            val userAgent = stream.headers.entries
-                .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
-                ?.value
-                ?.takeIf { it.isNotBlank() }
-                ?: "AniNya-Android/0.4"
-            mpv.setOptionString("user-agent", userAgent)
+        val executed = withMpv {
+            runCatching {
+                // Разрешаем allowed_extensions=ALL ТОЛЬКО для локальных файлов (офлайн HLS AES-128 .bin/.key),
+                // НИКОГДА для удалённых HTTP/HTTPS потоков (безопасность FFmpeg/libmpv).
+                val isLocal = isLocalStreamUrl(stream.url)
+                mpv.setOptionString("demuxer-lavf-o", if (isLocal) "allowed_extensions=ALL" else "")
 
-            // Всегда сбрасываем прошлые заголовки, чтобы Referer/Cookie не утекали между потоками,
-            // и добавляем элементы по одному через change-list (защита от запятых в Accept/Cookie).
-            val extraHeaders = stream.headers.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
-            val cleared = runCatching {
-                mpv.command("change-list", "http-header-fields", "clr", "")
-                extraHeaders.forEach { (k, v) ->
-                    val sanitizedValue = v.replace("\r", "").replace("\n", "")
-                    mpv.command("change-list", "http-header-fields", "append", "$k: $sanitizedValue")
+                // Применяем прокси с учётом splitRoutingEnabled + proxiedDomains для конкретного хоста потока.
+                val proxyUrl = resolveMpvProxyUrl(lastProxyConfig, stream.url)
+                mpv.setOptionString("http-proxy", proxyUrl)
+
+                // Ищем User-Agent регистронезависимо (Headers.toMultimap в Aniyomi возвращает "user-agent").
+                val userAgent = stream.headers.entries
+                    .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
+                    ?.value
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "AniNya-Android/0.5"
+                mpv.setOptionString("user-agent", userAgent)
+
+                // Всегда сбрасываем прошлые заголовки, чтобы Referer/Cookie не утекали между потоками,
+                // и добавляем элементы по одному через change-list (защита от запятых в Accept/Cookie).
+                val extraHeaders = stream.headers.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
+                val cleared = runCatching {
+                    mpv.command("change-list", "http-header-fields", "clr", "")
+                    extraHeaders.forEach { (k, v) ->
+                        val sanitizedValue = v.replace("\r", "").replace("\n", "")
+                        mpv.command("change-list", "http-header-fields", "append", "$k: $sanitizedValue")
+                    }
+                }.isSuccess
+                if (!cleared) {
+                    mpv.setOptionString("http-header-fields", "")
                 }
-            }.isSuccess
-            if (!cleared) {
-                mpv.setOptionString("http-header-fields", "")
-            }
 
-            mpv.command("loadfile", stream.url, "replace")
-        }.onFailure { err ->
+                // Применяем безопасные mpvArgs из расширения строго по allowlist.
+                filterSafeMpvArgs(stream.mpvArgs).forEach { (key, value) ->
+                    runCatching { mpv.setOptionString(key, value) }
+                }
+
+                mpv.command("loadfile", stream.url, "replace")
+            }.onFailure { err ->
+                replacingFile = false
+                Log.e(TAG, "Failed to load stream", err)
+                _state.update { it.copy(isBuffering = false, error = err.message ?: "Ошибка загрузки потока") }
+            }
+        }
+        if (executed == null) {
             replacingFile = false
-            Log.e(TAG, "Failed to load stream", err)
-            _state.update { it.copy(isBuffering = false, error = err.message ?: "Ошибка загрузки потока") }
         }
     }
 
     override fun setPaused(paused: Boolean) {
         userRequestedPause = paused
-        if (released || !mpv.isInitialized) return
-        runCatching { mpv.setPropertyBoolean("pause", paused) }
+        withMpv {
+            runCatching { mpv.setPropertyBoolean("pause", paused) }
+        }
     }
 
     override fun togglePlayPause() {
@@ -346,9 +474,16 @@ class MpvPlayerEngine(
     }
 
     override fun seekTo(positionMs: Long) {
-        if (released || !mpv.isInitialized) return
         val clamped = positionMs.coerceAtLeast(0L)
-        runCatching { mpv.setPropertyDouble("time-pos", clamped / 1000.0) }
+        val sec = clamped / 1000.0
+        if (!currentFileLoaded) {
+            // Сохраняем seek, запрошенный до FILE_LOADED — он применится автоматически после загрузки.
+            pendingSeekSec = sec
+        } else {
+            withMpv {
+                runCatching { mpv.setPropertyDouble("time-pos", sec) }
+            }
+        }
         _state.update { it.copy(positionMs = clamped) }
     }
 
@@ -359,112 +494,254 @@ class MpvPlayerEngine(
     }
 
     override fun setSpeed(speed: Float) {
-        if (released || !mpv.isInitialized) return
         val clamped = speed.coerceIn(0.25f, 3.0f)
-        runCatching { mpv.setPropertyDouble("speed", clamped.toDouble()) }
+        withMpv {
+            runCatching { mpv.setPropertyDouble("speed", clamped.toDouble()) }
+        }
         _state.update { it.copy(playbackSpeed = clamped) }
     }
 
     override fun selectAudioTrack(trackId: Int) {
-        if (released || !mpv.isInitialized) return
-        runCatching {
-            mpv.setPropertyString("aid", trackId.toString())
-            refreshTracks()
+        withMpv {
+            runCatching {
+                mpv.setPropertyString("aid", trackId.toString())
+            }
         }
+        refreshTracks()
     }
 
     override fun selectSubtitleTrack(trackId: Int?) {
-        if (released || !mpv.isInitialized) return
-        runCatching {
-            mpv.setPropertyString("sid", trackId?.toString() ?: "no")
-            refreshTracks()
+        withMpv {
+            runCatching {
+                mpv.setPropertyString("sid", trackId?.toString() ?: "no")
+            }
         }
+        refreshTracks()
     }
 
-    override fun addExternalAudio(filePath: String, title: String?) {
-        if (released || !mpv.isInitialized || filePath.isBlank()) return
-        runCatching {
-            val label = title?.takeIf { it.isNotBlank() } ?: "Внешняя озвучка"
-            mpv.command("audio-add", filePath, "select", label)
-            refreshTracks()
-        }.onFailure { err ->
-            Log.w(TAG, "Failed to add external audio: $filePath", err)
+    override fun setSecondarySubTrack(sid: Int?) {
+        _state.update { it.copy(secondarySubtitleId = sid) }
+        withMpv {
+            runCatching {
+                mpv.setPropertyString("secondary-sid", sid?.toString() ?: "no")
+            }
         }
+        refreshTracks()
     }
 
-    override fun addExternalSubtitle(filePath: String, title: String?) {
-        if (released || !mpv.isInitialized || filePath.isBlank()) return
-        runCatching {
-            val label = title?.takeIf { it.isNotBlank() } ?: "Внешние"
-            mpv.command("sub-add", filePath, "select", label)
-            refreshTracks()
-        }.onFailure { err ->
-            Log.w(TAG, "Failed to add external subtitle: $filePath", err)
+    override fun addExternalAudio(filePath: String, title: String?, lang: String?) {
+        if (filePath.isBlank()) return
+        withMpv {
+            runCatching {
+                val label = title?.takeIf { it.isNotBlank() } ?: "Внешняя озвучка"
+                val cleanLang = lang?.trim()?.takeIf { it.isNotBlank() }
+                if (cleanLang != null) {
+                    mpv.command("audio-add", filePath, "select", label, cleanLang)
+                } else {
+                    mpv.command("audio-add", filePath, "select", label)
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to add external audio: $filePath", err)
+            }
         }
+        refreshTracks()
+    }
+
+    override fun addExternalSubtitle(filePath: String, title: String?, lang: String?) {
+        if (filePath.isBlank()) return
+        withMpv {
+            runCatching {
+                val label = title?.takeIf { it.isNotBlank() } ?: "Внешние"
+                val cleanLang = lang?.trim()?.takeIf { it.isNotBlank() }
+                if (cleanLang != null) {
+                    mpv.command("sub-add", filePath, "select", label, cleanLang)
+                } else {
+                    mpv.command("sub-add", filePath, "select", label)
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to add external subtitle: $filePath", err)
+            }
+        }
+        refreshTracks()
     }
 
     override fun setSubtitleScale(scale: Float) {
-        if (released || !mpv.isInitialized) return
-        val clamped = scale.coerceIn(0.5f, 2.0f)
-        runCatching { mpv.setPropertyDouble("sub-scale", clamped.toDouble()) }
+        val clamped = scale.coerceIn(0.6f, 2.0f)
+        withMpv {
+            runCatching { mpv.setPropertyDouble("sub-scale", clamped.toDouble()) }
+        }
         _state.update { it.copy(subtitleScale = clamped) }
     }
 
+    override fun setSubFontScale(scale: Float) {
+        setSubtitleScale(scale.coerceIn(0.6f, 2.0f))
+    }
+
     override fun setSubtitleDelay(delaySec: Double) {
-        if (released || !mpv.isInitialized) return
         val clamped = delaySec.coerceIn(-10.0, 10.0)
-        runCatching { mpv.setPropertyDouble("sub-delay", clamped) }
+        withMpv {
+            runCatching { mpv.setPropertyDouble("sub-delay", clamped) }
+        }
         _state.update { it.copy(subtitleDelaySec = clamped) }
+    }
+
+    override fun setSubDelayMs(delayMs: Int) {
+        val clamped = delayMs.coerceIn(-10_000, 10_000)
+        setSubtitleDelay(clamped / 1000.0)
+    }
+
+    override fun setAudioDelayMs(delayMs: Int) {
+        val clamped = delayMs.coerceIn(-10_000, 10_000)
+        withMpv {
+            runCatching { mpv.setPropertyDouble("audio-delay", clamped / 1000.0) }
+        }
+        _state.update { it.copy(audioDelayMs = clamped) }
+    }
+
+    override fun setAudioBoost(percent: Int) {
+        val clamped = percent.coerceIn(100, 200)
+        baseAudioBoostPercent = clamped
+        _state.update { it.copy(audioBoostPercent = clamped) }
+        withMpv {
+            runCatching {
+                mpv.setPropertyDouble("volume-max", 200.0)
+                if (!audioDucked) {
+                    mpv.setPropertyDouble("volume", clamped.toDouble())
+                }
+            }
+        }
+    }
+
+    override fun setNightAudioMode(enabled: Boolean) {
+        _state.update { it.copy(nightAudioMode = enabled) }
+        withMpv {
+            runCatching {
+                val filter = if (enabled) NIGHT_AUDIO_FILTER else ""
+                mpv.setPropertyString("af", filter)
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to toggle night audio filter", err)
+            }
+        }
+    }
+
+    override fun setDeband(enabled: Boolean) {
+        _state.update { it.copy(debandEnabled = enabled) }
+        withMpv {
+            runCatching {
+                mpv.setPropertyString("deband", if (enabled) "yes" else "no")
+            }
+        }
+    }
+
+    override fun setColorEq(brightness: Int, contrast: Int, saturation: Int, gamma: Int) {
+        val b = brightness.coerceIn(-50, 50)
+        val c = contrast.coerceIn(-50, 50)
+        val s = saturation.coerceIn(-50, 50)
+        val g = gamma.coerceIn(-50, 50)
+        _state.update {
+            it.copy(
+                brightness = b,
+                contrast = c,
+                saturation = s,
+                gamma = g,
+            )
+        }
+        withMpv {
+            runCatching {
+                mpv.setPropertyDouble("brightness", b.toDouble())
+                mpv.setPropertyDouble("contrast", c.toDouble())
+                mpv.setPropertyDouble("saturation", s.toDouble())
+                mpv.setPropertyDouble("gamma", g.toDouble())
+            }
+        }
+    }
+
+    override fun frameStep(forward: Boolean) {
+        userRequestedPause = true
+        withMpv {
+            runCatching {
+                mpv.command(if (forward) "frame-step" else "frame-back-step")
+            }
+        }
+    }
+
+    override fun seekToChapter(index: Int) {
+        val chapter = _state.value.chapters.firstOrNull { it.index == index } ?: return
+        withMpv {
+            runCatching {
+                mpv.setPropertyString("chapter", index.toString())
+            }
+        }
+        _state.update { it.copy(positionMs = (chapter.startSec * 1000.0).toLong().coerceAtLeast(0L)) }
+    }
+
+    override fun refreshChapters() {
+        withMpv {
+            runCatching {
+                val count = (mpv.getPropertyInt("chapter-list/count") ?: 0).coerceIn(0, 200)
+                val parsed = buildList(count) {
+                    for (i in 0 until count) {
+                        val startSec = mpv.getPropertyString("chapter-list/$i/time")?.toDoubleOrNull() ?: continue
+                        val rawTitle = mpv.getPropertyString("chapter-list/$i/title")?.trim()
+                        val title = rawTitle?.takeIf { it.isNotBlank() } ?: "Глава ${i + 1}"
+                        add(PlayerChapter(index = i, title = title, startSec = startSec.coerceAtLeast(0.0)))
+                    }
+                }
+                _state.update { it.copy(chapters = parsed) }
+            }
+        }
     }
 
     override fun setAspectMode(mode: VideoAspectMode) {
         _state.update { it.copy(aspectMode = mode) }
-        if (released || !mpv.isInitialized) return
-        runCatching {
-            when (mode) {
-                VideoAspectMode.FIT -> {
-                    mpv.setPropertyDouble("panscan", 0.0)
-                    mpv.setPropertyString("keepaspect", "yes")
-                    mpv.setPropertyString("video-aspect-override", "-1")
+        withMpv {
+            runCatching {
+                when (mode) {
+                    VideoAspectMode.FIT -> {
+                        mpv.setPropertyDouble("panscan", 0.0)
+                        mpv.setPropertyString("keepaspect", "yes")
+                        mpv.setPropertyString("video-aspect-override", "-1")
+                    }
+                    VideoAspectMode.FILL -> {
+                        mpv.setPropertyDouble("panscan", 1.0)
+                        mpv.setPropertyString("keepaspect", "yes")
+                        mpv.setPropertyString("video-aspect-override", "-1")
+                    }
+                    VideoAspectMode.STRETCH -> {
+                        mpv.setPropertyDouble("panscan", 0.0)
+                        mpv.setPropertyString("keepaspect", "no")
+                        mpv.setPropertyString("video-aspect-override", "-1")
+                    }
+                    VideoAspectMode.WIDE_16_9 -> {
+                        mpv.setPropertyDouble("panscan", 0.0)
+                        mpv.setPropertyString("keepaspect", "yes")
+                        mpv.setPropertyString("video-aspect-override", "16:9")
+                    }
                 }
-                VideoAspectMode.FILL -> {
-                    mpv.setPropertyDouble("panscan", 1.0)
-                    mpv.setPropertyString("keepaspect", "yes")
-                    mpv.setPropertyString("video-aspect-override", "-1")
-                }
-                VideoAspectMode.STRETCH -> {
-                    mpv.setPropertyDouble("panscan", 0.0)
-                    mpv.setPropertyString("keepaspect", "no")
-                    mpv.setPropertyString("video-aspect-override", "-1")
-                }
-                VideoAspectMode.WIDE_16_9 -> {
-                    mpv.setPropertyDouble("panscan", 0.0)
-                    mpv.setPropertyString("keepaspect", "yes")
-                    mpv.setPropertyString("video-aspect-override", "16:9")
-                }
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to switch aspect mode $mode", err)
             }
-        }.onFailure { err ->
-            Log.w(TAG, "Failed to switch aspect mode $mode", err)
         }
     }
 
     override fun captureScreenshot(outputFile: java.io.File, includeSubtitles: Boolean): Boolean {
-        if (released || !mpv.isInitialized) return false
-        return runCatching {
-            outputFile.parentFile?.mkdirs()
-            val flags = if (includeSubtitles) "subtitles" else "video"
-            mpv.command("screenshot-to-file", outputFile.absolutePath, flags)
-            outputFile.exists() && outputFile.length() > 0L
-        }.getOrElse { err ->
-            Log.w(TAG, "Failed to capture libmpv screenshot", err)
-            false
-        }
+        return withMpv {
+            runCatching {
+                outputFile.parentFile?.mkdirs()
+                val flags = if (includeSubtitles) "subtitles" else "video"
+                mpv.command("screenshot-to-file", outputFile.absolutePath, flags)
+                outputFile.exists() && outputFile.length() > 0L
+            }.getOrElse { err ->
+                Log.w(TAG, "Failed to capture libmpv screenshot", err)
+                false
+            }
+        } ?: false
     }
 
     override fun setAnime4kPreset(preset: Anime4kPreset) {
         pendingPreset = preset
         _state.update { it.copy(anime4kPreset = preset, shaderFallbackMessage = null) }
-        if (released || !mpv.isInitialized) return
+        if (released.get()) return
         applyAnime4kShadersAsync(preset)
     }
 
@@ -473,104 +750,226 @@ class MpvPlayerEngine(
     }
 
     override fun refreshTracks() {
-        if (released || !mpv.isInitialized) return
-        runCatching {
-            val count = mpv.getPropertyInt("track-list/count") ?: 0
-            val audio = mutableListOf<MediaTrack>()
-            val subs = mutableListOf<MediaTrack>()
-            var selectedAid: Int? = null
-            var selectedSid: Int? = null
-
-            for (i in 0 until count) {
-                val typeRaw = mpv.getPropertyString("track-list/$i/type") ?: continue
-                val id = mpv.getPropertyInt("track-list/$i/id") ?: continue
-                val title = mpv.getPropertyString("track-list/$i/title")
-                val lang = mpv.getPropertyString("track-list/$i/lang")
-                val selected = mpv.getPropertyBoolean("track-list/$i/selected") == true
-                val external = mpv.getPropertyBoolean("track-list/$i/external") == true
-
-                when (typeRaw) {
-                    "audio" -> {
-                        if (selected) selectedAid = id
-                        audio += MediaTrack(id, TrackType.AUDIO, title, lang, selected, external)
-                    }
-                    "sub" -> {
-                        if (selected) selectedSid = id
-                        subs += MediaTrack(id, TrackType.SUBTITLE, title, lang, selected, external)
-                    }
-                }
-            }
-
-            _state.update {
-                it.copy(
-                    audioTracks = audio,
-                    subtitleTracks = subs,
-                    selectedAudioId = selectedAid,
-                    selectedSubtitleId = selectedSid,
-                )
-            }
-        }
-    }
-
-    override fun release() {
-        if (released) return
-        released = true
-        bgScope.cancel()
-        runCatching {
-            attachedView?.mpv = null
-            attachedView = null
-        }
-        runCatching {
-            if (mpv.isInitialized) {
-                mpv.setPropertyString("vo", "null")
-                mpv.setPropertyString("force-window", "no")
-                runCatching { mpv.detachSurface() }
-            }
-        }
-        runCatching {
-            mpv.removeLogObserver(logObserver)
-            mpv.removeObserver(observer)
-            mpv.close()
-        }
-    }
-
-    private fun applyAnime4kShadersAsync(preset: Anime4kPreset) {
-        bgScope.launch {
-            if (released || !mpv.isInitialized) return@launch
+        withMpv {
             runCatching {
-                if (preset == Anime4kPreset.OFF) {
-                    mpv.command("change-list", "glsl-shaders", "clr", "")
-                } else {
-                    val chain = shaderManager.shaderChainArgument(preset)
-                    if (!released && mpv.isInitialized && chain.isNotBlank()) {
-                        mpv.command("change-list", "glsl-shaders", "set", chain)
+                val count = mpv.getPropertyInt("track-list/count") ?: 0
+                val audio = mutableListOf<MediaTrack>()
+                val subs = mutableListOf<MediaTrack>()
+                var selectedAid: Int? = null
+                var selectedSid: Int? = null
+                val secondarySidRaw = mpv.getPropertyString("secondary-sid")
+                val secondarySid = secondarySidRaw?.toIntOrNull()
+
+                for (i in 0 until count) {
+                    val typeRaw = mpv.getPropertyString("track-list/$i/type") ?: continue
+                    val id = mpv.getPropertyInt("track-list/$i/id") ?: continue
+                    val title = mpv.getPropertyString("track-list/$i/title")
+                    val lang = mpv.getPropertyString("track-list/$i/lang")
+                    val selected = mpv.getPropertyBoolean("track-list/$i/selected") == true
+                    val external = mpv.getPropertyBoolean("track-list/$i/external") == true
+
+                    when (typeRaw) {
+                        "audio" -> {
+                            if (selected) selectedAid = id
+                            audio += MediaTrack(id, TrackType.AUDIO, title, lang, selected, external)
+                        }
+                        "sub" -> {
+                            // При включённых двойных субтитрах selected=true у обоих, поэтому не путаем secondary с primary.
+                            if (selected && id != secondarySid) selectedSid = id
+                            subs += MediaTrack(id, TrackType.SUBTITLE, title, lang, selected && id != secondarySid, external)
+                        }
                     }
                 }
-            }.onFailure { err ->
-                Log.e(TAG, "Failed to apply Anime4K preset $preset", err)
-                pendingPreset = Anime4kPreset.OFF
+
+                // На случай если sid и secondary-sid не совпали, проверяем явное свойство sid.
+                if (selectedSid == null) {
+                    selectedSid = mpv.getPropertyString("sid")?.toIntOrNull()
+                }
+
                 _state.update {
                     it.copy(
-                        anime4kPreset = Anime4kPreset.OFF,
-                        shaderFallbackMessage = "Не удалось включить Anime4K — шейдеры отключены",
+                        audioTracks = audio,
+                        subtitleTracks = subs,
+                        selectedAudioId = selectedAid,
+                        selectedSubtitleId = selectedSid,
+                        secondarySubtitleId = secondarySid,
                     )
                 }
             }
         }
     }
 
-    private fun refreshVideoDimensions() {
+    override fun release() {
+        if (!released.compareAndSet(false, true)) return
+        bgScope.cancel()
         runCatching {
-            val w = mpv.getPropertyInt("dwidth") ?: 0
-            val h = mpv.getPropertyInt("dheight") ?: 0
-            if (w > 0 && h > 0) {
-                _state.update { it.copy(videoWidth = w, videoHeight = h) }
+            attachedView?.mpv = null
+            attachedView = null
+        }
+        runCatching {
+            mpv.removeLogObserver(logObserver)
+            mpv.removeObserver(observer)
+        }
+        val writeLock = mpvLock.writeLock()
+        writeLock.lock()
+        try {
+            runCatching {
+                if (mpv.isInitialized) {
+                    mpv.setPropertyString("vo", "null")
+                    mpv.setPropertyString("force-window", "no")
+                    runCatching { mpv.detachSurface() }
+                }
+            }
+            runCatching {
+                mpv.close()
+            }
+        } finally {
+            writeLock.unlock()
+        }
+    }
+
+    private fun applyAnime4kShadersAsync(preset: Anime4kPreset) {
+        bgScope.launch {
+            if (released.get()) return@launch
+            val chain = if (preset == Anime4kPreset.OFF) {
+                ""
+            } else {
+                runCatching { shaderManager.shaderChainArgument(preset) }.getOrElse { err ->
+                    Log.e(TAG, "Failed to extract Anime4K preset $preset", err)
+                    pendingPreset = Anime4kPreset.OFF
+                    _state.update {
+                        it.copy(
+                            anime4kPreset = Anime4kPreset.OFF,
+                            shaderFallbackMessage = "Не удалось включить Anime4K — шейдеры отключены",
+                        )
+                    }
+                    return@launch
+                }
+            }
+            withMpv {
+                runCatching {
+                    if (preset == Anime4kPreset.OFF) {
+                        mpv.command("change-list", "glsl-shaders", "clr", "")
+                    } else if (chain.isNotBlank()) {
+                        mpv.command("change-list", "glsl-shaders", "set", chain)
+                    }
+                }.onFailure { err ->
+                    Log.e(TAG, "Failed to apply Anime4K preset $preset", err)
+                    pendingPreset = Anime4kPreset.OFF
+                    _state.update {
+                        it.copy(
+                            anime4kPreset = Anime4kPreset.OFF,
+                            shaderFallbackMessage = "Не удалось включить Anime4K — шейдеры отключены",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun refreshVideoDimensions() {
+        withMpv {
+            runCatching {
+                val w = mpv.getPropertyInt("dwidth") ?: 0
+                val h = mpv.getPropertyInt("dheight") ?: 0
+                if (w > 0 && h > 0) {
+                    _state.update { it.copy(videoWidth = w, videoHeight = h) }
+                }
             }
         }
     }
 
     companion object {
         private const val TAG = "AniNyaMpv"
+        private const val NIGHT_AUDIO_FILTER = "lavfi=[dynaudnorm=f=75:g=25:p=0.55]"
         private val STREAM_ERROR_PREFIXES = setOf("ffmpeg", "stream", "lavf", "demuxer", "http", "tls", "file", "cplayer")
+        private val HEX_CHARS = "0123456789ABCDEF".toCharArray()
+
+        internal val SAFE_MPV_OPTIONS = setOf(
+            "referrer",
+            "hls-bitrate",
+            "force-seekable",
+            "demuxer-readahead-secs",
+            "network-timeout",
+            "cache-secs",
+            "audio-channels",
+            "sub-codepage",
+            "deinterlace",
+            "hwdec",
+            "video-sync",
+            "tls-verify",
+            "stream-lavf-o",
+        )
+
+        internal fun isLocalStreamUrl(url: String): Boolean {
+            val trimmed = url.trim()
+            return trimmed.startsWith("file://", ignoreCase = true) ||
+                trimmed.startsWith("/") ||
+                trimmed.startsWith("fd://", ignoreCase = true) ||
+                trimmed.startsWith("fdclose://", ignoreCase = true)
+        }
+
+        internal fun filterSafeMpvArgs(args: Map<String, String>): Map<String, String> {
+            if (args.isEmpty()) return emptyMap()
+            val out = linkedMapOf<String, String>()
+            for ((rawKey, rawVal) in args) {
+                val key = rawKey.trim().lowercase()
+                if (key !in SAFE_MPV_OPTIONS) continue
+                if (rawVal.contains('\r') || rawVal.contains('\n') || rawVal.contains('\u0000')) continue
+                if (key == "stream-lavf-o" && rawVal.contains("allowed_extensions", ignoreCase = true)) continue
+                out[key] = rawVal.trim()
+            }
+            return out
+        }
+
+        internal fun percentEncodeUserInfo(value: String): String {
+            val bytes = value.toByteArray(Charsets.UTF_8)
+            val sb = StringBuilder(bytes.size)
+            for (b in bytes) {
+                val c = b.toInt() and 0xFF
+                val isUnreserved = (c in 'A'.code..'Z'.code) ||
+                    (c in 'a'.code..'z'.code) ||
+                    (c in '0'.code..'9'.code) ||
+                    c == '-'.code || c == '.'.code || c == '_'.code || c == '~'.code
+                if (isUnreserved) {
+                    sb.append(c.toChar())
+                } else {
+                    sb.append('%')
+                    sb.append(HEX_CHARS[c ushr 4])
+                    sb.append(HEX_CHARS[c and 0x0F])
+                }
+            }
+            return sb.toString()
+        }
+
+        internal fun resolveMpvProxyUrl(proxy: ProxyConfig?, streamUrl: String?): String {
+            if (proxy == null || !proxy.isActive) return ""
+            if (streamUrl != null && isLocalStreamUrl(streamUrl)) return ""
+
+            if (proxy.splitRoutingEnabled) {
+                val host = streamUrl?.let { runCatching { URI(it).host }.getOrNull() }
+                if (host.isNullOrBlank()) return ""
+                val normalizedHost = host.lowercase().trimEnd('.')
+                val matched = proxy.proxiedDomains.any { rule ->
+                    val cleanRule = rule.lowercase().trim().trimStart('.')
+                    cleanRule.isNotEmpty() && (normalizedHost == cleanRule || normalizedHost.endsWith(".$cleanRule"))
+                }
+                if (!matched) return ""
+            }
+
+            val scheme = when (proxy.type) {
+                ProxyType.HTTP -> "http"
+                ProxyType.SOCKS5 -> "socks5"
+                ProxyType.DIRECT -> return ""
+            }
+            val auth = if (proxy.username.isNotBlank() || proxy.password.isNotBlank()) {
+                val u = percentEncodeUserInfo(proxy.username)
+                val p = percentEncodeUserInfo(proxy.password)
+                "$u:$p@"
+            } else {
+                ""
+            }
+            return "$scheme://$auth${proxy.host.trim()}:${proxy.port}"
+        }
     }
 }

@@ -71,6 +71,7 @@ class CatalogRepository @Inject constructor(
     private val aniLibertyApi: AniLibertyApi,
     private val shikimoriCatalogClient: ShikimoriCatalogClient,
     private val aniListClient: AniListClient,
+    private val jikanEpisodeClient: JikanEpisodeClient,
     private val extensionManager: ExtensionManager,
     private val settingsRepository: SettingsRepository,
     private val animeDao: AnimeDao,
@@ -205,9 +206,40 @@ class CatalogRepository @Inject constructor(
 
     suspend fun loadAnimeDetails(animeId: String): AppResult<AnimeDetailsBundle> {
         val cachedEntity = animeDao.getById(animeId)
-        val directLibriaId = animeId.removePrefix("libria:").toLongOrNull()
-            ?: cachedEntity?.anilibertyId
 
+        // Внешний тайтл, открытый напрямую из Direct Extension Browser (`ext:<pkgHash>:<urlHash>`)
+        if (animeId.startsWith("ext:")) {
+            val cached = cachedEntity?.toDomain()
+                ?: return AppResult.Error(AppError.Unknown("Тайтл расширения не найден в кэше ($animeId)"))
+            return AppResult.Success(
+                AnimeDetailsBundle(
+                    anime = cached,
+                    episodes = emptyList(),
+                    voiceovers = emptyList(),
+                    streamsByEpisode = emptyMap(),
+                ),
+            )
+        }
+
+        // Canonical ID unification (C2): если открывается `libria:<id>`, проверяем наличие канонического `shiki:<id>` в Room
+        if (animeId.startsWith("libria:")) {
+            val rawLibriaId = animeId.removePrefix("libria:").toLongOrNull()
+            if (rawLibriaId != null) {
+                val canonicalShiki = animeDao.getByAnilibertyId(rawLibriaId)
+                    ?.takeIf { it.id.startsWith("shiki:") }
+                    ?: cachedEntity?.shikimoriId?.let { animeDao.getByShikimoriId(it) }
+                        ?.takeIf { it.id.startsWith("shiki:") }
+                val resolvedId = canonicalShiki?.id ?: animeId
+                val resolvedCached = canonicalShiki ?: cachedEntity
+                return loadAniLibertyDetailsInternal(
+                    canonicalId = resolvedId,
+                    libriaId = rawLibriaId,
+                    existingCached = resolvedCached,
+                )
+            }
+        }
+
+        val directLibriaId = cachedEntity?.anilibertyId
         if (directLibriaId != null) {
             return loadAniLibertyDetailsInternal(
                 canonicalId = animeId,
@@ -232,13 +264,13 @@ class CatalogRepository @Inject constructor(
                 ?: return fetched
         }
 
-        // Подтягиваем панорамный HD-баннер с AniList
+        // Подтягиваем панорамный HD-баннер с AniList (без подмены вертикальным постером!)
         if (baseAnime.bannerUrl == null) {
             val malLookup = baseAnime.malId ?: shikiId
             aniListClient.fetchByMalId(malLookup)?.let { extra ->
                 baseAnime = baseAnime.copy(
                     anilistId = extra.anilistId,
-                    bannerUrl = extra.bannerUrl ?: baseAnime.posterUrl,
+                    bannerUrl = extra.bannerUrl ?: baseAnime.bannerUrl,
                     score = baseAnime.score ?: extra.averageScore,
                 )
             }
@@ -258,7 +290,9 @@ class CatalogRepository @Inject constructor(
                     episodesAired = libria.episodes.size.takeIf { it > 0 } ?: baseAnime.episodesAired,
                     genres = baseAnime.genres.ifEmpty { libria.anime.genres },
                 )
-                animeDao.upsert(merged.toEntity())
+                val mergedEntity = mergeWithExisting(merged, cachedEntity)
+                animeDao.upsert(mergedEntity)
+                val maxEp = libria.episodes.maxOfOrNull { it.number } ?: libria.episodes.size
                 val voiceovers = listOf(
                     VoiceoverOption(
                         providerId = AniLibertyApi.PROVIDER_ID,
@@ -266,11 +300,12 @@ class CatalogRepository @Inject constructor(
                         rawLabel = AniLibertyApi.STUDIO_NAME,
                         isSubtitles = false,
                         episodesCount = libria.episodes.size,
+                        maxEpisodeNumber = maxEp,
                     ),
                 )
                 return AppResult.Success(
                     AnimeDetailsBundle(
-                        anime = merged,
+                        anime = mergedEntity.toDomain(),
                         episodes = libria.episodes.map { it.copy(animeId = animeId) },
                         voiceovers = voiceovers,
                         streamsByEpisode = libria.streamsByEpisode,
@@ -280,10 +315,11 @@ class CatalogRepository @Inject constructor(
         }
 
         // Даже если AniLiberty не озвучивала тайтл — карточка открывается полностью (для списков, комментариев и Aniyomi!)
-        animeDao.upsert(baseAnime.toEntity())
+        val finalEntity = mergeWithExisting(baseAnime, cachedEntity)
+        animeDao.upsert(finalEntity)
         return AppResult.Success(
             AnimeDetailsBundle(
-                anime = baseAnime,
+                anime = finalEntity.toDomain(),
                 episodes = emptyList(),
                 voiceovers = emptyList(),
                 streamsByEpisode = emptyMap(),
@@ -297,29 +333,57 @@ class CatalogRepository @Inject constructor(
         existingCached: AnimeEntity?,
     ): AppResult<AnimeDetailsBundle> {
         return when (val res = aniLibertyApi.getReleaseDetails(libriaId)) {
-            is AppResult.Error -> res
+            is AppResult.Error -> {
+                if (existingCached != null) {
+                    AppResult.Success(
+                        AnimeDetailsBundle(
+                            anime = existingCached.toDomain(),
+                            episodes = emptyList(),
+                            voiceovers = emptyList(),
+                            streamsByEpisode = emptyMap(),
+                        ),
+                    )
+                } else {
+                    res
+                }
+            }
             is AppResult.Success -> {
+                val remoteShikiId = res.data.anime.shikimoriId
+                val unifiedShiki = if (canonicalId.startsWith("libria:") && remoteShikiId != null) {
+                    animeDao.getByShikimoriId(remoteShikiId)?.takeIf { it.id.startsWith("shiki:") }
+                } else {
+                    null
+                }
+                val resolvedId = unifiedShiki?.id ?: canonicalId
+                val mergeBase = unifiedShiki ?: existingCached
+
+                // Сохраняем приоритет качественных метаданных Shikimori (постер, синонимы, рейтинг),
+                // не затирая их полями из AniLiberty.
                 var enriched = res.data.anime.copy(
-                    id = canonicalId,
-                    shikimoriId = res.data.anime.shikimoriId ?: existingCached?.shikimoriId,
-                    malId = res.data.anime.malId ?: existingCached?.malId,
-                    bannerUrl = res.data.anime.bannerUrl ?: existingCached?.bannerUrl,
-                    anilistId = res.data.anime.anilistId ?: existingCached?.anilistId,
-                    score = existingCached?.score ?: res.data.anime.score,
-                    seedColorArgb = existingCached?.seedColorArgb,
+                    id = resolvedId,
+                    anilibertyId = libriaId,
+                    shikimoriId = mergeBase?.shikimoriId ?: res.data.anime.shikimoriId,
+                    malId = mergeBase?.malId ?: res.data.anime.malId,
+                    posterUrl = mergeBase?.posterUrl?.takeIf { it.isNotBlank() } ?: res.data.anime.posterUrl,
+                    bannerUrl = mergeBase?.bannerUrl?.takeIf { it.isNotBlank() } ?: res.data.anime.bannerUrl,
+                    anilistId = mergeBase?.anilistId ?: res.data.anime.anilistId,
+                    score = mergeBase?.score ?: res.data.anime.score,
+                    seedColorArgb = mergeBase?.seedColorArgb,
                 )
 
                 if (enriched.bannerUrl == null && enriched.malId != null) {
                     aniListClient.fetchByMalId(enriched.malId!!)?.let { extra ->
                         enriched = enriched.copy(
                             anilistId = extra.anilistId,
-                            bannerUrl = extra.bannerUrl ?: enriched.posterUrl,
+                            bannerUrl = extra.bannerUrl ?: enriched.bannerUrl,
                             score = enriched.score ?: extra.averageScore,
                         )
                     }
                 }
 
-                animeDao.upsert(enriched.toEntity())
+                val mergedEntity = mergeWithExisting(enriched, mergeBase)
+                animeDao.upsert(mergedEntity)
+                val maxEp = res.data.episodes.maxOfOrNull { it.number } ?: res.data.episodes.size
                 val voiceovers = listOf(
                     VoiceoverOption(
                         providerId = AniLibertyApi.PROVIDER_ID,
@@ -327,12 +391,13 @@ class CatalogRepository @Inject constructor(
                         rawLabel = AniLibertyApi.STUDIO_NAME,
                         isSubtitles = false,
                         episodesCount = res.data.episodes.size,
+                        maxEpisodeNumber = maxEp,
                     ),
                 )
                 AppResult.Success(
                     AnimeDetailsBundle(
-                        anime = enriched,
-                        episodes = res.data.episodes.map { it.copy(animeId = canonicalId) },
+                        anime = mergedEntity.toDomain(),
+                        episodes = res.data.episodes.map { it.copy(animeId = resolvedId) },
                         voiceovers = voiceovers,
                         streamsByEpisode = res.data.streamsByEpisode,
                     ),
@@ -545,6 +610,74 @@ class CatalogRepository @Inject constructor(
         )
     }
 
+    suspend fun unbindProviderMapping(animeId: String, providerId: String) {
+        sourceMappingDao.deleteMapping(animeId, providerId)
+        if (providerId == AniLibertyApi.PROVIDER_ID && !animeId.startsWith("libria:")) {
+            val existing = animeDao.getById(animeId)
+            if (existing != null && existing.anilibertyId != null) {
+                animeDao.upsert(existing.copy(anilibertyId = null))
+            }
+        }
+    }
+
+    suspend fun createOrOpenExternalAnime(
+        sourcePackage: String,
+        remoteUrl: String,
+        title: String,
+        posterUrl: String?,
+    ): String {
+        val cleanPkg = sourcePackage.trim()
+        val cleanUrl = remoteUrl.trim()
+        val cleanTitle = title.trim().ifBlank { cleanUrl }
+        val animeId = "ext:${cleanPkg.hashCode().toUInt()}:${cleanUrl.hashCode().toUInt()}"
+        val anime = Anime(
+            id = animeId,
+            titleRu = cleanTitle,
+            posterUrl = posterUrl?.takeIf { it.isNotBlank() },
+        )
+        mergeAndUpsertAnime(anime)
+        sourceMappingDao.upsert(
+            SourceTitleMappingEntity(
+                animeId = animeId,
+                providerId = "aniyomi:$cleanPkg",
+                remoteUrl = cleanUrl,
+                remoteTitle = cleanTitle,
+                isManualOverride = true,
+                matchedAt = System.currentTimeMillis(),
+            ),
+        )
+        return animeId
+    }
+
+    suspend fun fetchAnimeByStudio(studioName: String): AppResult<List<Anime>> {
+        val res = shikimoriCatalogClient.fetchAnimeByStudio(studioName)
+        if (res is AppResult.Success && res.data.isNotEmpty()) {
+            cacheAnimeList(res.data)
+        }
+        return res
+    }
+
+    suspend fun fetchAnimeBySeiyuu(personId: Long): AppResult<List<Anime>> {
+        val res = shikimoriCatalogClient.fetchAnimeBySeiyuu(personId)
+        if (res is AppResult.Success && res.data.isNotEmpty()) {
+            cacheAnimeList(res.data)
+        }
+        return res
+    }
+
+    suspend fun fetchAnimeBySeiyuuName(seiyuuName: String, personId: Long? = null): AppResult<List<Anime>> {
+        val resolvedId = personId?.takeIf { it > 0L }
+            ?: shikimoriCatalogClient.searchPersonIdByName(seiyuuName)
+            ?: return AppResult.Error(AppError.Unknown("Сэйю «$seiyuuName» не найден на Shikimori"))
+        return fetchAnimeBySeiyuu(resolvedId)
+    }
+
+    suspend fun loadOfflineCachedAnimes(limit: Int = 20): List<Anime> =
+        animeDao.getAll()
+            .sortedByDescending { it.updatedAt }
+            .take(limit)
+            .map { it.toDomain() }
+
     suspend fun loadStreamsForEpisode(
         anime: Anime,
         providerId: String,
@@ -591,9 +724,9 @@ class CatalogRepository @Inject constructor(
         libraryDao.observeEntry(animeId).map { it?.toDomain() }
 
     fun observeLibraryByStatus(status: WatchStatus): Flow<List<Pair<LibraryEntry, Anime?>>> =
-        libraryDao.observeByStatus(status).map { entries ->
-            entries.map { entry ->
-                entry.toDomain() to animeDao.getById(entry.animeId)?.toDomain()
+        libraryDao.observeWithAnimeByStatus(status).map { rows ->
+            rows.map { row ->
+                row.entry.toDomain() to row.anime?.toDomain()
             }
         }
 
@@ -613,8 +746,16 @@ class CatalogRepository @Inject constructor(
         val aniListDeferred = async {
             aniListClient.fetchRichExtras(malId = malLookup, anilistId = anime.anilistId)
         }
+        val jikanDeferred = async {
+            if (malLookup != null && malLookup > 0L) {
+                runCatching { jikanEpisodeClient.fetchEpisodes(malLookup) }.getOrDefault(emptyMap())
+            } else {
+                emptyMap()
+            }
+        }
         val extras = extrasDeferred.await()
         val aniExtras = aniListDeferred.await()
+        val jikanEpisodes = jikanDeferred.await()
         val aniChars = aniExtras.characters
 
         val mergedCharacters = if (extras.characters.isNotEmpty()) {
@@ -658,11 +799,12 @@ class CatalogRepository @Inject constructor(
         extras.copy(
             characters = mergedCharacters,
             episodePreviews = aniExtras.episodePreviews,
+            jikanEpisodes = jikanEpisodes,
         )
     }
 
     private fun normalizeCharName(raw: String): String =
-        raw.lowercase().replace(Regex("""[^a-zа-я0-9]+"""), " ").trim()
+        raw.lowercase().replace('ё', 'е').replace(Regex("""[^a-zа-я0-9]+"""), " ").trim()
 
     suspend fun markEpisodesWatchedUpTo(
         animeId: String,
@@ -686,6 +828,30 @@ class CatalogRepository @Inject constructor(
             )
         }
         episodeProgressDao.upsertAll(batch)
+    }
+
+    suspend fun toggleSingleEpisodeWatched(
+        animeId: String,
+        episodeNumber: Int,
+        providerId: String,
+        voiceover: String,
+    ): Boolean {
+        val existing = episodeProgressDao.getForEpisode(animeId, episodeNumber)
+        val nextWatched = !(existing?.isWatched == true)
+        val duration = existing?.durationMs?.takeIf { it > 0L } ?: 1_440_000L
+        episodeProgressDao.upsert(
+            EpisodeProgressEntity(
+                animeId = animeId,
+                episodeNumber = episodeNumber,
+                positionMs = if (nextWatched) duration else 0L,
+                durationMs = duration,
+                isWatched = nextWatched,
+                lastProviderId = existing?.lastProviderId ?: providerId,
+                lastVoiceover = existing?.lastVoiceover ?: voiceover,
+                watchedAt = System.currentTimeMillis(),
+            ),
+        )
+        return nextWatched
     }
 
     /**
@@ -748,6 +914,8 @@ class CatalogRepository @Inject constructor(
                     preferredVoiceover = preferredVoiceover.ifBlank { existing?.preferredVoiceover ?: AniLibertyApi.STUDIO_NAME },
                     notifyNewEpisodes = existing?.notifyNewEpisodes ?: true,
                     lastNotifiedEpisode = existing?.lastNotifiedEpisode ?: 0,
+                    rewatchCount = existing?.rewatchCount ?: 0,
+                    userNote = existing?.userNote,
                     updatedAt = now,
                 ),
             )
@@ -761,6 +929,9 @@ class CatalogRepository @Inject constructor(
         watchedEpisodes: Int,
         preferredProviderId: String? = null,
         preferredVoiceover: String? = null,
+        rewatchCount: Int? = null,
+        userNote: String? = null,
+        notifyNewEpisodes: Boolean? = null,
     ) {
         mergeAndUpsertAnime(anime)
         val existing = libraryDao.getEntry(anime.id)
@@ -770,6 +941,7 @@ class CatalogRepository @Inject constructor(
         val resolvedVoiceover = preferredVoiceover?.takeIf { it.isNotBlank() }
             ?: existing?.preferredVoiceover
             ?: AniLibertyApi.STUDIO_NAME
+        val cleanedNote = if (userNote != null) userNote.trim().takeIf { it.isNotBlank() } else existing?.userNote
         libraryDao.upsert(
             LibraryEntryEntity(
                 animeId = anime.id,
@@ -778,11 +950,34 @@ class CatalogRepository @Inject constructor(
                 watchedEpisodesCount = watchedEpisodes.coerceAtLeast(0),
                 preferredProviderId = resolvedProvider,
                 preferredVoiceover = resolvedVoiceover,
-                notifyNewEpisodes = existing?.notifyNewEpisodes ?: true,
+                notifyNewEpisodes = notifyNewEpisodes ?: existing?.notifyNewEpisodes ?: true,
                 lastNotifiedEpisode = existing?.lastNotifiedEpisode ?: 0,
+                rewatchCount = (rewatchCount ?: existing?.rewatchCount ?: 0).coerceAtLeast(0),
+                userNote = cleanedNote,
                 updatedAt = System.currentTimeMillis(),
             ),
         )
+    }
+
+    suspend fun updateLibraryNoteAndRewatch(
+        animeId: String,
+        score: Int,
+        rewatchCount: Int,
+        userNote: String?,
+    ) {
+        val existing = libraryDao.getEntry(animeId) ?: return
+        libraryDao.upsert(
+            existing.copy(
+                score = score.coerceIn(0, 10),
+                rewatchCount = rewatchCount.coerceAtLeast(0),
+                userNote = userNote?.trim()?.takeIf { it.isNotBlank() },
+                updatedAt = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    suspend fun updateNotifyNewEpisodes(animeId: String, enabled: Boolean) {
+        libraryDao.updateNotifyNewEpisodes(animeId, enabled)
     }
 
     suspend fun saveEpisodeProgress(
@@ -795,7 +990,9 @@ class CatalogRepository @Inject constructor(
         watchedThresholdPercent: Int = 85,
     ) {
         val ratio = if (durationMs > 0L) (positionMs * 100L) / durationMs else 0L
-        val isWatched = ratio >= watchedThresholdPercent
+        val existing = episodeProgressDao.getForEpisode(animeId, episodeNumber)
+        val newIsWatched = ratio >= watchedThresholdPercent
+        val isWatched = (existing?.isWatched == true) || newIsWatched
         val now = System.currentTimeMillis()
         episodeProgressDao.upsert(
             EpisodeProgressEntity(
@@ -917,6 +1114,8 @@ class CatalogRepository @Inject constructor(
         preferredVoiceover = preferredVoiceover,
         notifyNewEpisodes = notifyNewEpisodes,
         lastNotifiedEpisode = lastNotifiedEpisode,
+        rewatchCount = rewatchCount,
+        userNote = userNote,
         updatedAt = updatedAt,
     )
 

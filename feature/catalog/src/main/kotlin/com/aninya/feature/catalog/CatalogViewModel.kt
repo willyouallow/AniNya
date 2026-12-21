@@ -9,9 +9,9 @@ import com.aninya.core.model.AnimeKind
 import com.aninya.core.model.AnimeStatus
 import com.aninya.core.model.CatalogFilter
 import com.aninya.core.model.CatalogGenre
-import com.aninya.core.model.CatalogSeason
 import com.aninya.core.model.CatalogSort
 import com.aninya.core.model.CatalogSourceMode
+import com.aninya.core.model.WatchStatus
 import com.aninya.data.catalog.CatalogRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
@@ -39,12 +39,14 @@ data class CatalogUiState(
     val isLoadingMore: Boolean = false,
     val canLoadMore: Boolean = true,
     val currentPage: Int = 1,
+    val scrollToTopSeq: Int = 0,
     val items: List<Anime> = emptyList(),
     val scheduleByDay: Map<Int, List<Anime>> = emptyMap(),
     val selectedScheduleDay: Int = LocalDate.now().dayOfWeek.value, // 1..7, 0 = вся неделя
     val isLoadingSchedule: Boolean = false,
-    val isPickingRandom: Boolean = false,
-    val error: String? = null,
+    val catalogError: String? = null,
+    val scheduleError: String? = null,
+    val snackbarMessage: String? = null,
 )
 
 @HiltViewModel
@@ -57,7 +59,9 @@ class CatalogViewModel @Inject constructor(
     val uiState: StateFlow<CatalogUiState> = _uiState.asStateFlow()
 
     private var catalogJob: Job? = null
+    private var scheduleJob: Job? = null
     private var searchDebounceJob: Job? = null
+    private var filterGeneration: Int = 0
 
     init {
         viewModelScope.launch {
@@ -88,6 +92,7 @@ class CatalogViewModel @Inject constructor(
             it.copy(
                 filter = it.filter.copy(sourceMode = mode, genreIds = emptySet()),
                 availableGenres = emptyList(),
+                scrollToTopSeq = it.scrollToTopSeq + 1,
             )
         }
         loadGenres(mode)
@@ -106,7 +111,12 @@ class CatalogViewModel @Inject constructor(
     fun submitSearch(query: String = _uiState.value.filter.query) {
         searchDebounceJob?.cancel()
         val clean = query.trim()
-        _uiState.update { it.copy(filter = it.filter.copy(query = clean)) }
+        _uiState.update {
+            it.copy(
+                filter = it.filter.copy(query = clean),
+                scrollToTopSeq = it.scrollToTopSeq + 1,
+            )
+        }
         loadCatalog(reset = true, saveQueryToHistory = clean.length >= 2)
     }
 
@@ -119,8 +129,16 @@ class CatalogViewModel @Inject constructor(
     }
 
     fun applyFilter(newFilter: CatalogFilter) {
+        searchDebounceJob?.cancel()
         val sourceChanged = newFilter.sourceMode != _uiState.value.filter.sourceMode
-        _uiState.update { it.copy(filter = newFilter) }
+        _uiState.update {
+            it.copy(
+                selectedTab = CatalogTab.CATALOG,
+                filter = newFilter,
+                availableGenres = if (sourceChanged) emptyList() else it.availableGenres,
+                scrollToTopSeq = it.scrollToTopSeq + 1,
+            )
+        }
         if (sourceChanged) {
             loadGenres(newFilter.sourceMode)
         }
@@ -167,22 +185,32 @@ class CatalogViewModel @Inject constructor(
         }
     }
 
+    fun retrySchedule() {
+        loadSchedule(isRefresh = false)
+    }
+
     fun loadNextPage() {
         val st = _uiState.value
         if (st.isLoading || st.isLoadingMore || !st.canLoadMore) return
         loadCatalog(reset = false)
     }
 
-    fun pickRandomAnime(onFound: (String) -> Unit) {
-        if (_uiState.value.isPickingRandom) return
+    fun quickSetWatchStatus(anime: Anime, status: WatchStatus) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isPickingRandom = true) }
-            val res = catalogRepository.loadRandomReleases(limit = 1)
-            _uiState.update { it.copy(isPickingRandom = false) }
-            if (res is AppResult.Success) {
-                res.data.firstOrNull()?.let { onFound(it.id) }
+            catalogRepository.setWatchStatus(anime = anime, status = status)
+            val label = when (status) {
+                WatchStatus.PLANNED -> "В планах"
+                WatchStatus.WATCHING -> "Смотрю"
+                WatchStatus.COMPLETED -> "Просмотрено"
+                WatchStatus.ON_HOLD -> "Отложено"
+                WatchStatus.DROPPED -> "Брошено"
             }
+            _uiState.update { it.copy(snackbarMessage = "«${anime.titleRu}» → $label") }
         }
+    }
+
+    fun consumeSnackbar() {
+        _uiState.update { it.copy(snackbarMessage = null) }
     }
 
     private fun loadGenres(mode: CatalogSourceMode) {
@@ -200,8 +228,10 @@ class CatalogViewModel @Inject constructor(
         saveQueryToHistory: Boolean = false,
     ) {
         if (reset) {
+            filterGeneration += 1
             catalogJob?.cancel()
         }
+        val requestGeneration = filterGeneration
         val targetPage = if (reset) 1 else _uiState.value.currentPage + 1
         val filterSnapshot = _uiState.value.filter
 
@@ -212,15 +242,16 @@ class CatalogViewModel @Inject constructor(
                         isLoading = !isRefresh && it.items.isEmpty(),
                         isRefreshing = isRefresh,
                         isLoadingMore = false,
-                        error = null,
+                        catalogError = null,
                     )
                 } else {
-                    it.copy(isLoadingMore = true, error = null)
+                    it.copy(isLoadingMore = true, catalogError = null)
                 }
             }
 
             when (val res = catalogRepository.loadCatalog(filter = filterSnapshot, page = targetPage, limit = PAGE_SIZE)) {
                 is AppResult.Success -> {
+                    if (requestGeneration != filterGeneration) return@launch
                     if (saveQueryToHistory && filterSnapshot.query.trim().length >= 2) {
                         settingsRepository.addSearchHistoryQuery(filterSnapshot.query)
                     }
@@ -239,17 +270,18 @@ class CatalogViewModel @Inject constructor(
                             items = merged,
                             currentPage = targetPage,
                             canLoadMore = pageData.size >= PAGE_SIZE && targetPage < MAX_PAGES,
-                            error = null,
+                            catalogError = null,
                         )
                     }
                 }
                 is AppResult.Error -> {
+                    if (requestGeneration != filterGeneration) return@launch
                     _uiState.update {
                         it.copy(
                             isLoading = false,
                             isRefreshing = false,
                             isLoadingMore = false,
-                            error = res.error.message,
+                            catalogError = res.error.message,
                         )
                     }
                 }
@@ -258,11 +290,13 @@ class CatalogViewModel @Inject constructor(
     }
 
     private fun loadSchedule(isRefresh: Boolean = false) {
-        viewModelScope.launch {
+        scheduleJob?.cancel()
+        scheduleJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isLoadingSchedule = !isRefresh && it.scheduleByDay.isEmpty(),
                     isRefreshing = isRefresh,
+                    scheduleError = null,
                 )
             }
             when (val res = catalogRepository.loadWeeklySchedule()) {
@@ -271,13 +305,14 @@ class CatalogViewModel @Inject constructor(
                         isLoadingSchedule = false,
                         isRefreshing = false,
                         scheduleByDay = res.data,
+                        scheduleError = null,
                     )
                 }
                 is AppResult.Error -> _uiState.update {
                     it.copy(
                         isLoadingSchedule = false,
                         isRefreshing = false,
-                        error = res.error.message,
+                        scheduleError = res.error.message,
                     )
                 }
             }

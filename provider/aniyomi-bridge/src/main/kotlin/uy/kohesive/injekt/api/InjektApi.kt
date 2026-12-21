@@ -37,7 +37,31 @@ interface InjektRegistrar {
     fun <T : Any> addPerKeyFactory(forType: TypeReference<T>, factoryCalledPerKey: (Any) -> T)
 }
 
-interface InjektScope : InjektFactory, InjektRegistrar
+open class InjektScope : InjektFactory, InjektRegistrar {
+    override fun <T : Any> getInstance(forType: Type): T {
+        throw UnsupportedOperationException("InjektScope.getInstance must be overridden")
+    }
+
+    override fun <T : Any> getKeyedInstance(forType: Type, key: Any): T {
+        throw UnsupportedOperationException("InjektScope.getKeyedInstance must be overridden")
+    }
+
+    override fun <T : Any> addSingleton(forType: TypeReference<T>, singleInstance: T) {
+        throw UnsupportedOperationException("InjektScope.addSingleton must be overridden")
+    }
+
+    override fun <T : Any> addSingletonFactory(forType: TypeReference<T>, factoryCalledOnce: () -> T) {
+        throw UnsupportedOperationException("InjektScope.addSingletonFactory must be overridden")
+    }
+
+    override fun <T : Any> addFactory(forType: TypeReference<T>, factoryCalledEveryTime: () -> T) {
+        throw UnsupportedOperationException("InjektScope.addFactory must be overridden")
+    }
+
+    override fun <T : Any> addPerKeyFactory(forType: TypeReference<T>, factoryCalledPerKey: (Any) -> T) {
+        throw UnsupportedOperationException("InjektScope.addPerKeyFactory must be overridden")
+    }
+}
 
 abstract class InjektMain {
     init {

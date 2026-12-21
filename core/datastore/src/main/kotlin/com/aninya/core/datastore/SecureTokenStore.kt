@@ -24,30 +24,41 @@ class SecureTokenStore @Inject constructor(
 
     private val keyLock = Any()
 
-    fun putSecret(key: String, value: String) {
-        val written = encryptAndSave(key, value)
-        if (!written) {
-            // Однократное восстановление при повреждённом/инвалидированном ключе Android Keystore.
-            runCatching {
-                synchronized(keyLock) {
-                    val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-                    if (keyStore.containsAlias(KEY_ALIAS)) {
-                        keyStore.deleteEntry(KEY_ALIAS)
-                    }
+    @Volatile
+    private var cachedSecretKey: SecretKey? = null
+
+    fun putSecret(key: String, value: String): Boolean {
+        val firstAttempt = encryptAndSave(key, value)
+        if (firstAttempt.isSuccess) return true
+        val err = firstAttempt.exceptionOrNull()
+        val isPermanentKeyFailure = err is android.security.keystore.KeyPermanentlyInvalidatedException ||
+            err is java.security.UnrecoverableKeyException ||
+            err?.cause is android.security.keystore.KeyPermanentlyInvalidatedException ||
+            err?.cause is java.security.UnrecoverableKeyException
+        if (!isPermanentKeyFailure) return false
+
+        // Ротируем мастер-ключ и очищаем старые нерасшифровываемые записи только при необратимой инвалидации ключа.
+        return runCatching {
+            synchronized(keyLock) {
+                cachedSecretKey = null
+                val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+                if (keyStore.containsAlias(KEY_ALIAS)) {
+                    keyStore.deleteEntry(KEY_ALIAS)
                 }
-                encryptAndSave(key, value)
+                prefs.edit().clear().commit()
             }
-        }
+            encryptAndSave(key, value).isSuccess
+        }.getOrDefault(false)
     }
 
-    private fun encryptAndSave(key: String, value: String): Boolean = runCatching {
+    private fun encryptAndSave(key: String, value: String): Result<Unit> = runCatching {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
         val iv = cipher.iv
         val encrypted = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
         val payload = Base64.encodeToString(iv + encrypted, Base64.NO_WRAP)
         prefs.edit().putString(key, payload).apply()
-    }.isSuccess
+    }
 
     fun getSecret(key: String): String? {
         val payload = prefs.getString(key, null) ?: return null
@@ -66,21 +77,28 @@ class SecureTokenStore @Inject constructor(
         prefs.edit().remove(key).apply()
     }
 
-    private fun getOrCreateSecretKey(): SecretKey = synchronized(keyLock) {
-        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return@synchronized it }
-
-        val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
-        val spec = KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .build()
-        keyGenerator.init(spec)
-        keyGenerator.generateKey()
+    private fun getOrCreateSecretKey(): SecretKey {
+        cachedSecretKey?.let { return it }
+        return synchronized(keyLock) {
+            cachedSecretKey?.let { return@synchronized it }
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+            val resolved = existing ?: run {
+                val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+                val spec = KeyGenParameterSpec.Builder(
+                    KEY_ALIAS,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+                )
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .build()
+                keyGenerator.init(spec)
+                keyGenerator.generateKey()
+            }
+            cachedSecretKey = resolved
+            resolved
+        }
     }
 
     companion object {

@@ -59,7 +59,11 @@ object NetworkModule {
                 java.net.Authenticator.setDefault(
                     object : java.net.Authenticator() {
                         override fun getPasswordAuthentication(): PasswordAuthentication? {
-                            if (requestorType != RequestorType.PROXY) return null
+                            val isProxyOrSocks = requestorType == RequestorType.PROXY ||
+                                requestingProtocol.equals("SOCKS5", ignoreCase = true) ||
+                                requestingProtocol.equals("SOCKS", ignoreCase = true) ||
+                                requestingPrompt.orEmpty().contains("SOCKS", ignoreCase = true)
+                            if (!isProxyOrSocks) return null
                             val cfg = dynamicProxySelector.current()
                             if (!cfg.isActive || cfg.username.isBlank()) return null
                             val reqHost = requestingHost?.trim().orEmpty()
@@ -95,7 +99,7 @@ object NetworkModule {
             val cfg = dynamicProxySelector.current()
             if (!cfg.isActive || cfg.username.isBlank()) return@Authenticator null
             if (response.request.header("Proxy-Authorization") != null) return@Authenticator null
-            val credential = Credentials.basic(cfg.username, cfg.password)
+            val credential = Credentials.basic(cfg.username, cfg.password, Charsets.UTF_8)
             response.request.newBuilder()
                 .header("Proxy-Authorization", credential)
                 .build()

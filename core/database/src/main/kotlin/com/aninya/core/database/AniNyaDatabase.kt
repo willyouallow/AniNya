@@ -61,7 +61,7 @@ class AniNyaTypeConverters {
         UserCollectionEntity::class,
         CollectionAnimeCrossRef::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 @TypeConverters(AniNyaTypeConverters::class)
@@ -124,6 +124,13 @@ abstract class AniNyaDatabase : RoomDatabase() {
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_episode_progress_animeId_watchedAt` ON `episode_progress` (`animeId`, `watchedAt`)")
             }
         }
+
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `library_entry` ADD COLUMN `rewatchCount` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `library_entry` ADD COLUMN `userNote` TEXT")
+            }
+        }
     }
 }
 
@@ -135,8 +142,12 @@ object DatabaseModule {
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): AniNyaDatabase =
         Room.databaseBuilder(context, AniNyaDatabase::class.java, "aninya.db")
-            .addMigrations(AniNyaDatabase.MIGRATION_1_2, AniNyaDatabase.MIGRATION_2_3)
-            .fallbackToDestructiveMigration(dropAllTables = false)
+            .addMigrations(
+                AniNyaDatabase.MIGRATION_1_2,
+                AniNyaDatabase.MIGRATION_2_3,
+                AniNyaDatabase.MIGRATION_3_4,
+            )
+            .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
             .build()
 
     @Provides fun provideAnimeDao(db: AniNyaDatabase): AnimeDao = db.animeDao()

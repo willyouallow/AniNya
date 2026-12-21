@@ -38,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -78,6 +79,7 @@ internal fun WatchTogetherDialog(
     onForceSyncNow: () -> Unit,
     onSendReaction: (String) -> Unit,
     onSendChat: (String) -> Unit,
+    onToggleHostOnlyControl: ((Boolean) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     var nickname by remember(state.nickname) { mutableStateOf(state.nickname) }
@@ -92,7 +94,7 @@ internal fun WatchTogetherDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .imePadding()
-                .heightIn(max = 520.dp),
+                .heightIn(max = 540.dp),
         ) {
             Column(
                 modifier = Modifier
@@ -123,13 +125,13 @@ internal fun WatchTogetherDialog(
 
                 if (state.roomCode == null) {
                     Text(
-                        text = "Смотрите аниме синхронно с друзьями в родном 1080p + Anime4K: пауза, перемотка и реакции работают в реальном времени!",
+                        text = "Смотрите аниме синхронно с друзьями со сквозным шифрованием AES-256: пауза, перемотка и реакции в реальном времени!",
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xBBFFFFFF),
                     )
                     OutlinedTextField(
                         value = nickname,
-                        onValueChange = { nickname = it },
+                        onValueChange = { nickname = it.take(WatchTogetherClient.MAX_NICKNAME_LENGTH) },
                         label = { Text("Ваш ник") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -148,7 +150,7 @@ internal fun WatchTogetherDialog(
                     ) {
                         OutlinedTextField(
                             value = roomCodeInput,
-                            onValueChange = { roomCodeInput = it.uppercase() },
+                            onValueChange = { roomCodeInput = it.uppercase().take(12) },
                             placeholder = { Text("Код: NYA-4821") },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
@@ -177,8 +179,8 @@ internal fun WatchTogetherDialog(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(
-                                    text = "Комната ${state.roomCode}",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    text = "Комната ${state.roomCode} • 🔒 E2E",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.primary,
                                 )
                                 Text(
@@ -192,6 +194,29 @@ internal fun WatchTogetherDialog(
                                     text = "Участники: ${state.peers.joinToString(", ")}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color(0xBBFFFFFF),
+                                )
+                            }
+                            if (state.isHost && onToggleHostOnlyControl != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = "Только хост управляет",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color(0xDDFFFFFF),
+                                    )
+                                    Switch(
+                                        checked = state.hostOnlyControl,
+                                        onCheckedChange = onToggleHostOnlyControl,
+                                    )
+                                }
+                            } else if (state.hostOnlyControl) {
+                                Text(
+                                    text = "Управление только у хоста комнаты",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFFFBBF24),
                                 )
                             }
                         }
@@ -286,7 +311,7 @@ internal fun WatchTogetherDialog(
                     ) {
                         OutlinedTextField(
                             value = chatInput,
-                            onValueChange = { chatInput = it },
+                            onValueChange = { chatInput = it.take(WatchTogetherClient.MAX_CHAT_LENGTH) },
                             placeholder = { Text("Написать в чат...") },
                             singleLine = true,
                             modifier = Modifier.weight(1f),

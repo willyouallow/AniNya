@@ -4,6 +4,8 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -52,9 +54,55 @@ class WatchTogetherTest {
             positionMs = 142_000L,
             isPlaying = true,
             playbackSpeed = 1.25f,
+            isHost = true,
+            hostOnlyControl = true,
         )
         val encoded = json.encodeToString(original)
         val decoded = json.decodeFromString<SyncPlayEvent>(encoded)
         assertEquals(original, decoded)
+    }
+
+    @Test
+    fun `AES-256-GCM room payload encryption round-trips and rejects wrong key or tampering`() {
+        val plain = """{"type":"CHAT","senderId":"u1","nickname":"Fern","text":"Привет!"}"""
+        val enc1 = WatchTogetherClient.encryptPayload("NYA-4821", plain)
+        val enc2 = WatchTogetherClient.encryptPayload("NYA-4821", plain)
+
+        assertTrue(enc1.startsWith("enc2:"))
+        // Случайный 12-байтный IV гарантирует разный шифротекст при повторном шифровании
+        assertNotEquals(enc1, enc2)
+        assertEquals(plain, WatchTogetherClient.decryptPayload("NYA-4821", enc1))
+        assertEquals(plain, WatchTogetherClient.decryptPayload("nya-4821", enc2))
+
+        // Другой код комнаты не расшифровывает
+        assertNull(WatchTogetherClient.decryptPayload("NYA-9999", enc1))
+        // Подмена данных ломает GCM auth tag
+        val tampered = enc1.dropLast(2) + "AA"
+        assertNull(WatchTogetherClient.decryptPayload("NYA-4821", tampered))
+    }
+
+    @Test
+    fun `transit latency compensation, backoff and input length caps work properly`() {
+        val playingEv = SyncPlayEvent(
+            type = SyncPlayEventType.STATE,
+            senderId = "u1",
+            nickname = "Host",
+            positionMs = 60_000L,
+            isPlaying = true,
+            playbackSpeed = 1.5f,
+            sentAtMs = 1_000_000L,
+        )
+        // Задержка доставки 1000ms при скорости 1.5x => +1500ms
+        assertEquals(61_500L, WatchTogetherClient.compensatePositionMs(playingEv, nowMs = 1_001_000L))
+        // При паузе позиция не сдвигается
+        assertEquals(60_000L, WatchTogetherClient.compensatePositionMs(playingEv.copy(isPlaying = false), nowMs = 1_002_000L))
+
+        assertEquals(1_000L, WatchTogetherClient.computeBackoffDelayMs(attempt = 0, jitterFraction = 0.0))
+        assertEquals(2_000L, WatchTogetherClient.computeBackoffDelayMs(attempt = 1, jitterFraction = 0.0))
+        assertEquals(4_000L, WatchTogetherClient.computeBackoffDelayMs(attempt = 2, jitterFraction = 0.0))
+        assertEquals(30_000L, WatchTogetherClient.computeBackoffDelayMs(attempt = 6, jitterFraction = 0.5))
+
+        assertEquals(32, WatchTogetherClient.sanitizeNickname("a".repeat(60)).length)
+        assertEquals(240, WatchTogetherClient.sanitizeChatText("x".repeat(400)).length)
     }
 }

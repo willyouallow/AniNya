@@ -1,9 +1,13 @@
 package com.aninya.data.download
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Build
 import android.util.Log
+import androidx.core.content.ContextCompat
 import androidx.hilt.work.HiltWorker
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -36,9 +40,10 @@ import javax.inject.Singleton
 
 /**
  * Умный фоновый воркер уведомлений «строго по моей студии»:
+ * - Мгновенно завершается без сетевых запросов, если на Android 13+ не выдано разрешение `POST_NOTIFICATIONS`.
  * - Прогревает установленные расширения на холодном старте, чтобы не пропускать Aniyomi-источники.
- * - Берёт только тайтлы `WATCHING` с `notifyNewEpisodes = true` и статусом `ONGOING`.
- * - Проверяет строго привязанный источник и студию озвучки пользователя без ложных срабатываний.
+ * - Берёт только тайтлы `WATCHING` с `notifyNewEpisodes = true` и статусом `ONGOING`/`UNKNOWN`.
+ * - Корректно поддерживает сквозную нумерацию 2+ сезонов (`maxEpisodeNumber`) и не спамит на первом чеке.
  */
 @HiltWorker
 class SmartNotifyWorker @AssistedInject constructor(
@@ -53,6 +58,14 @@ class SmartNotifyWorker @AssistedInject constructor(
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                applicationContext,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return@withContext Result.success()
+        }
+
         val prefs = settingsRepository.userPreferences.first()
         if (!prefs.notificationsEnabled) return@withContext Result.success()
 
@@ -101,7 +114,13 @@ class SmartNotifyWorker @AssistedInject constructor(
             val matchingVoiceover = bundle.voiceovers.firstOrNull {
                 it.studioName.equals(preferredStudio, ignoreCase = true)
             }
-            val studioEpCount = matchingVoiceover?.episodesCount?.takeIf { it > 0 }
+            // Не отправляем ложные уведомления, если выбранная студия пока не выпустила ни одной серии.
+            if (matchingVoiceover != null && matchingVoiceover.episodesCount <= 0 && matchingVoiceover.maxEpisodeNumber <= 0) {
+                continue
+            }
+
+            val studioEpCount = matchingVoiceover?.episodesCount
+            val studioMaxEpNumber = matchingVoiceover?.maxEpisodeNumber?.takeIf { it > 0 }
             val baseline = maxOf(entry.lastNotifiedEpisode, entry.watchedEpisodesCount)
             val newEp = findNewStudioEpisode(
                 availableEpisodeNumbers = bundle.episodes.map { it.number },
@@ -109,26 +128,40 @@ class SmartNotifyWorker @AssistedInject constructor(
                 preferredStudio = preferredStudio,
                 lastNotifiedEpisode = baseline,
                 studioEpisodeCount = studioEpCount,
-            ) ?: continue
+                studioMaxEpisodeNumber = studioMaxEpNumber,
+            )
 
-            // При первом чеке только что добавленного онгоинга (baseline == 0) запоминаем текущую серию без спама.
-            if (baseline == 0 && newEp > 1) {
-                libraryDao.updateLastNotifiedEpisode(entry.animeId, newEp)
+            // При первом в истории чеке (lastNotifiedEpisode == 0) тихо инициализируем базовую точку
+            // текущим числом вышедших/доступных серий без ложных алертов про 1-ю серию.
+            if (entry.lastNotifiedEpisode == 0) {
+                val initBaseline = maxOf(
+                    newEp ?: 0,
+                    cached.episodesAired ?: 0,
+                    entry.watchedEpisodesCount,
+                )
+                if (initBaseline > 0) {
+                    libraryDao.updateLastNotifiedEpisode(entry.animeId, initBaseline)
+                }
                 continue
             }
 
+            if (newEp == null) continue
+
             libraryDao.updateLastNotifiedEpisode(entry.animeId, newEp)
             val posterBitmap = anime.posterUrl?.let { fetchPosterBitmap(it) }
-
-            AniNyaNotificationHelper.postNewEpisodeNotification(
-                context = applicationContext,
-                animeId = anime.id,
-                animeTitle = anime.titleRu,
-                episodeNumber = newEp,
-                providerId = providerId,
-                voiceover = preferredStudio,
-                posterBitmap = posterBitmap,
-            )
+            try {
+                AniNyaNotificationHelper.postNewEpisodeNotification(
+                    context = applicationContext,
+                    animeId = anime.id,
+                    animeTitle = anime.titleRu,
+                    episodeNumber = newEp,
+                    providerId = providerId,
+                    voiceover = preferredStudio,
+                    posterBitmap = posterBitmap,
+                )
+            } finally {
+                posterBitmap?.recycle()
+            }
             Log.d(TAG, "Notified new episode #$newEp ($preferredStudio) for ${anime.titleRu}")
         }
         Result.success()
@@ -147,6 +180,7 @@ class SmartNotifyWorker @AssistedInject constructor(
 
         /**
          * Определяет, вышла ли новая серия строго в выбранной студии пользователя.
+         * Поддерживает сквозную нумерацию (13..24, 1080..1120) через [studioMaxEpisodeNumber].
          */
         internal fun findNewStudioEpisode(
             availableEpisodeNumbers: List<Int>,
@@ -154,14 +188,21 @@ class SmartNotifyWorker @AssistedInject constructor(
             preferredStudio: String,
             lastNotifiedEpisode: Int,
             studioEpisodeCount: Int? = null,
+            studioMaxEpisodeNumber: Int? = null,
         ): Int? {
             val studioPresent = availableStudios.any { it.equals(preferredStudio, ignoreCase = true) }
             if (!studioPresent) return null
+            // Явный 0 серий у студии (и нет maxEpisodeNumber) — защита от ложных срабатываний чужих студий.
+            if (studioEpisodeCount != null && studioEpisodeCount <= 0 && (studioMaxEpisodeNumber == null || studioMaxEpisodeNumber <= 0)) {
+                return null
+            }
             val maxEp = availableEpisodeNumbers.maxOrNull() ?: return null
-            val effectiveStudioMax = if (studioEpisodeCount != null && studioEpisodeCount > 0) {
-                minOf(maxEp, studioEpisodeCount)
-            } else {
-                maxEp
+            val effectiveStudioMax = when {
+                studioMaxEpisodeNumber != null && studioMaxEpisodeNumber > 0 ->
+                    maxOf(studioMaxEpisodeNumber, studioEpisodeCount ?: 0)
+                studioEpisodeCount != null && studioEpisodeCount > 0 ->
+                    minOf(maxEp, studioEpisodeCount)
+                else -> maxEp
             }
             return if (effectiveStudioMax > lastNotifiedEpisode) effectiveStudioMax else null
         }
@@ -175,23 +216,43 @@ class SmartNotifyScheduler @Inject constructor(
     private val workManager: WorkManager
         get() = WorkManager.getInstance(context)
 
+    private val prefs by lazy {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
     fun syncSchedule(enabled: Boolean, intervalHours: Int) {
         if (!enabled) {
             workManager.cancelUniqueWork(PERIODIC_WORK_NAME)
+            prefs.edit().remove(KEY_SCHEDULED_INTERVAL_HOURS).apply()
             return
         }
-        val safeHours = intervalHours.coerceIn(1, 12).toLong()
+        val safeHours = intervalHours.coerceIn(1, 12)
+        val previousHours = prefs.getInt(KEY_SCHEDULED_INTERVAL_HOURS, -1)
+        val policy = if (previousHours == safeHours) {
+            ExistingPeriodicWorkPolicy.KEEP
+        } else {
+            ExistingPeriodicWorkPolicy.UPDATE
+        }
+
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
+            .setRequiresBatteryNotLow(true)
             .build()
-        val request = PeriodicWorkRequestBuilder<SmartNotifyWorker>(safeHours, TimeUnit.HOURS)
+        val flexMinutes = (safeHours * 60L / 4L).coerceIn(15L, 60L)
+        val request = PeriodicWorkRequestBuilder<SmartNotifyWorker>(
+            safeHours.toLong(),
+            TimeUnit.HOURS,
+            flexMinutes,
+            TimeUnit.MINUTES,
+        )
             .setConstraints(constraints)
             .build()
         workManager.enqueueUniquePeriodicWork(
             PERIODIC_WORK_NAME,
-            ExistingPeriodicWorkPolicy.UPDATE,
+            policy,
             request,
         )
+        prefs.edit().putInt(KEY_SCHEDULED_INTERVAL_HOURS, safeHours).apply()
     }
 
     fun checkNowOnce() {
@@ -207,5 +268,8 @@ class SmartNotifyScheduler @Inject constructor(
     companion object {
         private const val PERIODIC_WORK_NAME = "aninya_smart_notify_periodic"
         private const val ONE_TIME_WORK_NAME = "aninya_smart_notify_now"
+        private const val PREFS_NAME = "aninya_smart_notify_prefs"
+        private const val KEY_SCHEDULED_INTERVAL_HOURS = "scheduled_interval_hours"
     }
 }
+

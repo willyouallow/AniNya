@@ -12,30 +12,33 @@ import rx.Subscriber
 import rx.Subscription
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 suspend fun Call.await(): Response = suspendCancellableCoroutine { continuation ->
+    continuation.invokeOnCancellation {
+        runCatching { cancel() }
+    }
     enqueue(
         object : Callback {
             override fun onResponse(call: Call, response: Response) {
                 if (!continuation.isActive) {
-                    response.close()
+                    runCatching { response.close() }
                     return
                 }
-                continuation.resume(response)
+                continuation.resume(response) { _, value, _ ->
+                    runCatching { value.close() }
+                }
             }
 
             override fun onFailure(call: Call, e: IOException) {
-                if (!continuation.isCancelled) {
+                if (continuation.isActive) {
                     continuation.resumeWithException(e)
                 }
             }
         },
     )
-    continuation.invokeOnCancellation {
-        runCatching { cancel() }
-    }
 }
 
 suspend fun Call.awaitSuccess(): Response {
@@ -50,29 +53,50 @@ suspend fun Call.awaitSuccess(): Response {
 
 fun Call.asObservable(): Observable<Response> = Observable.unsafeCreate { subscriber ->
     val call = clone()
+    val unsubscribed = AtomicBoolean(false)
     val requestArbiter = object : AtomicBoolean(), Producer, Subscription {
         override fun request(n: Long) {
-            if (n == 0L || !compareAndSet(false, true)) return
-            try {
-                val response = call.execute()
-                if (!subscriber.isUnsubscribed) {
-                    subscriber.onNext(response)
-                    subscriber.onCompleted()
-                } else {
-                    response.close()
-                }
-            } catch (e: Exception) {
-                if (!subscriber.isUnsubscribed) {
-                    subscriber.onError(e)
-                }
+            if (n <= 0L || !compareAndSet(false, true)) return
+            if (unsubscribed.get() || subscriber.isUnsubscribed) {
+                runCatching { call.cancel() }
+                return
             }
+            call.enqueue(
+                object : Callback {
+                    override fun onResponse(call: Call, response: Response) {
+                        if (unsubscribed.get() || subscriber.isUnsubscribed) {
+                            runCatching { response.close() }
+                            return
+                        }
+                        try {
+                            subscriber.onNext(response)
+                            if (!subscriber.isUnsubscribed) {
+                                subscriber.onCompleted()
+                            }
+                        } catch (t: Throwable) {
+                            runCatching { response.close() }
+                            if (!subscriber.isUnsubscribed) {
+                                subscriber.onError(t)
+                            }
+                        }
+                    }
+
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (!unsubscribed.get() && !subscriber.isUnsubscribed) {
+                            subscriber.onError(e)
+                        }
+                    }
+                },
+            )
         }
 
         override fun unsubscribe() {
-            call.cancel()
+            if (unsubscribed.compareAndSet(false, true)) {
+                runCatching { call.cancel() }
+            }
         }
 
-        override fun isUnsubscribed(): Boolean = call.isCanceled()
+        override fun isUnsubscribed(): Boolean = unsubscribed.get() || call.isCanceled()
     }
     subscriber.add(requestArbiter)
     subscriber.setProducer(requestArbiter)
@@ -89,18 +113,38 @@ fun Call.asObservableSuccess(): Observable<Response> = asObservable().doOnNext {
 fun Call.asObservableNoBackpressure(): Observable<Response> = asObservable()
 
 suspend fun <T> Observable<T>.awaitSingle(): T = suspendCancellableCoroutine { cont ->
+    val subRef = AtomicReference<Subscription?>(null)
+    val cancelled = AtomicBoolean(false)
+    cont.invokeOnCancellation {
+        cancelled.set(true)
+        subRef.getAndSet(null)?.unsubscribe()
+    }
     val sub = single().subscribe(
         object : Subscriber<T>() {
             override fun onCompleted() = Unit
             override fun onError(e: Throwable) {
                 if (cont.isActive) cont.resumeWithException(e)
             }
+
             override fun onNext(t: T) {
-                if (cont.isActive) cont.resume(t)
+                if (cont.isActive) {
+                    cont.resume(t) { _, value, _ ->
+                        if (value is Response) runCatching { value.close() }
+                    }
+                } else if (t is Response) {
+                    runCatching { t.close() }
+                }
             }
         },
     )
-    cont.invokeOnCancellation { sub.unsubscribe() }
+    if (cancelled.get()) {
+        sub.unsubscribe()
+    } else {
+        subRef.set(sub)
+        if (cancelled.get()) {
+            subRef.getAndSet(null)?.unsubscribe()
+        }
+    }
 }
 
 class HttpException(val code: Int) : IllegalStateException("HTTP error $code")

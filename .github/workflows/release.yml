@@ -25,34 +25,43 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Verify & Decode Release Keystore
+      - name: Verify Tag Matches versionName
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          APP_VER="$(grep -E 'versionName\s*=\s*"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')"
+          if [ "$TAG_VER" != "$APP_VER" ]; then
+            echo "::error::Git tag (${GITHUB_REF_NAME}) does not match app/build.gradle.kts versionName (${APP_VER})!"
+            exit 1
+          fi
+          echo "Verified release tag ${GITHUB_REF_NAME} == versionName ${APP_VER}"
+
+      - name: Verify & Decode Release Keystore + OAuth Secrets
         shell: bash
         env:
           KEYSTORE_B64: ${{ secrets.ANINYA_KEYSTORE_BASE64 }}
           KEYSTORE_PASS: ${{ secrets.ANINYA_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANINYA_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.ANINYA_KEY_PASSWORD }}
+          SHIKIMORI_CLIENT_ID: ${{ secrets.SHIKIMORI_CLIENT_ID }}
+          SHIKIMORI_CLIENT_SECRET: ${{ secrets.SHIKIMORI_CLIENT_SECRET }}
+          ANILIST_CLIENT_ID: ${{ secrets.ANILIST_CLIENT_ID }}
+          MAL_CLIENT_ID: ${{ secrets.MAL_CLIENT_ID }}
         run: |
           if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
             echo "::error::Missing signing secrets (ANINYA_KEYSTORE_BASE64 / PASSWORD / ALIAS / KEY_PASSWORD). Refusing to publish unsigned APKs."
             exit 1
           fi
+          if [ -z "$SHIKIMORI_CLIENT_ID" ] || [ -z "$SHIKIMORI_CLIENT_SECRET" ] || [ -z "$ANILIST_CLIENT_ID" ] || [ -z "$MAL_CLIENT_ID" ]; then
+            echo "::error::Missing OAuth secrets (SHIKIMORI_CLIENT_ID / SHIKIMORI_CLIENT_SECRET / ANILIST_CLIENT_ID / MAL_CLIENT_ID). Refusing to build release without 1-click OAuth."
+            exit 1
+          fi
           echo "$KEYSTORE_B64" | base64 --decode > "${{ runner.temp }}/aninya-release.jks"
           echo "ANINYA_KEYSTORE_PATH=${{ runner.temp }}/aninya-release.jks" >> "$GITHUB_ENV"
 
-      - name: Run Unit Tests
-        run: >
-          ./gradlew
-          :core:common:testDebugUnitTest
-          :core:network:testDebugUnitTest
-          :core:player:testDebugUnitTest
-          :provider:api:testDebugUnitTest
-          :provider:aniyomi-bridge:testDebugUnitTest
-          :data:catalog:testDebugUnitTest
-          :data:skip:testDebugUnitTest
-          :data:tracker:testDebugUnitTest
-          :data:download:testDebugUnitTest
-          :app:testFullDebugUnitTest
+      - name: Run All Unit Tests
+        run: ./gradlew testDebugUnitTest :app:testFullDebugUnitTest
 
       - name: Build Full & Store Release APKs (R8 Minified)
         env:
@@ -69,7 +78,7 @@ jobs:
       - name: Package Signed APKs & Generate SHA256SUMS.txt
         shell: bash
         run: |
-          TAG="${GITHUB_REF_NAME:-v0.4.0}"
+          TAG="${GITHUB_REF_NAME:-v0.5.0}"
           mkdir -p release-assets
           COUNT=0
           for apk in app/build/outputs/apk/full/release/*.apk app/build/outputs/apk/store/release/*.apk; do

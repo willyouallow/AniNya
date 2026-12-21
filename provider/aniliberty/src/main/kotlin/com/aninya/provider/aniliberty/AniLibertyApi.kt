@@ -94,7 +94,7 @@ class AniLibertyApi @Inject constructor(
     }
 
     private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { cont ->
-        cont.invokeOnCancellation { cancel() }
+        cont.invokeOnCancellation { runCatching { cancel() } }
         enqueue(
             object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
@@ -102,7 +102,13 @@ class AniLibertyApi @Inject constructor(
                 }
 
                 override fun onResponse(call: Call, response: Response) {
-                    if (cont.isActive) cont.resume(response) else response.close()
+                    if (cont.isActive) {
+                        cont.resume(response) { _, value, _ ->
+                            runCatching { value.close() }
+                        }
+                    } else {
+                        runCatching { response.close() }
+                    }
                 }
             },
         )
@@ -282,18 +288,29 @@ class AniLibertyApi @Inject constructor(
             is AppResult.Success -> runCatching {
                 val dto = json.decodeFromString<AniLibertyReleaseDto>(res.data)
                 val anime = dto.toDomainAnime(origin)
-                // Избегаем коллизий дробных рекапов (6.5 -> 7): приоритет всегда у целых номеров серий.
-                val groupedByNumber = dto.episodes
+                // Пропускаем дробные спецвыпуски/рекапы (например 6.5), чтобы они не подменяли обычные серии (6 или 7).
+                val integerDtos = dto.episodes
+                    .filter { isIntegerOrdinal(it.ordinal) }
                     .sortedBy { it.ordinal }
-                    .groupBy { it.ordinal.roundToInt() }
-                val canonicalDtos = groupedByNumber.entries
-                    .sortedBy { it.key }
-                    .map { (_, group) ->
-                        group.minBy { ep -> abs(ep.ordinal - ep.ordinal.roundToInt()) }
+                    .distinctBy { it.ordinal.roundToInt() }
+
+                val episodes: List<Episode>
+                val streamsByEpisode: Map<Int, List<VideoStream>>
+                if (integerDtos.isNotEmpty()) {
+                    episodes = integerDtos.map { ep ->
+                        ep.toDomainEpisode(anime.id, origin, ep.ordinal.roundToInt(), isRecap = false)
                     }
-                val episodes = canonicalDtos.map { ep -> ep.toDomainEpisode(anime.id, origin) }
-                val streamsByEpisode = canonicalDtos.associate { ep ->
-                    ep.ordinal.roundToInt() to ep.toVideoStreams()
+                    streamsByEpisode = integerDtos.associate { ep ->
+                        ep.ordinal.roundToInt() to ep.toVideoStreams(origin)
+                    }
+                } else {
+                    val sortedSpecials = dto.episodes.sortedBy { it.ordinal }
+                    episodes = sortedSpecials.mapIndexed { index, ep ->
+                        ep.toDomainEpisode(anime.id, origin, index + 1, isRecap = true)
+                    }
+                    streamsByEpisode = sortedSpecials.mapIndexed { index, ep ->
+                        (index + 1) to ep.toVideoStreams(origin)
+                    }.toMap()
                 }
                 AniLibertyReleaseBundle(
                     anime = anime,
@@ -308,10 +325,14 @@ class AniLibertyApi @Inject constructor(
         }
     }
 
+    private fun isIntegerOrdinal(ordinal: Double): Boolean =
+        abs(ordinal - ordinal.roundToInt().toDouble()) < 1e-6
+
     private fun AniLibertyReleaseDto.toDomainAnime(origin: String): Anime {
         val canonicalId = "libria:$id"
         val bestScore = shikimori?.rating ?: mal?.rating ?: rating?.average
-        val airedCount = episodes.size.takeIf { it > 0 } ?: latestEpisode?.ordinal?.roundToInt()
+        val airedCount = episodes.count { isIntegerOrdinal(it.ordinal) }.takeIf { it > 0 }
+            ?: latestEpisode?.ordinal?.toInt()
         return Anime(
             id = canonicalId,
             shikimoriId = shikimori?.id,
@@ -342,9 +363,14 @@ class AniLibertyApi @Inject constructor(
         )
     }
 
-    private fun AniLibertyEpisodeDto.toDomainEpisode(animeId: String, origin: String): Episode = Episode(
+    private fun AniLibertyEpisodeDto.toDomainEpisode(
+        animeId: String,
+        origin: String,
+        episodeNumber: Int,
+        isRecap: Boolean = false,
+    ): Episode = Episode(
         animeId = animeId,
-        number = ordinal.roundToInt(),
+        number = episodeNumber,
         title = name?.takeIf { it.isNotBlank() },
         previewUrl = resolveMediaUrl(origin, preview?.bestPath()),
         durationSeconds = duration,
@@ -352,16 +378,17 @@ class AniLibertyApi @Inject constructor(
         openingEndSec = opening?.stop,
         endingStartSec = ending?.start,
         endingEndSec = ending?.stop,
+        isRecap = isRecap,
     )
 
-    private fun AniLibertyEpisodeDto.toVideoStreams(): List<VideoStream> = buildList {
-        hls1080?.takeIf { it.isNotBlank() }?.let {
+    private fun AniLibertyEpisodeDto.toVideoStreams(origin: String): List<VideoStream> = buildList {
+        resolveMediaUrl(origin, hls1080)?.let {
             add(VideoStream(url = it, quality = "1080p", providerId = PROVIDER_ID, voiceover = STUDIO_NAME))
         }
-        hls720?.takeIf { it.isNotBlank() }?.let {
+        resolveMediaUrl(origin, hls720)?.let {
             add(VideoStream(url = it, quality = "720p", providerId = PROVIDER_ID, voiceover = STUDIO_NAME))
         }
-        hls480?.takeIf { it.isNotBlank() }?.let {
+        resolveMediaUrl(origin, hls480)?.let {
             add(VideoStream(url = it, quality = "480p", providerId = PROVIDER_ID, voiceover = STUDIO_NAME))
         }
     }
@@ -379,6 +406,40 @@ class AniLibertyProvider @Inject constructor(
     override val id: String = AniLibertyApi.PROVIDER_ID
     override val displayName: String = AniLibertyApi.STUDIO_NAME
     override val isBuiltIn: Boolean = true
+
+    private data class CachedRelease(
+        val bundle: AniLibertyReleaseBundle,
+        val cachedAtMs: Long,
+    )
+
+    private val releaseCache = java.util.concurrent.ConcurrentHashMap<Long, CachedRelease>()
+
+    private suspend fun getReleaseCached(releaseId: Long): AppResult<AniLibertyReleaseBundle> {
+        val now = System.currentTimeMillis()
+        releaseCache[releaseId]?.let { entry ->
+            if (now - entry.cachedAtMs <= RELEASE_CACHE_TTL_MS) {
+                return AppResult.Success(entry.bundle)
+            }
+            releaseCache.remove(releaseId)
+        }
+        return when (val res = api.getReleaseDetails(releaseId)) {
+            is AppResult.Error -> res
+            is AppResult.Success -> {
+                if (releaseCache.size >= MAX_CACHE_ENTRIES) {
+                    val expiredKeys = releaseCache.entries
+                        .filter { now - it.value.cachedAtMs > RELEASE_CACHE_TTL_MS }
+                        .map { it.key }
+                    if (expiredKeys.isNotEmpty()) {
+                        expiredKeys.forEach { releaseCache.remove(it) }
+                    } else {
+                        releaseCache.clear()
+                    }
+                }
+                releaseCache[releaseId] = CachedRelease(res.data, now)
+                res
+            }
+        }
+    }
 
     override suspend fun search(query: String): AppResult<List<ProviderSearchHit>> =
         when (val res = api.searchReleases(query)) {
@@ -399,7 +460,7 @@ class AniLibertyProvider @Inject constructor(
     override suspend fun getVoiceovers(remoteIdOrUrl: String): AppResult<List<VoiceoverOption>> {
         val releaseId = remoteIdOrUrl.toLongOrNull()
             ?: return AppResult.Error(AppError.Parsing("Некорректный ID релиза AniLiberty: $remoteIdOrUrl"))
-        return when (val res = api.getReleaseDetails(releaseId)) {
+        return when (val res = getReleaseCached(releaseId)) {
             is AppResult.Error -> res
             is AppResult.Success -> AppResult.Success(
                 listOf(
@@ -409,6 +470,7 @@ class AniLibertyProvider @Inject constructor(
                         rawLabel = AniLibertyApi.STUDIO_NAME,
                         isSubtitles = false,
                         episodesCount = res.data.episodes.size,
+                        maxEpisodeNumber = res.data.episodes.maxOfOrNull { it.number } ?: 0,
                     ),
                 ),
             )
@@ -422,7 +484,7 @@ class AniLibertyProvider @Inject constructor(
     ): AppResult<List<Episode>> {
         val releaseId = remoteIdOrUrl.toLongOrNull()
             ?: return AppResult.Error(AppError.Parsing("Некорректный ID релиза AniLiberty: $remoteIdOrUrl"))
-        return when (val res = api.getReleaseDetails(releaseId)) {
+        return when (val res = getReleaseCached(releaseId)) {
             is AppResult.Error -> res
             is AppResult.Success -> AppResult.Success(res.data.episodes.map { it.copy(animeId = animeId) })
         }
@@ -435,9 +497,14 @@ class AniLibertyProvider @Inject constructor(
     ): AppResult<List<VideoStream>> {
         val releaseId = remoteIdOrUrl.toLongOrNull()
             ?: return AppResult.Error(AppError.Parsing("Некорректный ID релиза AniLiberty: $remoteIdOrUrl"))
-        return when (val res = api.getReleaseDetails(releaseId)) {
+        return when (val res = getReleaseCached(releaseId)) {
             is AppResult.Error -> res
             is AppResult.Success -> AppResult.Success(res.data.streamsByEpisode[episodeNumber].orEmpty())
         }
+    }
+
+    companion object {
+        private const val RELEASE_CACHE_TTL_MS = 2 * 60_000L
+        private const val MAX_CACHE_ENTRIES = 40
     }
 }

@@ -17,13 +17,13 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.system.measureTimeMillis
 
@@ -42,12 +42,14 @@ class MirrorConfigManager @Inject constructor(
         settingsRepository.networkSettings.first().mirrors
 
     suspend fun refreshFromRemote(remoteUrl: String): AppResult<MirrorConfig> = withContext(ioDispatcher) {
-        if (remoteUrl.isBlank()) {
-            return@withContext AppResult.Error(AppError.Network("URL удалённого конфига зеркал не задан"))
+        val cleanUrl = remoteUrl.trim()
+        val parsedRemote = cleanUrl.toHttpUrlOrNull()
+        if (parsedRemote == null || !parsedRemote.isHttps) {
+            return@withContext AppResult.Error(AppError.Network("URL удалённого конфига зеркал должен использовать HTTPS"))
         }
         try {
             val request = Request.Builder()
-                .url(remoteUrl.trim())
+                .url(parsedRemote)
                 .header("Accept", "application/json")
                 .build()
             okHttpClient.newCall(request).awaitResponse().use { response ->
@@ -55,10 +57,10 @@ class MirrorConfigManager @Inject constructor(
                     return@withContext AppResult.Error(AppError.Network("HTTP ${response.code} при загрузке зеркал"))
                 }
                 val body = response.body.string()
-                val parsed = json.decodeFromString<MirrorConfig>(body)
-                    .copy(remoteConfigUrl = remoteUrl.trim(), updatedAt = System.currentTimeMillis())
-                settingsRepository.setMirrorConfig(parsed)
-                AppResult.Success(parsed)
+                val raw = json.decodeFromString<MirrorConfig>(body)
+                val validated = sanitizeMirrors(raw, cleanUrl)
+                settingsRepository.setMirrorConfig(validated)
+                AppResult.Success(validated)
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -68,15 +70,48 @@ class MirrorConfigManager @Inject constructor(
     }
 
     /**
+     * Защищает OAuth-токены от утечки через подменённый удалённый манифест:
+     * принимает только HTTPS-URL и разрешённые домены Shikimori / AniList / AniLiberty.
+     */
+    private fun sanitizeMirrors(candidate: MirrorConfig, remoteUrl: String): MirrorConfig {
+        val defaults = MirrorConfig()
+        fun isAllowedHttps(url: String, allowedSuffixes: List<String>): Boolean {
+            val parsed = url.trim().toHttpUrlOrNull() ?: return false
+            if (!parsed.isHttps) return false
+            val host = parsed.host.lowercase()
+            return allowedSuffixes.any { suffix -> host == suffix || host.endsWith(".$suffix") }
+        }
+        val safeShiki = candidate.shikimoriMirrors
+            .map { it.trim().trimEnd('/') }
+            .filter { isAllowedHttps(it, ALLOWED_SHIKIMORI_DOMAINS) }
+            .distinct()
+            .ifEmpty { defaults.shikimoriMirrors }
+        val safeLibria = candidate.anilibertyBaseUrl.trim().takeIf {
+            isAllowedHttps(it, ALLOWED_ANILIBERTY_DOMAINS)
+        } ?: defaults.anilibertyBaseUrl
+        val safeAniList = candidate.anilistGraphQlUrl.trim().takeIf {
+            isAllowedHttps(it, ALLOWED_ANILIST_DOMAINS)
+        } ?: defaults.anilistGraphQlUrl
+        return candidate.copy(
+            anilibertyBaseUrl = safeLibria,
+            shikimoriMirrors = safeShiki,
+            anilistGraphQlUrl = safeAniList,
+            remoteConfigUrl = remoteUrl,
+            updatedAt = System.currentTimeMillis(),
+        )
+    }
+
+    /**
      * Параллельно проверяет доступность ключевых хостов через настроенный OkHttpClient (DoH + прокси).
      */
     suspend fun probeAllMirrors(): List<MirrorProbeResult> = withContext(ioDispatcher) {
         val mirrors = getCurrentMirrors()
         val targets = buildList {
-            add("AniLiberty API" to "${mirrors.anilibertyBaseUrl.trimEnd('/')}/anime/releases/latest?limit=1")
-            mirrors.shikimoriMirrors.forEachIndexed { idx, base ->
-                val label = if (idx == 0) "Shikimori (основной)" else "Shikimori (зеркало)"
-                add(label to "${base.trimEnd('/')}/api/animes?limit=1")
+            val libriaHost = mirrors.anilibertyBaseUrl.toHttpUrlOrNull()?.host ?: "aniliberty"
+            add("AniLiberty ($libriaHost)" to "${mirrors.anilibertyBaseUrl.trimEnd('/')}/anime/releases/latest?limit=1")
+            mirrors.shikimoriMirrors.forEach { base ->
+                val host = base.toHttpUrlOrNull()?.host ?: base
+                add("Shikimori ($host)" to "${base.trimEnd('/')}/api/animes?limit=1")
             }
             add("AniList GraphQL" to mirrors.anilistGraphQlUrl)
         }
@@ -97,7 +132,7 @@ class MirrorConfigManager @Inject constructor(
                 val request = Request.Builder()
                     .url(url)
                     .head()
-                    .header("User-Agent", "AniNya-Android/0.4")
+                    .header("User-Agent", "AniNya-Android/0.5")
                     .build()
                 okHttpClient.newCall(request).awaitResponse().use { resp ->
                     code = resp.code
@@ -132,6 +167,7 @@ class MirrorConfigManager @Inject constructor(
         )
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { cont ->
         cont.invokeOnCancellation { cancel() }
         enqueue(
@@ -141,9 +177,19 @@ class MirrorConfigManager @Inject constructor(
                 }
 
                 override fun onResponse(call: Call, response: Response) {
-                    if (cont.isActive) cont.resume(response) else response.close()
+                    if (cont.isActive) {
+                        cont.resume(response) { _, _, _ -> response.close() }
+                    } else {
+                        response.close()
+                    }
                 }
             },
         )
+    }
+
+    companion object {
+        private val ALLOWED_SHIKIMORI_DOMAINS = listOf("shikimori.io", "shikimori.one", "shikimori.rip", "shikimori.me", "shiki.one")
+        private val ALLOWED_ANILIBERTY_DOMAINS = listOf("aniliberty.top", "anilibria.top", "anilibria.tv", "anilibria.wtf")
+        private val ALLOWED_ANILIST_DOMAINS = listOf("anilist.co")
     }
 }

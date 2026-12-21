@@ -21,6 +21,7 @@ data class AnimeCharacterItem(
     val imageUrl: String? = null,
     val seiyuuName: String? = null,
     val seiyuuImageUrl: String? = null,
+    val seiyuuId: Long? = null,
 )
 
 data class EpisodePreviewInfo(
@@ -40,6 +41,7 @@ data class AnimeRichExtras(
     val characters: List<AnimeCharacterItem> = emptyList(),
     val screenshots: List<String> = emptyList(),
     val episodePreviews: List<EpisodePreviewInfo> = emptyList(),
+    val jikanEpisodes: Map<Int, JikanEpisodeMeta> = emptyMap(),
 )
 
 data class PersonalRecommendations(

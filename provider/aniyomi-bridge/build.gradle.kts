@@ -6,12 +6,17 @@ plugins {
 
 android {
     namespace = "com.aninya.provider.aniyomi"
+
+    defaultConfig {
+        consumerProguardFiles("consumer-rules.pro")
+    }
 }
 
 dependencies {
     api(projects.core.common)
     api(projects.core.model)
     api(projects.provider.api)
+    implementation(projects.core.database)
     implementation(projects.core.datastore)
     implementation(projects.core.network)
 

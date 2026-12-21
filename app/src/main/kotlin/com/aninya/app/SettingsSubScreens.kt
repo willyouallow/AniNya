@@ -1,6 +1,10 @@
 package com.aninya.app
 
+import android.app.KeyguardManager
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -15,11 +19,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
@@ -33,24 +39,57 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aninya.core.designsystem.theme.AniNyaTokens
 import com.aninya.core.model.Anime4kPreset
 import com.aninya.core.model.DohProvider
 import com.aninya.core.model.ProxyConfig
 import com.aninya.core.model.ProxyType
+import com.aninya.core.model.ThemePalette
+import java.net.URI
+import kotlin.math.roundToInt
+
+private fun paletteSwatchColor(palette: ThemePalette): Color = when (palette) {
+    ThemePalette.LAVENDER -> Color(0xFFC4B5FD)
+    ThemePalette.SAKURA -> Color(0xFFF9A8D4)
+    ThemePalette.CATPPUCCIN -> Color(0xFFCBA6F7)
+    ThemePalette.NORD -> Color(0xFF88C0D0)
+    ThemePalette.CRIMSON -> Color(0xFFFDA4AF)
+}
+
+private fun isValidHttpsDohUrl(raw: String): Boolean {
+    val trimmed = raw.trim()
+    if (!trimmed.startsWith("https://", ignoreCase = true) || trimmed.length > 512) {
+        return false
+    }
+    return runCatching {
+        val uri = URI(trimmed)
+        uri.scheme.equals("https", ignoreCase = true) &&
+            !uri.host.isNullOrBlank() &&
+            uri.host.contains('.') &&
+            !trimmed.any { it.isWhitespace() }
+    }.getOrDefault(false)
+}
 
 @Composable
 private fun SettingsSubScreenScaffold(
@@ -88,27 +127,74 @@ private fun SettingsSubScreenScaffold(
     }
 }
 
+@Composable
+private fun SettingsToggleRow(
+    title: String,
+    subtitle: String? = null,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.bodyMedium)
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AppearancePlayerSettingsScreen(
     state: AppShellUiState,
     onBack: () -> Unit,
     onToggleOled: (Boolean) -> Unit,
+    onToggleTrueAmoledBlack: (Boolean) -> Unit,
+    onSelectThemePalette: (ThemePalette) -> Unit,
     onToggleDynamicPoster: (Boolean) -> Unit,
     onSelectAnime4k: (Anime4kPreset) -> Unit,
+    onToggleDeband: (Boolean) -> Unit,
+    onSetAudioBoostPercent: (Int) -> Unit,
+    onToggleNightAudioMode: (Boolean) -> Unit,
+    onToggleBackgroundAudio: (Boolean) -> Unit,
+    onToggleHideFillers: (Boolean) -> Unit,
     onToggleAutoSkipOpening: (Boolean) -> Unit,
     onToggleAutoSkipEnding: (Boolean) -> Unit,
     onToggleAntiSpoiler: (Boolean) -> Unit = {},
     onSetWatchedThreshold: (Int) -> Unit = {},
+    onToggleIncognitoMode: (Boolean) -> Unit = {},
+    onToggleAppLock: (Boolean) -> Unit = {},
+    onToggleHideRecentPreview: (Boolean) -> Unit = {},
 ) {
     val prefs = state.userPreferences
+    val context = LocalContext.current
+    val isDeviceSecure = remember(context) {
+        runCatching {
+            context.getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
+        }.getOrDefault(false)
+    }
+
     SettingsSubScreenScaffold(title = "Оформление и плеер", onBack = onBack) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            item {
+            item(key = "appearance") {
                 Card(
                     shape = RoundedCornerShape(20.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -117,57 +203,69 @@ internal fun AppearancePlayerSettingsScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Text("Внешний вид", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                        Text(
+                            "Внешний вид",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        )
+                        Text(
+                            text = "Цветовая палитра акцентов",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Чистая OLED-тема (#09090D)", style = MaterialTheme.typography.bodyMedium)
-                                Text(
-                                    "Глубокий чёрный фон для AMOLED-экранов",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            ThemePalette.entries.forEach { palette ->
+                                val swatch = paletteSwatchColor(palette)
+                                FilterChip(
+                                    selected = prefs.themePalette == palette,
+                                    onClick = { onSelectThemePalette(palette) },
+                                    leadingIcon = {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(12.dp)
+                                                .clip(CircleShape)
+                                                .background(swatch)
+                                                .border(
+                                                    width = 1.dp,
+                                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f),
+                                                    shape = CircleShape,
+                                                ),
+                                        )
+                                    },
+                                    label = { Text(palette.displayName) },
                                 )
                             }
-                            Switch(checked = prefs.oledDarkMode, onCheckedChange = onToggleOled)
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Динамические цвета от постера", style = MaterialTheme.typography.bodyMedium)
-                                Text(
-                                    "Акценты карточки тайтла подстраиваются под обложку",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Switch(checked = prefs.dynamicPosterTheme, onCheckedChange = onToggleDynamicPoster)
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Анти-спойлер режим", style = MaterialTheme.typography.bodyMedium)
-                                Text(
-                                    "Скрывать названия и превью ещё не просмотренных серий",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Switch(checked = prefs.antiSpoilerMode, onCheckedChange = onToggleAntiSpoiler)
-                        }
+                        SettingsToggleRow(
+                            title = "Тёмная OLED-тема (#09090D)",
+                            subtitle = "Глубокий тёмный фон для комфортного просмотра",
+                            checked = prefs.oledDarkMode,
+                            onCheckedChange = onToggleOled,
+                        )
+                        SettingsToggleRow(
+                            title = "True #000000 AMOLED",
+                            subtitle = "Абсолютно чёрный фон #000000 для максимальной экономии OLED",
+                            checked = prefs.trueAmoledBlack && prefs.oledDarkMode,
+                            onCheckedChange = onToggleTrueAmoledBlack,
+                        )
+                        SettingsToggleRow(
+                            title = "Динамические цвета от постера",
+                            subtitle = "Акценты карточки тайтла подстраиваются под обложку",
+                            checked = prefs.dynamicPosterTheme,
+                            onCheckedChange = onToggleDynamicPoster,
+                        )
+                        SettingsToggleRow(
+                            title = "Анти-спойлер режим",
+                            subtitle = "Скрывать названия и превью ещё не просмотренных серий",
+                            checked = prefs.antiSpoilerMode,
+                            onCheckedChange = onToggleAntiSpoiler,
+                        )
                     }
                 }
             }
 
-            item {
+            item(key = "privacy") {
                 Card(
                     shape = RoundedCornerShape(20.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -176,7 +274,60 @@ internal fun AppearancePlayerSettingsScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Text("Плеер libmpv и Anime4K v4", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                "Приватность и безопасность",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            )
+                        }
+                        SettingsToggleRow(
+                            title = "Режим Инкогнито",
+                            subtitle = "Не сохранять историю просмотров и локальный прогресс серий",
+                            checked = prefs.incognitoMode,
+                            onCheckedChange = onToggleIncognitoMode,
+                        )
+                        SettingsToggleRow(
+                            title = "Блокировка приложения (PIN/Биометрия)",
+                            subtitle = if (isDeviceSecure) {
+                                "Запрашивать системный PIN, графический ключ или биометрию при запуске и возврате"
+                            } else {
+                                "На устройстве не задан экран блокировки — защита активируется после настройки PIN/биометрии в системе"
+                            },
+                            checked = prefs.appLockEnabled,
+                            onCheckedChange = onToggleAppLock,
+                        )
+                        SettingsToggleRow(
+                            title = "Скрывать экран в Недавних (FLAG_SECURE)",
+                            subtitle = "Скрывает содержимое AniNya в списке недавних приложений и блокирует скриншоты",
+                            checked = prefs.hideRecentPreview,
+                            onCheckedChange = onToggleHideRecentPreview,
+                        )
+                    }
+                }
+            }
+
+            item(key = "player") {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            "Плеер libmpv и Anime4K v4",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        )
                         Text(
                             text = "Пресет GLSL-шейдеров по умолчанию (можно менять на лету во время просмотра)",
                             style = MaterialTheme.typography.bodySmall,
@@ -194,22 +345,65 @@ internal fun AppearancePlayerSettingsScreen(
                                 )
                             }
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text("Автопропуск опенингов (OP)", style = MaterialTheme.typography.bodyMedium)
-                            Switch(checked = prefs.autoSkipOpening, onCheckedChange = onToggleAutoSkipOpening)
+                        SettingsToggleRow(
+                            title = "Дебандинг (Deband)",
+                            subtitle = "Убирает ступеньки градиентов в тёмных сценах (libmpv)",
+                            checked = prefs.debandEnabled,
+                            onCheckedChange = onToggleDeband,
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("Усиление звука (Audio Boost)", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    text = "${prefs.audioBoostPercent}%",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            Slider(
+                                value = prefs.audioBoostPercent.coerceIn(100, 200).toFloat(),
+                                onValueChange = { raw ->
+                                    val snapped = ((raw / 10f).roundToInt() * 10).coerceIn(100, 200)
+                                    if (snapped != prefs.audioBoostPercent) {
+                                        onSetAudioBoostPercent(snapped)
+                                    }
+                                },
+                                valueRange = 100f..200f,
+                                steps = 9,
+                            )
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text("Автопропуск эндингов (ED)", style = MaterialTheme.typography.bodyMedium)
-                            Switch(checked = prefs.autoSkipEnding, onCheckedChange = onToggleAutoSkipEnding)
-                        }
+                        SettingsToggleRow(
+                            title = "Ночной режим звука (Night Audio)",
+                            subtitle = "Компрессия динамического диапазона: речь громче, взрывы тише",
+                            checked = prefs.nightAudioMode,
+                            onCheckedChange = onToggleNightAudioMode,
+                        )
+                        SettingsToggleRow(
+                            title = "Фоновый звук (Background Audio)",
+                            subtitle = "Продолжать воспроизведение аудио при сворачивании плеера",
+                            checked = prefs.backgroundAudioEnabled,
+                            onCheckedChange = onToggleBackgroundAudio,
+                        )
+                        SettingsToggleRow(
+                            title = "Скрывать филлеры",
+                            subtitle = "Отфильтровывать филлерные эпизоды в списке серий по умолчанию",
+                            checked = prefs.hideFillers,
+                            onCheckedChange = onToggleHideFillers,
+                        )
+                        SettingsToggleRow(
+                            title = "Автопропуск опенингов (OP)",
+                            checked = prefs.autoSkipOpening,
+                            onCheckedChange = onToggleAutoSkipOpening,
+                        )
+                        SettingsToggleRow(
+                            title = "Автопропуск эндингов (ED)",
+                            checked = prefs.autoSkipEnding,
+                            onCheckedChange = onToggleAutoSkipEnding,
+                        )
                         Text(
                             text = "Порог авто-отметки серии просмотренной: ${prefs.markWatchedThresholdPercent}%",
                             style = MaterialTheme.typography.bodyMedium,
@@ -243,7 +437,15 @@ internal fun NetworkSettingsScreen(
     onProbeMirrors: () -> Unit,
 ) {
     val net = state.networkSettings
-    var customDohUrl by rememberSaveable(net.customDohUrl) { mutableStateOf(net.customDohUrl) }
+    var customDohUrl by rememberSaveable { mutableStateOf(net.customDohUrl) }
+    LaunchedEffect(net.customDohUrl) {
+        if (customDohUrl.isBlank() && net.customDohUrl.isNotBlank()) {
+            customDohUrl = net.customDohUrl
+        }
+    }
+    val customDohValid = isValidHttpsDohUrl(customDohUrl)
+    val showCustomDohError = customDohUrl.isNotBlank() && !customDohValid
+
     var proxyType by rememberSaveable(net.proxy.type) { mutableStateOf(net.proxy.type) }
     var proxyHost by rememberSaveable(net.proxy.host) { mutableStateOf(net.proxy.host) }
     var proxyPort by rememberSaveable(net.proxy.port) { mutableStateOf(net.proxy.port.toString()) }
@@ -293,8 +495,17 @@ internal fun NetworkSettingsScreen(
 
                         if (state.mirrorProbeResults.isEmpty()) {
                             Text(
-                                text = "Проверьте доступность AniLiberty, Shikimori (.io / .rip / .one) и AniList через текущие DoH и прокси.",
+                                text = "Проверьте доступность зеркал через текущие DoH и прокси:",
                                 style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = buildString {
+                                    appendLine("• AniLiberty: ${net.mirrors.anilibertyBaseUrl}")
+                                    appendLine("• Shikimori: ${net.mirrors.shikimoriMirrors.joinToString(", ")}")
+                                    append("• AniList: ${net.mirrors.anilistGraphQlUrl}")
+                                },
+                                style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         } else {
@@ -310,8 +521,19 @@ internal fun NetworkSettingsScreen(
                                         tint = if (res.reachable) AniNyaTokens.SuccessGreen else AniNyaTokens.ErrorRed,
                                         modifier = Modifier.size(18.dp),
                                     )
-                                    Column {
-                                        Text(res.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = res.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                        Text(
+                                            text = res.url,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
                                         Text(
                                             text = if (res.reachable) "HTTP ${res.statusCode} · ${res.latencyMs} мс" else (res.error ?: "Недоступно"),
                                             style = MaterialTheme.typography.labelSmall,
@@ -343,10 +565,13 @@ internal fun NetworkSettingsScreen(
                                 FilterChip(
                                     selected = net.dohProvider == provider,
                                     onClick = {
-                                        onSelectDoh(
-                                            provider,
-                                            if (provider == DohProvider.CUSTOM) customDohUrl else "",
-                                        )
+                                        // Сохраняем введённый customDohUrl при переключении между пресетами.
+                                        val preservedCustom = if (customDohValid) {
+                                            customDohUrl.trim()
+                                        } else {
+                                            net.customDohUrl
+                                        }
+                                        onSelectDoh(provider, preservedCustom)
                                     },
                                     label = { Text(provider.displayName) },
                                 )
@@ -359,11 +584,21 @@ internal fun NetworkSettingsScreen(
                                 label = { Text("HTTPS URL DoH-сервера") },
                                 placeholder = { Text("https://dns.google/dns-query") },
                                 singleLine = true,
+                                isError = showCustomDohError,
+                                supportingText = {
+                                    Text(
+                                        text = if (showCustomDohError) {
+                                            "URL должен начинаться с https:// и содержать корректный домен"
+                                        } else {
+                                            "Например: https://dns.google/dns-query"
+                                        },
+                                    )
+                                },
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             Button(
                                 onClick = { onSelectDoh(DohProvider.CUSTOM, customDohUrl.trim()) },
-                                enabled = customDohUrl.trim().startsWith("https://"),
+                                enabled = customDohValid,
                                 shape = RoundedCornerShape(999.dp),
                             ) {
                                 Text("Сохранить DoH URL")
@@ -472,6 +707,7 @@ internal fun AboutUpdatesScreen(
     onBack: () -> Unit,
     onCheckForUpdates: (String?) -> Unit,
     onInstallUpdate: () -> Unit,
+    onCancelUpdateDownload: () -> Unit = {},
     onReopenOnboarding: () -> Unit = {},
 ) {
     val prefs = state.userPreferences
@@ -501,7 +737,10 @@ internal fun AboutUpdatesScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("AniNya v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                                Text(
+                                    "AniNya v${BuildConfig.VERSION_NAME}",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                )
                                 Text(
                                     text = "Сборка: ${if (BuildConfig.HAS_EXTENSIONS) "full (GitHub)" else "store (F-Droid / RuStore)"} · Build ${BuildConfig.VERSION_CODE}",
                                     style = MaterialTheme.typography.bodySmall,
@@ -523,7 +762,10 @@ internal fun AboutUpdatesScreen(
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 Button(
                                     onClick = { onCheckForUpdates(updateRepoInput) },
                                     enabled = !updater.isChecking && !updater.isDownloading,
@@ -540,13 +782,19 @@ internal fun AboutUpdatesScreen(
                                     Text("Проверить обновления")
                                 }
 
-                                if (updater.availableUpdate != null) {
+                                if (updater.availableUpdate != null && !updater.isDownloading) {
                                     Button(
                                         onClick = onInstallUpdate,
-                                        enabled = !updater.isDownloading,
+                                        enabled = !updater.availableUpdate.expectedSha256.isNullOrBlank(),
                                         shape = RoundedCornerShape(999.dp),
                                     ) {
                                         Text("Установить ${updater.availableUpdate.versionTag}")
+                                    }
+                                }
+
+                                if (updater.isDownloading) {
+                                    TextButton(onClick = onCancelUpdateDownload) {
+                                        Text("Отменить")
                                     }
                                 }
                             }
@@ -569,9 +817,9 @@ internal fun AboutUpdatesScreen(
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.primary,
                                 )
-                                if (info.changelog.isNotBlank()) {
+                                if (info.releaseNotes.isNotBlank()) {
                                     Text(
-                                        text = info.changelog.take(400),
+                                        text = "Что нового:\n${info.releaseNotes.take(800)}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -605,7 +853,10 @@ internal fun AboutUpdatesScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("Лицензии и стек", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
+                        Text(
+                            "Лицензии и стек",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        )
                         Text(
                             text = "• AniNya — GNU GPL-3.0 (open-source)\n• Плеер — libmpv (16 KB aligned)\n• Апскейл — Anime4K v4 (MIT)\n• Каталог — Shikimori GraphQL, AniLiberty API, AniList, trace.moe",
                             style = MaterialTheme.typography.bodySmall,

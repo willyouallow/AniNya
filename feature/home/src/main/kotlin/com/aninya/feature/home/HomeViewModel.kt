@@ -9,10 +9,12 @@ import com.aninya.core.model.AnimeStatus
 import com.aninya.core.model.CatalogFilter
 import com.aninya.core.model.CatalogSort
 import com.aninya.core.model.CatalogSourceMode
+import com.aninya.core.model.WatchStatus
 import com.aninya.data.catalog.CatalogRepository
 import com.aninya.data.catalog.ContinueWatchingItem
 import com.aninya.data.catalog.PersonalRecommendations
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,8 +32,10 @@ data class HomeUiState(
     val isRefreshing: Boolean = false,
     val isPickingRandom: Boolean = false,
     val error: String? = null,
+    val snackbarMessage: String? = null,
     val heroItems: List<Anime> = emptyList(),
     val continueWatching: List<ContinueWatchingItem> = emptyList(),
+    val offlineCached: List<Anime> = emptyList(),
     val airingToday: List<Anime> = emptyList(),
     val recommendations: PersonalRecommendations = PersonalRecommendations(null, emptyList()),
     val popularOngoing: List<Anime> = emptyList(),
@@ -45,6 +49,8 @@ private data class HomeFeedData(
     val isRefreshing: Boolean = false,
     val isPickingRandom: Boolean = false,
     val error: String? = null,
+    val snackbarMessage: String? = null,
+    val offlineCached: List<Anime> = emptyList(),
     val airingToday: List<Anime> = emptyList(),
     val recommendations: PersonalRecommendations = PersonalRecommendations(null, emptyList()),
     val popularOngoing: List<Anime> = emptyList(),
@@ -59,6 +65,7 @@ class HomeViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val feedState = MutableStateFlow(HomeFeedData())
+    private var refreshJob: Job? = null
 
     val uiState: StateFlow<HomeUiState> = combine(
         feedState,
@@ -74,8 +81,10 @@ class HomeViewModel @Inject constructor(
             isRefreshing = feed.isRefreshing,
             isPickingRandom = feed.isPickingRandom,
             error = feed.error,
+            snackbarMessage = feed.snackbarMessage,
             heroItems = heroes,
             continueWatching = continueList,
+            offlineCached = feed.offlineCached,
             airingToday = feed.airingToday,
             recommendations = feed.recommendations,
             popularOngoing = feed.popularOngoing,
@@ -94,7 +103,8 @@ class HomeViewModel @Inject constructor(
     }
 
     fun refresh(isPullRefresh: Boolean = true) {
-        viewModelScope.launch {
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
             feedState.update {
                 it.copy(
                     isLoading = !isPullRefresh && it.popularOngoing.isEmpty() && it.latestReleases.isEmpty(),
@@ -105,6 +115,9 @@ class HomeViewModel @Inject constructor(
 
             val todayDay = LocalDate.now().dayOfWeek.value
             coroutineScope {
+                val cachedDeferred = async {
+                    runCatching { catalogRepository.loadOfflineCachedAnimes(limit = 20) }.getOrDefault(emptyList())
+                }
                 val ongoingDeferred = async {
                     catalogRepository.loadCatalog(
                         filter = CatalogFilter(
@@ -145,6 +158,7 @@ class HomeViewModel @Inject constructor(
                         .getOrDefault(PersonalRecommendations(null, emptyList()))
                 }
 
+                val cachedList = cachedDeferred.await()
                 val ongoingRes = ongoingDeferred.await()
                 val topRes = topRatedDeferred.await()
                 val moviesRes = moviesDeferred.await()
@@ -169,12 +183,13 @@ class HomeViewModel @Inject constructor(
                         isLoading = false,
                         isRefreshing = false,
                         error = firstError,
+                        offlineCached = cachedList,
                         airingToday = todayList,
                         recommendations = recs,
-                        popularOngoing = ongoingList,
-                        topRated = topList,
-                        popularMovies = moviesList,
-                        latestReleases = latestList,
+                        popularOngoing = ongoingList.ifEmpty { it.popularOngoing },
+                        topRated = topList.ifEmpty { it.topRated },
+                        popularMovies = moviesList.ifEmpty { it.popularMovies },
+                        latestReleases = latestList.ifEmpty { it.latestReleases },
                     )
                 }
             }
@@ -185,11 +200,43 @@ class HomeViewModel @Inject constructor(
         if (feedState.value.isPickingRandom) return
         viewModelScope.launch {
             feedState.update { it.copy(isPickingRandom = true) }
-            val res = catalogRepository.loadRandomReleases(limit = 1)
-            feedState.update { it.copy(isPickingRandom = false) }
-            if (res is AppResult.Success) {
-                res.data.firstOrNull()?.let { onFound(it.id) }
+            when (val res = catalogRepository.loadRandomReleases(limit = 1)) {
+                is AppResult.Success -> {
+                    feedState.update { it.copy(isPickingRandom = false) }
+                    val hit = res.data.firstOrNull()
+                    if (hit != null) {
+                        onFound(hit.id)
+                    } else {
+                        feedState.update { it.copy(snackbarMessage = "Не удалось подобрать случайное аниме") }
+                    }
+                }
+                is AppResult.Error -> {
+                    feedState.update {
+                        it.copy(
+                            isPickingRandom = false,
+                            snackbarMessage = res.error.message.ifBlank { "Ошибка выбора случайного аниме" },
+                        )
+                    }
+                }
             }
         }
+    }
+
+    fun quickSetWatchStatus(anime: Anime, status: WatchStatus) {
+        viewModelScope.launch {
+            catalogRepository.setWatchStatus(anime = anime, status = status)
+            val label = when (status) {
+                WatchStatus.PLANNED -> "В планах"
+                WatchStatus.WATCHING -> "Смотрю"
+                WatchStatus.COMPLETED -> "Просмотрено"
+                WatchStatus.ON_HOLD -> "Отложено"
+                WatchStatus.DROPPED -> "Брошено"
+            }
+            feedState.update { it.copy(snackbarMessage = "«${anime.titleRu}» → $label") }
+        }
+    }
+
+    fun consumeSnackbar() {
+        feedState.update { it.copy(snackbarMessage = null) }
     }
 }

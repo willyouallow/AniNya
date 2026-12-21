@@ -55,6 +55,7 @@ import kotlinx.coroutines.launch
 fun OnboardingScreen(
     state: AppShellUiState,
     onToggleOled: (Boolean) -> Unit,
+    onToggleTrueAmoledBlack: (Boolean) -> Unit = {},
     onToggleDynamicPoster: (Boolean) -> Unit,
     onSelectAnime4k: (Anime4kPreset) -> Unit,
     onSelectDoh: (DohProvider) -> Unit,
@@ -145,14 +146,32 @@ fun OnboardingScreen(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text("OLED-чёрная тема", style = MaterialTheme.typography.titleSmall)
+                                            Text("Тёмная OLED-тема", style = MaterialTheme.typography.titleSmall)
                                             Text(
-                                                "Истинный чёрный фон #000000",
+                                                "Глубокий тёмный фон #09090D (можно сменить палитру в настройках)",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                         }
                                         Switch(checked = prefs.oledDarkMode, onCheckedChange = onToggleOled)
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("True #000000 AMOLED", style = MaterialTheme.typography.titleSmall)
+                                            Text(
+                                                "Абсолютно чёрный фон #000000 для OLED-экранов",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        Switch(
+                                            checked = prefs.trueAmoledBlack && prefs.oledDarkMode,
+                                            onCheckedChange = onToggleTrueAmoledBlack,
+                                        )
                                     }
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),

@@ -39,12 +39,19 @@ class PlayerMediaSessionController(
     private var hasAudioFocus = false
 
     @Volatile
+    private var isCurrentlyPlaying = false
+
+    @Volatile
+    private var wasPlayingBeforeFocusLoss = false
+
+    @Volatile
     private var pausedByTransientLoss = false
 
     private val becomingNoisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
                 pausedByTransientLoss = false
+                wasPlayingBeforeFocusLoss = false
                 onPause()
             }
         }
@@ -55,13 +62,17 @@ class PlayerMediaSessionController(
             AudioManager.AUDIOFOCUS_LOSS -> {
                 hasAudioFocus = false
                 pausedByTransientLoss = false
+                wasPlayingBeforeFocusLoss = false
                 onDuckChanged(false)
                 onPause()
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                pausedByTransientLoss = true
-                onDuckChanged(false)
-                onPause()
+                wasPlayingBeforeFocusLoss = isCurrentlyPlaying
+                if (wasPlayingBeforeFocusLoss) {
+                    pausedByTransientLoss = true
+                    onDuckChanged(false)
+                    onPause()
+                }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
                 onDuckChanged(true)
@@ -69,9 +80,16 @@ class PlayerMediaSessionController(
             AudioManager.AUDIOFOCUS_GAIN -> {
                 hasAudioFocus = true
                 onDuckChanged(false)
-                if (pausedByTransientLoss) {
+                if (pausedByTransientLoss && wasPlayingBeforeFocusLoss) {
                     pausedByTransientLoss = false
+                    wasPlayingBeforeFocusLoss = false
+                    if (!mediaSession.isActive && !released) {
+                        mediaSession.isActive = true
+                    }
                     onPlay()
+                } else {
+                    pausedByTransientLoss = false
+                    wasPlayingBeforeFocusLoss = false
                 }
             }
         }
@@ -92,12 +110,17 @@ class PlayerMediaSessionController(
         mediaSession.setCallback(
             object : MediaSession.Callback() {
                 override fun onPlay() {
-                    requestAudioFocus()
+                    if (released) return
+                    if (!requestAudioFocus()) return
+                    pausedByTransientLoss = false
+                    wasPlayingBeforeFocusLoss = false
+                    mediaSession.isActive = true
                     this@PlayerMediaSessionController.onPlay()
                 }
 
                 override fun onPause() {
                     pausedByTransientLoss = false
+                    wasPlayingBeforeFocusLoss = false
                     this@PlayerMediaSessionController.onPause()
                 }
 
@@ -114,24 +137,47 @@ class PlayerMediaSessionController(
                 }
             },
         )
-        mediaSession.isActive = true
         registerNoisyReceiver()
     }
 
     fun requestAudioFocus(): Boolean {
         if (released) return false
-        if (hasAudioFocus) return true
+        if (hasAudioFocus) {
+            if (!mediaSession.isActive) mediaSession.isActive = true
+            return true
+        }
         val granted = audioManager.requestAudioFocus(audioFocusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         hasAudioFocus = granted
+        if (granted && !mediaSession.isActive) {
+            mediaSession.isActive = true
+        }
         return granted
     }
 
-    fun abandonAudioFocus() {
-        if (!hasAudioFocus) return
+    fun abandonAudioFocus(force: Boolean = false) {
+        // Не освобождаем AudioFocus во время временной потери (звонок/уведомление),
+        // иначе система не доставит AUDIOFOCUS_GAIN для автовозобновления!
+        if (!force && pausedByTransientLoss) return
+        if (!hasAudioFocus && !force) return
         hasAudioFocus = false
         pausedByTransientLoss = false
+        wasPlayingBeforeFocusLoss = false
         onDuckChanged(false)
         runCatching { audioManager.abandonAudioFocusRequest(audioFocusRequest) }
+    }
+
+    fun onPlaybackStateChanged(isPlaying: Boolean) {
+        if (released) return
+        isCurrentlyPlaying = isPlaying
+        if (isPlaying) {
+            pausedByTransientLoss = false
+            wasPlayingBeforeFocusLoss = false
+            if (!requestAudioFocus()) {
+                onPause()
+            }
+        } else {
+            abandonAudioFocus(force = false)
+        }
     }
 
     fun updateMetadata(title: String, subtitle: String, durationMs: Long) {
@@ -150,8 +196,13 @@ class PlayerMediaSessionController(
         positionMs: Long,
         speed: Float,
         hasNext: Boolean,
+        hasPrevious: Boolean = true,
     ) {
         if (released) return
+        isCurrentlyPlaying = isPlaying
+        if (isPlaying && !mediaSession.isActive) {
+            mediaSession.isActive = true
+        }
         val state = when {
             isBuffering -> PlaybackState.STATE_BUFFERING
             isPlaying -> PlaybackState.STATE_PLAYING
@@ -160,8 +211,10 @@ class PlayerMediaSessionController(
         var actions = PlaybackState.ACTION_PLAY or
             PlaybackState.ACTION_PAUSE or
             PlaybackState.ACTION_PLAY_PAUSE or
-            PlaybackState.ACTION_SEEK_TO or
-            PlaybackState.ACTION_SKIP_TO_PREVIOUS
+            PlaybackState.ACTION_SEEK_TO
+        if (hasPrevious) {
+            actions = actions or PlaybackState.ACTION_SKIP_TO_PREVIOUS
+        }
         if (hasNext) {
             actions = actions or PlaybackState.ACTION_SKIP_TO_NEXT
         }
@@ -175,6 +228,8 @@ class PlayerMediaSessionController(
     fun release() {
         if (released) return
         released = true
+        pausedByTransientLoss = false
+        wasPlayingBeforeFocusLoss = false
         unregisterNoisyReceiver()
         runCatching { audioManager.abandonAudioFocusRequest(audioFocusRequest) }
         runCatching {

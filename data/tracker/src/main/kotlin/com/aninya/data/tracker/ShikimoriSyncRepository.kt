@@ -19,6 +19,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.time.Instant
 import java.time.OffsetDateTime
 import javax.inject.Inject
@@ -28,6 +32,8 @@ import javax.inject.Singleton
  * Офлайн-очередь и двусторонняя синхронизация с Shikimori:
  * - Все локальные изменения сначала пишутся в Room + `sync_queue` (zero-latency, с коалесцингом по animeId).
  * - При слиянии используется стратегия `max(localEpisodes, remoteEpisodes)` и `lastModifiedWins` для статуса/оценки.
+ * - Очередь выгружается пакетами по 50 записей (до 20 пакетов) и мгновенно прерывается при офлайне/401/429
+ *   без сжигания `retryCount` и без деструктивной очистки очереди.
  */
 @Singleton
 class ShikimoriSyncRepository @Inject constructor(
@@ -45,11 +51,18 @@ class ShikimoriSyncRepository @Inject constructor(
     private val syncMutex = Mutex()
 
     val pendingSyncCount: Flow<Int> = syncQueueDao.observePendingCount()
+    val shikimoriPendingCount: Flow<Int> = syncQueueDao.observePendingCountByTracker(TRACKER_SHIKIMORI)
+    val failedSyncCount: Flow<Int> = syncQueueDao.observeFailedCount()
 
     val hasBuiltInCredentials: Boolean
         get() = shikimoriClient.hasBuiltInCredentials
 
+    fun getCustomClientCredentials(): Pair<String, String> = shikimoriClient.getCustomClientCredentials()
+
     fun getClientCredentials(): Pair<String, String> = shikimoriClient.getClientCredentials()
+
+    fun saveClientCredentials(clientId: String, clientSecret: String) =
+        shikimoriClient.saveClientCredentials(clientId, clientSecret)
 
     suspend fun buildAuthorizeUrl(clientId: String, redirectUri: String = ShikimoriClient.DEFAULT_REDIRECT_URI): String =
         shikimoriClient.buildAuthorizeUrl(clientId, redirectUri)
@@ -59,8 +72,9 @@ class ShikimoriSyncRepository @Inject constructor(
         clientId: String,
         clientSecret: String,
         redirectUri: String = ShikimoriClient.DEFAULT_REDIRECT_URI,
+        state: String? = null,
     ): AppResult<ShikimoriAccount> {
-        val res = shikimoriClient.exchangeAuthorizationCode(code, clientId, clientSecret, redirectUri)
+        val res = shikimoriClient.exchangeAuthorizationCode(code, clientId, clientSecret, redirectUri, state)
         if (res is AppResult.Success) {
             _account.value = res.data
         }
@@ -81,6 +95,8 @@ class ShikimoriSyncRepository @Inject constructor(
         status: WatchStatus,
         episodes: Int,
         score: Int = 0,
+        rewatchCount: Int = 0,
+        userNote: String? = null,
     ) {
         // Не копим «мёртвую» очередь, если пользователь не авторизован в Shikimori.
         if (_account.value == null && shikimoriClient.getSavedAccount() == null) return
@@ -90,6 +106,8 @@ class ShikimoriSyncRepository @Inject constructor(
             status = status,
             episodes = episodes.coerceAtLeast(0),
             score = score.coerceIn(0, 10),
+            rewatchCount = rewatchCount.coerceAtLeast(0),
+            userNote = userNote,
         )
         // Коалесцируем очередь: оставляем только последнее состояние для данного аниме.
         syncQueueDao.deleteByTrackerAndAnime(TRACKER_SHIKIMORI, animeId)
@@ -108,34 +126,54 @@ class ShikimoriSyncRepository @Inject constructor(
         val acc = _account.value ?: shikimoriClient.getSavedAccount()?.also { _account.value = it }
             ?: return@withLock AppResult.Error(AppError.Unauthorized("Аккаунт Shikimori не подключён"))
 
-        syncQueueDao.purgePoisoned()
-
-        // 1. Выгружаем локальную очередь sync_queue
+        // 1. Пакетно выгружаем всю локальную очередь sync_queue (до 20 пакетов по 50 записей)
         var pushed = 0
         var failed = 0
-        val batch = syncQueueDao.peekBatch(TRACKER_SHIKIMORI, limit = 50)
-        val succeededIds = mutableListOf<Long>()
-        for (item in batch) {
-            if (item.action == ACTION_UPSERT_RATE) {
+        var abortError: AppError? = null
+        val attemptedIds = HashSet<Long>()
+
+        for (batchIndex in 0 until MAX_FLUSH_BATCHES) {
+            val rawBatch = syncQueueDao.peekBatch(TRACKER_SHIKIMORI, limit = FLUSH_BATCH_SIZE)
+            val batch = rawBatch.filterNot { it.id in attemptedIds }
+            if (batch.isEmpty()) break
+
+            val succeededIds = mutableListOf<Long>()
+            var aborted = false
+            for (item in batch) {
+                attemptedIds += item.id
+                if (item.action != ACTION_UPSERT_RATE) {
+                    succeededIds += item.id
+                    continue
+                }
                 val payload = runCatching { json.decodeFromString<SyncRatePayload>(item.payloadJson) }.getOrNull()
                 if (payload == null) {
                     succeededIds += item.id
                     continue
                 }
-                when (shikimoriClient.upsertUserRate(acc.userId, payload)) {
+                when (val pushRes = shikimoriClient.upsertUserRate(acc.userId, payload)) {
                     is AppResult.Success -> {
                         pushed++
                         succeededIds += item.id
                     }
                     is AppResult.Error -> {
+                        if (isAbortableFlushError(pushRes.error)) {
+                            abortError = pushRes.error
+                            aborted = true
+                            break
+                        }
                         failed++
                         syncQueueDao.incrementRetry(item.id)
                     }
                 }
             }
+            if (succeededIds.isNotEmpty()) {
+                syncQueueDao.deleteByIds(succeededIds)
+            }
+            if (aborted) break
         }
-        if (succeededIds.isNotEmpty()) {
-            syncQueueDao.deleteByIds(succeededIds)
+
+        if (abortError != null) {
+            return@withLock AppResult.Error(abortError!!)
         }
 
         // 2. Подтягиваем ВЕСЬ удалённый список Shikimori и пакетно догружаем метаданные отсутствующих тайтлов
@@ -158,6 +196,8 @@ class ShikimoriSyncRepository @Inject constructor(
                         remoteEpisodes = remote.episodes,
                         remoteScore = remote.score,
                         remoteUpdatedAtMs = remoteUpdatedMs,
+                        remoteRewatchCount = remote.rewatches,
+                        remoteUserNote = remote.text,
                     )
                     libraryDao.upsert(merged)
                     pulled++
@@ -170,11 +210,38 @@ class ShikimoriSyncRepository @Inject constructor(
     companion object {
         const val TRACKER_SHIKIMORI = "SHIKIMORI"
         const val ACTION_UPSERT_RATE = "UPSERT_RATE"
+        internal const val FLUSH_BATCH_SIZE = 50
+        internal const val MAX_FLUSH_BATCHES = 20
+
+        /**
+         * Определяет ошибки, при которых нужно немедленно прервать выгрузку `sync_queue`
+         * без инкремента `retryCount`: офлайн/разрыв соединения, HTTP 401 или HTTP 429.
+         */
+        internal fun isAbortableFlushError(error: AppError): Boolean {
+            if (error is AppError.Unauthorized || error is AppError.BlockedOrMirrorRequired) return true
+            if (error.message.contains("429")) return true
+            var cause: Throwable? = error.cause
+            var depth = 0
+            while (cause != null && depth < 6) {
+                if (
+                    cause is UnknownHostException ||
+                    cause is ConnectException ||
+                    cause is NoRouteToHostException ||
+                    cause is SocketTimeoutException
+                ) {
+                    return true
+                }
+                cause = cause.cause
+                depth++
+            }
+            return false
+        }
 
         /**
          * Разрешение конфликтов при 2-Way Sync:
-         * - Просмотренные серии: всегда `max(local, remote)` (прогресс никогда не откатывается назад).
-         * - Статус и оценка: побеждает запись с более поздним `updatedAt` (`lastModifiedWins`).
+         * - Просмотренные серии и пересмотры: всегда `max(local, remote)` (прогресс никогда не откатывается назад).
+         * - Статус, оценка и заметка: `lastModifiedWins`, при этом пустая локальная оценка/заметка
+         *   дополняется непустым удалённым значением, а нулевая удалённая оценка не затирает локальную.
          */
         internal fun mergeEntry(
             animeId: String,
@@ -183,21 +250,38 @@ class ShikimoriSyncRepository @Inject constructor(
             remoteEpisodes: Int,
             remoteScore: Int,
             remoteUpdatedAtMs: Long,
+            remoteRewatchCount: Int = 0,
+            remoteUserNote: String? = null,
         ): LibraryEntryEntity {
+            val cleanRemoteNote = remoteUserNote?.takeIf { it.isNotBlank() }
             if (local == null) {
                 return LibraryEntryEntity(
                     animeId = animeId,
                     status = remoteStatus,
                     score = remoteScore.coerceIn(0, 10),
                     watchedEpisodesCount = remoteEpisodes.coerceAtLeast(0),
+                    rewatchCount = remoteRewatchCount.coerceAtLeast(0),
+                    userNote = cleanRemoteNote,
                     updatedAt = remoteUpdatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
                 )
             }
             val remoteNewer = remoteUpdatedAtMs >= local.updatedAt
+            val mergedScore = when {
+                remoteNewer && remoteScore > 0 -> remoteScore.coerceIn(1, 10)
+                local.score == 0 && remoteScore > 0 -> remoteScore.coerceIn(1, 10)
+                else -> local.score
+            }
+            val mergedNote = when {
+                remoteNewer && cleanRemoteNote != null -> cleanRemoteNote
+                local.userNote.isNullOrBlank() && cleanRemoteNote != null -> cleanRemoteNote
+                else -> local.userNote
+            }
             return local.copy(
                 status = if (remoteNewer) remoteStatus else local.status,
-                score = if (remoteNewer) remoteScore.coerceIn(0, 10) else local.score,
+                score = mergedScore,
                 watchedEpisodesCount = maxOf(local.watchedEpisodesCount, remoteEpisodes),
+                rewatchCount = maxOf(local.rewatchCount, remoteRewatchCount.coerceAtLeast(0)),
+                userNote = mergedNote,
                 updatedAt = maxOf(local.updatedAt, remoteUpdatedAtMs),
             )
         }
@@ -209,3 +293,4 @@ class ShikimoriSyncRepository @Inject constructor(
         } ?: 0L
     }
 }
+

@@ -2,14 +2,18 @@ package com.aninya.data.tracker
 
 import com.aninya.core.common.AppError
 import com.aninya.core.common.AppResult
+import com.aninya.core.common.ApplicationScope
 import com.aninya.core.database.dao.AnimeDao
 import com.aninya.core.database.dao.LibraryDao
 import com.aninya.core.database.dao.SyncQueueDao
+import com.aninya.core.database.entity.AnimeEntity
 import com.aninya.core.database.entity.SyncQueueEntity
+import com.aninya.core.model.AnimeKind
+import com.aninya.core.model.AnimeStatus
 import com.aninya.core.model.WatchStatus
 import com.aninya.data.catalog.CatalogRepository
-import com.aninya.core.common.ApplicationScope
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,6 +33,8 @@ private data class MultiSyncPayload(
     val status: WatchStatus,
     val episodes: Int,
     val score: Int = 0,
+    val rewatchCount: Int = 0,
+    val userNote: String? = null,
 )
 
 data class TrackerSyncSummary(
@@ -40,7 +46,7 @@ data class TrackerSyncSummary(
 
 /**
  * Единый координатор мульти-трекеров: **Shikimori + AniList + MyAnimeList**.
- * Все локальные изменения статуса, серий и оценки ставятся в единую офлайн-очередь `sync_queue`
+ * Все локальные изменения статуса, серий, оценки, пересмотров и заметок ставятся в единую офлайн-очередь `sync_queue`
  * для каждого подключённого трекера и синхронизируются по стратегии `max(local, remote)` + `lastModifiedWins`.
  */
 @Singleton
@@ -64,8 +70,16 @@ class MultiTrackerSyncCoordinator @Inject constructor(
     private val _malAccount = MutableStateFlow(malClient.getSavedAccount())
     val malAccount: StateFlow<TrackerAccount?> = _malAccount.asStateFlow()
 
+    val shikimoriPendingCount: Flow<Int> = syncQueueDao.observePendingCountByTracker(ShikimoriSyncRepository.TRACKER_SHIKIMORI)
+    val aniListPendingCount: Flow<Int> = syncQueueDao.observePendingCountByTracker(AniListTrackerClient.TRACKER_ID)
+    val malPendingCount: Flow<Int> = syncQueueDao.observePendingCountByTracker(MalTrackerClient.TRACKER_ID)
+    val failedSyncCount: Flow<Int> = syncQueueDao.observeFailedCount()
+
     val hasBuiltInAniListClientId: Boolean get() = aniListClient.hasBuiltInClientId
     val hasBuiltInMalClientId: Boolean get() = malClient.hasBuiltInClientId
+
+    fun getCustomAniListClientId(): String = aniListClient.getCustomClientId()
+    fun getCustomMalClientId(): String = malClient.getCustomClientId()
 
     fun getAniListClientId(): String = aniListClient.getClientId()
     fun getMalClientId(): String = malClient.getClientId()
@@ -78,14 +92,18 @@ class MultiTrackerSyncCoordinator @Inject constructor(
     fun buildMalAuthUrl(clientId: String): String =
         malClient.buildAuthorizeUrl(clientId)
 
-    suspend fun completeAniListLogin(rawTokenOrUri: String): AppResult<TrackerAccount> {
-        val res = aniListClient.completeTokenLogin(rawTokenOrUri)
+    suspend fun completeAniListLogin(rawTokenOrUri: String, state: String? = null): AppResult<TrackerAccount> {
+        val res = aniListClient.completeTokenLogin(rawTokenOrUri, state)
         if (res is AppResult.Success) _aniListAccount.value = res.data
         return res
     }
 
-    suspend fun completeMalLogin(code: String, clientId: String = ""): AppResult<TrackerAccount> {
-        val res = malClient.exchangeAuthorizationCode(code = code, clientId = clientId)
+    suspend fun completeMalLogin(
+        code: String,
+        clientId: String = "",
+        state: String? = null,
+    ): AppResult<TrackerAccount> {
+        val res = malClient.exchangeAuthorizationCode(code = code, clientId = clientId, state = state)
         if (res is AppResult.Success) _malAccount.value = res.data
         return res
     }
@@ -107,7 +125,7 @@ class MultiTrackerSyncCoordinator @Inject constructor(
     }
 
     /**
-     * Ставит обновление статуса/серий/оценки в офлайн-очередь для ВСЕХ подключённых трекеров.
+     * Ставит обновление статуса/серий/оценки/пересмотров/заметки в офлайн-очередь для ВСЕХ подключённых трекеров.
      * Схлопывает старые записи очереди по `(tracker, animeId)`, чтобы не отправлять устаревший прогресс.
      */
     suspend fun enqueueRateUpsertAll(
@@ -118,6 +136,8 @@ class MultiTrackerSyncCoordinator @Inject constructor(
         status: WatchStatus,
         episodes: Int,
         score: Int = 0,
+        rewatchCount: Int = 0,
+        userNote: String? = null,
     ) {
         val effectiveMalId = malId ?: shikimoriId
         shikimoriSyncRepository.enqueueRateUpsert(
@@ -126,6 +146,8 @@ class MultiTrackerSyncCoordinator @Inject constructor(
             status = status,
             episodes = episodes,
             score = score,
+            rewatchCount = rewatchCount,
+            userNote = userNote,
         )
 
         val now = System.currentTimeMillis()
@@ -136,6 +158,8 @@ class MultiTrackerSyncCoordinator @Inject constructor(
                 status = status,
                 episodes = episodes.coerceAtLeast(0),
                 score = score.coerceIn(0, 10),
+                rewatchCount = rewatchCount.coerceAtLeast(0),
+                userNote = userNote,
             ),
         )
 
@@ -170,37 +194,61 @@ class MultiTrackerSyncCoordinator @Inject constructor(
         val acc = _aniListAccount.value ?: aniListClient.getSavedAccount()?.also { _aniListAccount.value = it }
             ?: return@withLock AppResult.Error(AppError.Unauthorized("Аккаунт AniList не подключён"))
 
-        syncQueueDao.purgePoisoned(maxRetries = 5)
         var pushed = 0
         var failed = 0
-        val batch = syncQueueDao.peekBatch(AniListTrackerClient.TRACKER_ID, limit = 50, maxRetries = 5)
-        val doneIds = mutableListOf<Long>()
-        for (item in batch) {
-            val payload = runCatching { json.decodeFromString<MultiSyncPayload>(item.payloadJson) }.getOrNull()
-            if (payload == null) {
-                doneIds += item.id
-                continue
-            }
-            when (
-                aniListClient.upsertAnimeEntry(
-                    malId = payload.malId,
-                    anilistId = payload.anilistId,
-                    status = payload.status,
-                    episodes = payload.episodes,
-                    score = payload.score,
-                )
-            ) {
-                is AppResult.Success -> {
-                    pushed++
+        var abortError: AppError? = null
+        val attemptedIds = HashSet<Long>()
+
+        for (batchIndex in 0 until ShikimoriSyncRepository.MAX_FLUSH_BATCHES) {
+            val rawBatch = syncQueueDao.peekBatch(
+                tracker = AniListTrackerClient.TRACKER_ID,
+                limit = ShikimoriSyncRepository.FLUSH_BATCH_SIZE,
+            )
+            val batch = rawBatch.filterNot { it.id in attemptedIds }
+            if (batch.isEmpty()) break
+
+            val doneIds = mutableListOf<Long>()
+            var aborted = false
+            for (item in batch) {
+                attemptedIds += item.id
+                val payload = runCatching { json.decodeFromString<MultiSyncPayload>(item.payloadJson) }.getOrNull()
+                if (payload == null) {
                     doneIds += item.id
+                    continue
                 }
-                is AppResult.Error -> {
-                    failed++
-                    syncQueueDao.incrementRetry(item.id)
+                when (
+                    val pushRes = aniListClient.upsertAnimeEntry(
+                        malId = payload.malId,
+                        anilistId = payload.anilistId,
+                        status = payload.status,
+                        episodes = payload.episodes,
+                        score = payload.score,
+                        rewatchCount = payload.rewatchCount,
+                        userNote = payload.userNote,
+                    )
+                ) {
+                    is AppResult.Success -> {
+                        pushed++
+                        doneIds += item.id
+                    }
+                    is AppResult.Error -> {
+                        if (ShikimoriSyncRepository.isAbortableFlushError(pushRes.error)) {
+                            abortError = pushRes.error
+                            aborted = true
+                            break
+                        }
+                        failed++
+                        syncQueueDao.incrementRetry(item.id)
+                    }
                 }
             }
+            if (doneIds.isNotEmpty()) syncQueueDao.deleteByIds(doneIds)
+            if (aborted) break
         }
-        if (doneIds.isNotEmpty()) syncQueueDao.deleteByIds(doneIds)
+
+        if (abortError != null) {
+            return@withLock AppResult.Error(abortError!!)
+        }
 
         when (val remoteRes = aniListClient.fetchUserAnimeList(acc.userId)) {
             is AppResult.Error -> remoteRes
@@ -215,30 +263,61 @@ class MultiTrackerSyncCoordinator @Inject constructor(
         _malAccount.value ?: malClient.getSavedAccount()?.also { _malAccount.value = it }
             ?: return@withLock AppResult.Error(AppError.Unauthorized("Аккаунт MyAnimeList не подключён"))
 
-        syncQueueDao.purgePoisoned(maxRetries = 5)
         var pushed = 0
         var failed = 0
-        val batch = syncQueueDao.peekBatch(MalTrackerClient.TRACKER_ID, limit = 50, maxRetries = 5)
-        val doneIds = mutableListOf<Long>()
-        for (item in batch) {
-            val payload = runCatching { json.decodeFromString<MultiSyncPayload>(item.payloadJson) }.getOrNull()
-            val malId = payload?.malId
-            if (payload == null || malId == null || malId <= 0L) {
-                doneIds += item.id
-                continue
-            }
-            when (malClient.upsertAnimeStatus(malId, payload.status, payload.episodes, payload.score)) {
-                is AppResult.Success -> {
-                    pushed++
+        var abortError: AppError? = null
+        val attemptedIds = HashSet<Long>()
+
+        for (batchIndex in 0 until ShikimoriSyncRepository.MAX_FLUSH_BATCHES) {
+            val rawBatch = syncQueueDao.peekBatch(
+                tracker = MalTrackerClient.TRACKER_ID,
+                limit = ShikimoriSyncRepository.FLUSH_BATCH_SIZE,
+            )
+            val batch = rawBatch.filterNot { it.id in attemptedIds }
+            if (batch.isEmpty()) break
+
+            val doneIds = mutableListOf<Long>()
+            var aborted = false
+            for (item in batch) {
+                attemptedIds += item.id
+                val payload = runCatching { json.decodeFromString<MultiSyncPayload>(item.payloadJson) }.getOrNull()
+                val malId = payload?.malId
+                if (payload == null || malId == null || malId <= 0L) {
                     doneIds += item.id
+                    continue
                 }
-                is AppResult.Error -> {
-                    failed++
-                    syncQueueDao.incrementRetry(item.id)
+                when (
+                    val pushRes = malClient.upsertAnimeStatus(
+                        malId = malId,
+                        status = payload.status,
+                        episodes = payload.episodes,
+                        score = payload.score,
+                        rewatchCount = payload.rewatchCount,
+                        userNote = payload.userNote,
+                    )
+                ) {
+                    is AppResult.Success -> {
+                        pushed++
+                        doneIds += item.id
+                    }
+                    is AppResult.Error -> {
+                        if (ShikimoriSyncRepository.isAbortableFlushError(pushRes.error)) {
+                            abortError = pushRes.error
+                            aborted = true
+                            break
+                        }
+                        failed++
+                        syncQueueDao.incrementRetry(item.id)
+                    }
                 }
             }
+            if (doneIds.isNotEmpty()) syncQueueDao.deleteByIds(doneIds)
+            if (aborted) break
         }
-        if (doneIds.isNotEmpty()) syncQueueDao.deleteByIds(doneIds)
+
+        if (abortError != null) {
+            return@withLock AppResult.Error(abortError!!)
+        }
 
         when (val remoteRes = malClient.fetchUserAnimeList()) {
             is AppResult.Error -> remoteRes
@@ -247,6 +326,15 @@ class MultiTrackerSyncCoordinator @Inject constructor(
                 AppResult.Success(TrackerSyncSummary("MyAnimeList", pushed, pulled, failed))
             }
         }
+    }
+
+    /**
+     * Сбрасывает счётчик попыток для зависших записей `sync_queue` (`retryCount >= 5`)
+     * и немедленно запускает повторную синхронизацию по всем подключённым трекерам.
+     */
+    suspend fun retryFailedSyncs(): List<String> {
+        syncQueueDao.resetFailedRetries()
+        return syncAllConnected()
     }
 
     suspend fun syncAllConnected(): List<String> {
@@ -275,12 +363,50 @@ class MultiTrackerSyncCoordinator @Inject constructor(
     private suspend fun mergeRemoteRatesIntoRoom(remoteRates: List<RemoteAnimeRate>): Int {
         val malIds = remoteRates.mapNotNull { it.malId?.takeIf { id -> id > 0L } }.distinct()
         val idMap = catalogRepository.ensureShikimoriAnimesCached(malIds)
+        val now = System.currentTimeMillis()
         var pulled = 0
         for (remote in remoteRates) {
-            val malId = remote.malId ?: continue
-            val localAnimeId = idMap[malId]
-                ?: animeDao.getByShikimoriId(malId)?.id
-                ?: continue
+            val malId = remote.malId?.takeIf { it > 0L }
+            val anilistId = remote.anilistId?.takeIf { it > 0L }
+
+            var localAnime = malId?.let { idMap[it]?.let { id -> animeDao.getById(id) } }
+                ?: malId?.let { animeDao.getByMalId(it) ?: animeDao.getByShikimoriId(it) }
+                ?: anilistId?.let { animeDao.getByAnilistId(it) }
+
+            if (localAnime != null && anilistId != null && localAnime.anilistId != anilistId) {
+                val updated = localAnime.copy(anilistId = anilistId)
+                animeDao.upsert(updated)
+                localAnime = updated
+            } else if (localAnime == null && anilistId != null) {
+                // Сохраняем AniList-only тайтлы без idMal, чтобы не терять записи пользователя при pull.
+                val stub = AnimeEntity(
+                    id = "anilist:$anilistId",
+                    shikimoriId = null,
+                    malId = malId,
+                    anilistId = anilistId,
+                    anilibertyId = null,
+                    titleRu = remote.title ?: "AniList #$anilistId",
+                    titleEn = remote.title,
+                    titleRomaji = remote.title,
+                    synonymsJson = "[]",
+                    description = null,
+                    posterUrl = remote.posterUrl,
+                    bannerUrl = null,
+                    episodesTotal = remote.episodesTotal,
+                    episodesAired = null,
+                    status = AnimeStatus.UNKNOWN,
+                    kind = AnimeKind.UNKNOWN,
+                    year = null,
+                    score = null,
+                    genresJson = "[]",
+                    seedColorArgb = null,
+                    updatedAt = now,
+                )
+                animeDao.upsert(stub)
+                localAnime = stub
+            }
+
+            val localAnimeId = localAnime?.id ?: continue
             val local = libraryDao.getEntry(localAnimeId)
             val merged = ShikimoriSyncRepository.mergeEntry(
                 animeId = localAnimeId,
@@ -289,6 +415,8 @@ class MultiTrackerSyncCoordinator @Inject constructor(
                 remoteEpisodes = remote.episodes,
                 remoteScore = remote.score,
                 remoteUpdatedAtMs = remote.updatedAtMs,
+                remoteRewatchCount = remote.rewatchCount,
+                remoteUserNote = remote.userNote,
             )
             libraryDao.upsert(merged)
             pulled++
@@ -296,3 +424,4 @@ class MultiTrackerSyncCoordinator @Inject constructor(
         return pulled
     }
 }
+

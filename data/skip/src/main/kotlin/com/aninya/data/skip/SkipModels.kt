@@ -9,7 +9,13 @@ enum class SkipSegmentType(val labelRu: String, val skipActionRu: String) {
 enum class SkipSource(val displayName: String) {
     ANILIBERTY("AniLiberty"),
     ANISKIP("AniSkip"),
+    CHAPTERS("Главы"),
 }
+
+data class ChapterMarker(
+    val title: String,
+    val startSec: Double,
+)
 
 data class SkipSegment(
     val type: SkipSegmentType,

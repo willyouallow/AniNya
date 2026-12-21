@@ -18,12 +18,27 @@ import javax.inject.Singleton
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+sealed interface AniSkipFetchResult {
+    data class Found(val segments: List<SkipSegment>) : AniSkipFetchResult
+    data object NotFound : AniSkipFetchResult
+    data object Error : AniSkipFetchResult
+}
+
 interface AniSkipRemoteSource {
     suspend fun fetchSkipSegments(
         malId: Long,
         episodeNumber: Int,
         episodeLengthSec: Double = 0.0,
     ): List<SkipSegment>
+
+    suspend fun fetchSkipResult(
+        malId: Long,
+        episodeNumber: Int,
+        episodeLengthSec: Double = 0.0,
+    ): AniSkipFetchResult {
+        val segments = fetchSkipSegments(malId, episodeNumber, episodeLengthSec)
+        return if (segments.isNotEmpty()) AniSkipFetchResult.Found(segments) else AniSkipFetchResult.Error
+    }
 }
 
 @Serializable
@@ -58,8 +73,17 @@ class AniSkipClient @Inject constructor(
         malId: Long,
         episodeNumber: Int,
         episodeLengthSec: Double,
-    ): List<SkipSegment> = withContext(ioDispatcher) {
-        if (malId <= 0L || episodeNumber <= 0) return@withContext emptyList()
+    ): List<SkipSegment> = when (val res = fetchSkipResult(malId, episodeNumber, episodeLengthSec)) {
+        is AniSkipFetchResult.Found -> res.segments
+        AniSkipFetchResult.NotFound, AniSkipFetchResult.Error -> emptyList()
+    }
+
+    override suspend fun fetchSkipResult(
+        malId: Long,
+        episodeNumber: Int,
+        episodeLengthSec: Double,
+    ): AniSkipFetchResult = withContext(ioDispatcher) {
+        if (malId <= 0L || episodeNumber <= 0) return@withContext AniSkipFetchResult.NotFound
 
         val url = buildString {
             append(BASE_URL)
@@ -74,19 +98,20 @@ class AniSkipClient @Inject constructor(
         val request = Request.Builder()
             .url(url)
             .header("Accept", "application/json")
-            .header("User-Agent", "AniNya-Android/0.4")
+            .header("User-Agent", "AniNya-Android/0.5")
             .get()
             .build()
 
         try {
             okHttpClient.newCall(request).awaitResponse().use { response ->
-                if (!response.isSuccessful) return@use emptyList()
+                if (response.code == 404) return@use AniSkipFetchResult.NotFound
+                if (!response.isSuccessful) return@use AniSkipFetchResult.Error
                 val body = response.body.string()
-                if (body.isBlank()) return@use emptyList()
+                if (body.isBlank()) return@use AniSkipFetchResult.NotFound
                 val parsed = json.decodeFromString<AniSkipResponseDto>(body)
-                if (!parsed.found) return@use emptyList()
+                if (!parsed.found) return@use AniSkipFetchResult.NotFound
 
-                parsed.results.mapNotNull { item ->
+                val segments = parsed.results.mapNotNull { item ->
                     val interval = item.interval ?: return@mapNotNull null
                     val type = when (item.skipType.lowercase()) {
                         "op", "mixed-op" -> SkipSegmentType.OPENING
@@ -102,11 +127,12 @@ class AniSkipClient @Inject constructor(
                         source = SkipSource.ANISKIP,
                     ).takeIf { it.isValid }
                 }
+                if (segments.isEmpty()) AniSkipFetchResult.NotFound else AniSkipFetchResult.Found(segments)
             }
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Exception) {
-            emptyList()
+            AniSkipFetchResult.Error
         }
     }
 

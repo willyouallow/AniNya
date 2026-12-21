@@ -258,6 +258,44 @@ fun SyncAndBackupScreen(
                     }
                 }
 
+                if (state.failedSyncCount > 0) {
+                    item(key = "failed_sync_card") {
+                        Card(
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                            ),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "Ошибки синхронизации: ${state.failedSyncCount}",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                )
+                                Text(
+                                    text = "Некоторые записи не удалось отправить после нескольких попыток.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                )
+                                Button(
+                                    onClick = viewModel::retryFailedSyncs,
+                                    enabled = !state.isBusy,
+                                    shape = RoundedCornerShape(999.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.size(6.dp))
+                                    Text("Повторить ошибки")
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // 1. Shikimori OAuth 2.0 + 2-Way Sync
                 item(key = "shikimori_card") {
                     Card(
@@ -280,7 +318,7 @@ fun SyncAndBackupScreen(
                                     color = AniNyaTokens.SuccessGreen,
                                 )
                                 Text(
-                                    text = "В офлайн-очереди sync_queue: ${state.pendingSyncCount}",
+                                    text = "В очереди синхронизации: ${state.shikimoriPendingCount}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -313,7 +351,14 @@ fun SyncAndBackupScreen(
                                 )
 
                                 Button(
-                                    onClick = { viewModel.openShikimoriOAuth(context, clientId, useOob) },
+                                    onClick = {
+                                        viewModel.openShikimoriOAuth(
+                                            context = context,
+                                            clientId = clientId,
+                                            clientSecret = clientSecret,
+                                            useOob = useOob,
+                                        )
+                                    },
                                     enabled = (state.hasBuiltInOAuth || clientId.isNotBlank()) && !state.isBusy,
                                     shape = RoundedCornerShape(999.dp),
                                     modifier = Modifier.fillMaxWidth(),
@@ -335,6 +380,11 @@ fun SyncAndBackupScreen(
                                         value = clientId,
                                         onValueChange = { clientId = it },
                                         label = { Text("OAuth Client ID") },
+                                        placeholder = if (state.hasBuiltInOAuth) {
+                                            { Text("Используется встроенный ключ") }
+                                        } else {
+                                            null
+                                        },
                                         singleLine = true,
                                         modifier = Modifier.fillMaxWidth(),
                                     )
@@ -342,6 +392,11 @@ fun SyncAndBackupScreen(
                                         value = clientSecret,
                                         onValueChange = { clientSecret = it },
                                         label = { Text("OAuth Client Secret") },
+                                        placeholder = if (state.hasBuiltInOAuth) {
+                                            { Text("Используется встроенный ключ") }
+                                        } else {
+                                            null
+                                        },
                                         visualTransformation = PasswordVisualTransformation(),
                                         singleLine = true,
                                         modifier = Modifier.fillMaxWidth(),
@@ -397,6 +452,11 @@ fun SyncAndBackupScreen(
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = AniNyaTokens.SuccessGreen,
                                 )
+                                Text(
+                                    text = "В очереди синхронизации: ${state.aniListPendingCount}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(
                                         onClick = viewModel::syncAniListNow,
@@ -416,7 +476,11 @@ fun SyncAndBackupScreen(
                                 }
                             } else {
                                 Text(
-                                    text = "AniList не требует Client Secret: укажи Client ID с Redirect URL aninya://auth/anilist (создаётся на anilist.co/settings/developer) или вставь токен.",
+                                    text = if (state.hasBuiltInAniListOAuth) {
+                                        "Вход в 1 клик — подтверди доступ в браузере, и AniNya автоматически синхронизирует списки."
+                                    } else {
+                                        "AniList не требует Client Secret: укажи Client ID с Redirect URL aninya://auth/anilist (создаётся на anilist.co/settings/developer) или вставь токен."
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -425,6 +489,11 @@ fun SyncAndBackupScreen(
                                         value = aniListClientId,
                                         onValueChange = { aniListClientId = it },
                                         label = { Text("AniList Client ID") },
+                                        placeholder = if (state.hasBuiltInAniListOAuth) {
+                                            { Text("Используется встроенный ключ") }
+                                        } else {
+                                            null
+                                        },
                                         singleLine = true,
                                         modifier = Modifier.fillMaxWidth(),
                                     )
@@ -438,7 +507,13 @@ fun SyncAndBackupScreen(
                                     Text("Войти через AniList")
                                 }
                                 TextButton(onClick = { showAniListManual = !showAniListManual }) {
-                                    Text(if (showAniListManual) "Скрыть ручной ввод токена" else "Ввести access_token вручную")
+                                    Text(
+                                        when {
+                                            showAniListManual -> "Скрыть ручные настройки"
+                                            state.hasBuiltInAniListOAuth -> "Свой Client ID или ручной access_token"
+                                            else -> "Ввести access_token вручную"
+                                        },
+                                    )
                                 }
                                 if (showAniListManual) {
                                     OutlinedTextField(
@@ -482,6 +557,11 @@ fun SyncAndBackupScreen(
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = AniNyaTokens.SuccessGreen,
                                 )
+                                Text(
+                                    text = "В очереди синхронизации: ${state.malPendingCount}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(
                                         onClick = viewModel::syncMalNow,
@@ -501,7 +581,11 @@ fun SyncAndBackupScreen(
                                 }
                             } else {
                                 Text(
-                                    text = "Используется безопасный OAuth 2.0 PKCE (без Client Secret). Redirect URL в myanimelist.net/apiconfig: aninya://auth/mal.",
+                                    text = if (state.hasBuiltInMalOAuth) {
+                                        "Вход в 1 клик (OAuth 2.0 PKCE) — подтверди доступ в браузере, и AniNya автоматически синхронизирует списки."
+                                    } else {
+                                        "Используется безопасный OAuth 2.0 PKCE (без Client Secret). Redirect URL в myanimelist.net/apiconfig: aninya://auth/mal."
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -510,6 +594,11 @@ fun SyncAndBackupScreen(
                                         value = malClientId,
                                         onValueChange = { malClientId = it },
                                         label = { Text("MyAnimeList Client ID") },
+                                        placeholder = if (state.hasBuiltInMalOAuth) {
+                                            { Text("Используется встроенный ключ") }
+                                        } else {
+                                            null
+                                        },
                                         singleLine = true,
                                         modifier = Modifier.fillMaxWidth(),
                                     )
@@ -523,7 +612,13 @@ fun SyncAndBackupScreen(
                                     Text("Войти через MyAnimeList")
                                 }
                                 TextButton(onClick = { showMalManual = !showMalManual }) {
-                                    Text(if (showMalManual) "Скрыть ручной ввод кода" else "Ввести код авторизации вручную")
+                                    Text(
+                                        when {
+                                            showMalManual -> "Скрыть ручные настройки"
+                                            state.hasBuiltInMalOAuth -> "Свой Client ID или ручной код авторизации"
+                                            else -> "Ввести код авторизации вручную"
+                                        },
+                                    )
                                 }
                                 if (showMalManual) {
                                     OutlinedTextField(
