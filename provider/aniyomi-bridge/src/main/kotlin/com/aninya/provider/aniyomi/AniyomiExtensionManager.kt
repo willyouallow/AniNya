@@ -42,6 +42,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import com.aninya.provider.api.BrowseAnimeItem
+import com.aninya.provider.api.BrowseMode
+import com.aninya.provider.api.BrowsePage
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -63,25 +66,6 @@ import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
-
-enum class BrowseMode {
-    POPULAR,
-    LATEST,
-    SEARCH,
-}
-
-data class BrowseAnimeItem(
-    val title: String,
-    val url: String,
-    val posterUrl: String?,
-    val sourcePackage: String,
-    val sourceName: String,
-)
-
-data class BrowsePage(
-    val items: List<BrowseAnimeItem>,
-    val hasNextPage: Boolean,
-)
 
 @Serializable
 internal data class RepoExtensionIndexDto(
@@ -231,9 +215,18 @@ class AniyomiExtensionManager @Inject constructor(
 
     override suspend fun downloadExtensionApk(ext: AvailableExtension): AppResult<File> = withContext(ioDispatcher) {
         val dir = File(context.cacheDir, "extensions").apply { mkdirs() }
-        val safeName = ext.apk.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-        val targetFile = File(dir, safeName)
-        val partFile = File(dir, "$safeName.part")
+        val rawBase = ext.apk.substringAfterLast('/').substringAfterLast('\\')
+            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .trimStart('.')
+            .takeIf { it.isNotBlank() && it != "." && it != ".." }
+            ?: "ext_${ext.pkg.replace(Regex("[^a-zA-Z0-9._-]"), "_")}.apk"
+        val safeName = if (rawBase.endsWith(".apk", ignoreCase = true)) rawBase else "$rawBase.apk"
+        val canonicalDir = dir.canonicalFile
+        val targetFile = File(canonicalDir, safeName).canonicalFile
+        if (targetFile.parentFile != canonicalDir) {
+            return@withContext AppResult.Error(AppError.Parsing("Некорректное имя файла APK: ${ext.apk}"))
+        }
+        val partFile = File(canonicalDir, "$safeName.part")
         try {
             val parsedUrl = ext.apkUrl.toHttpUrlOrNull()
                 ?: return@withContext AppResult.Error(AppError.Parsing("Некорректный URL APK: ${ext.apkUrl}"))
@@ -242,7 +235,7 @@ class AniyomiExtensionManager @Inject constructor(
             }
             val request = Request.Builder()
                 .url(parsedUrl)
-                .header("User-Agent", "AniNya-Android/0.5")
+                .header("User-Agent", "AniNya-Android/0.6")
                 .get()
                 .build()
             okHttpClient.newCall(request).execute().use { response ->
@@ -303,11 +296,11 @@ class AniyomiExtensionManager @Inject constructor(
         true
     }.getOrDefault(false)
 
-    suspend fun browseSource(
+    override suspend fun browseSource(
         packageName: String,
         mode: BrowseMode,
-        query: String = "",
-        page: Int = 1,
+        query: String,
+        page: Int,
     ): AppResult<BrowsePage> = withContext(ioDispatcher) {
         val cached = loadedCache[packageName]
             ?: return@withContext AppResult.Error(

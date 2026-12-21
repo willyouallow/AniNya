@@ -81,6 +81,25 @@ sealed interface ExtensionPrefItem {
     ) : ExtensionPrefItem
 }
 
+enum class BrowseMode {
+    POPULAR,
+    LATEST,
+    SEARCH,
+}
+
+data class BrowseAnimeItem(
+    val title: String,
+    val url: String,
+    val posterUrl: String?,
+    val sourcePackage: String,
+    val sourceName: String,
+)
+
+data class BrowsePage(
+    val items: List<BrowseAnimeItem>,
+    val hasNextPage: Boolean,
+)
+
 /**
  * Контракт менеджера APK-расширений Aniyomi.
  * В флейворе `full` реализован через `:provider:aniyomi-bridge` (PathClassLoader + SHA-256 trust),
@@ -102,6 +121,12 @@ interface ExtensionManager {
     suspend fun downloadExtensionApk(ext: AvailableExtension): AppResult<File>
     fun triggerInstallApk(apkFile: File): Boolean
     fun triggerUninstallPackage(pkg: String): Boolean
+    suspend fun browseSource(
+        packageName: String,
+        mode: BrowseMode,
+        query: String = "",
+        page: Int = 1,
+    ): AppResult<BrowsePage> = AppResult.Error(AppError.Unknown("Обзор источников недоступен в Store-сборке"))
     suspend fun getExtensionPreferences(pkg: String): List<ExtensionPrefItem> = emptyList()
     suspend fun updateExtensionPreference(pkg: String, sourceId: Long, key: String, value: Any?) = Unit
 }

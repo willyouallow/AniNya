@@ -1,5 +1,6 @@
 package com.aninya.feature.library
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aninya.core.common.AppResult
@@ -7,12 +8,17 @@ import com.aninya.core.common.DefaultDispatcher
 import com.aninya.core.database.dao.AnimeDao
 import com.aninya.core.database.dao.CollectionDao
 import com.aninya.core.database.dao.CollectionWithCountRow
+import com.aninya.core.database.dao.DownloadDao
 import com.aninya.core.database.dao.LibraryDao
+import com.aninya.core.database.entity.CollectionAnimeCrossRef
 import com.aninya.core.database.entity.UserCollectionEntity
+import com.aninya.core.datastore.SettingsRepository
 import com.aninya.core.model.Anime
+import com.aninya.core.model.DownloadStatus
 import com.aninya.core.model.LibraryEntry
 import com.aninya.core.model.WatchStatus
 import com.aninya.data.catalog.CatalogRepository
+import com.aninya.data.catalog.LocalFolderMediaManager
 import com.aninya.data.tracker.MultiTrackerSyncCoordinator
 import com.aninya.data.tracker.ShikimoriAccount
 import com.aninya.data.tracker.ShikimoriSyncRepository
@@ -27,7 +33,9 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -37,19 +45,32 @@ enum class LibrarySort(val label: String) {
     SCORE("По оценке"),
 }
 
+enum class LibrarySmartFilter(val label: String) {
+    ALL("Все"),
+    OFFLINE_DOWNLOADED("Офлайн"),
+    PINNED("Закреплённые"),
+    WITH_NOTES("С заметками"),
+    STALE_30D("30+ дн. назад"),
+}
+
 data class LibraryItemUi(
     val entry: LibraryEntry,
     val anime: Anime?,
+    val isPinned: Boolean = false,
+    val hasDownloads: Boolean = false,
+    val isLocalFolder: Boolean = false,
 )
 
 data class LibraryUiState(
     val selectedStatus: WatchStatus = WatchStatus.WATCHING,
     val selectedCollectionId: Long? = null,
+    val smartFilter: LibrarySmartFilter = LibrarySmartFilter.ALL,
     val collections: List<CollectionWithCountRow> = emptyList(),
     val searchQuery: String = "",
     val sort: LibrarySort = LibrarySort.RECENT,
     val countsByStatus: Map<WatchStatus, Int> = emptyMap(),
     val items: List<LibraryItemUi> = emptyList(),
+    val selectedAnimeIds: Set<String> = emptySet(),
     val shikimoriAccount: ShikimoriAccount? = null,
     val connectedTrackersCount: Int = 0,
     val pendingSyncCount: Int = 0,
@@ -57,6 +78,7 @@ data class LibraryUiState(
     val syncMessage: String? = null,
 ) {
     val hasAnyConnectedTracker: Boolean get() = connectedTrackersCount > 0 || shikimoriAccount != null
+    val isSelectionMode: Boolean get() = selectedAnimeIds.isNotEmpty()
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -66,6 +88,9 @@ class LibraryViewModel @Inject constructor(
     private val libraryDao: LibraryDao,
     private val animeDao: AnimeDao,
     private val collectionDao: CollectionDao,
+    private val downloadDao: DownloadDao,
+    private val settingsRepository: SettingsRepository,
+    private val localFolderMediaManager: LocalFolderMediaManager,
     private val shikimoriSyncRepository: ShikimoriSyncRepository,
     private val multiTrackerSyncCoordinator: MultiTrackerSyncCoordinator,
     @DefaultDispatcher private val defaultDispatcher: CoroutineDispatcher,
@@ -73,21 +98,31 @@ class LibraryViewModel @Inject constructor(
 
     private val selectedStatus = MutableStateFlow(WatchStatus.WATCHING)
     private val selectedCollectionId = MutableStateFlow<Long?>(null)
+    private val smartFilter = MutableStateFlow(LibrarySmartFilter.ALL)
     private val searchQuery = MutableStateFlow("")
     private val sortOrder = MutableStateFlow(LibrarySort.RECENT)
     private val ftsMatchIds = MutableStateFlow<Set<String>?>(null)
+    private val selectedAnimeIds = MutableStateFlow<Set<String>>(emptySet())
     private val isSyncing = MutableStateFlow(false)
     private val syncMessage = MutableStateFlow<String?>(null)
     private var ftsSearchJob: Job? = null
 
-    private val filterState = combine(
+    private val filterBaseState = combine(
         selectedStatus,
         selectedCollectionId,
+        smartFilter,
         searchQuery,
         sortOrder,
+    ) { status, colId, smart, query, sort ->
+        FilterBase(status, colId, smart, query, sort)
+    }
+
+    private val filterState = combine(
+        filterBaseState,
         ftsMatchIds,
-    ) { status, colId, query, sort, ftsIds ->
-        FilterSpec(status, colId, query, sort, ftsIds)
+        selectedAnimeIds,
+    ) { base, ftsIds, selected ->
+        FilterSpec(base.status, base.collectionId, base.smartFilter, base.query, base.sort, ftsIds, selected)
     }
 
     private val selectedCollectionAnimeIds = selectedCollectionId.flatMapLatest { colId ->
@@ -95,11 +130,18 @@ class LibraryViewModel @Inject constructor(
         else collectionDao.observeAnimeIdsInCollection(colId)
     }
 
-    private val collectionsState = combine(
+    private val collectionsAndMetaState = combine(
         collectionDao.observeAllWithCounts(),
         selectedCollectionAnimeIds,
-    ) { cols, colAnimeIds ->
-        cols to colAnimeIds
+        settingsRepository.userPreferences.map { it.pinnedAnimeIds },
+        downloadDao.observeAll().map { list ->
+            list.asSequence()
+                .filter { it.status == DownloadStatus.COMPLETED }
+                .map { it.animeId }
+                .toSet()
+        },
+    ) { cols, colAnimeIds, pinnedIds, downloadedIds ->
+        CollectionsAndMeta(cols, colAnimeIds, pinnedIds, downloadedIds)
     }
 
     private val connectedTrackersFlow = combine(
@@ -123,16 +165,16 @@ class LibraryViewModel @Inject constructor(
         libraryDao.observeAll(),
         filterState,
         syncState,
-        collectionsState,
-    ) { allEntries, filter, sync, (collections, colAnimeIds) ->
+        collectionsAndMetaState,
+    ) { allEntries, filter, sync, meta ->
         val counts = WatchStatus.entries.associateWith { st ->
             allEntries.count { it.status == st }
         }
         val entryByAnimeId = allEntries.associateBy { it.animeId }
 
         val resolved: List<LibraryItemUi> = if (filter.collectionId != null) {
-            val animeById = loadAnimeMap(colAnimeIds)
-            colAnimeIds.map { animeId ->
+            val animeById = loadAnimeMap(meta.colAnimeIds)
+            meta.colAnimeIds.map { animeId ->
                 val entity = entryByAnimeId[animeId]
                 val animeEntity = animeById[animeId]
                 LibraryItemUi(
@@ -154,6 +196,9 @@ class LibraryViewModel @Inject constructor(
                         LibraryEntry(animeId = animeId, status = WatchStatus.PLANNED)
                     },
                     anime = animeEntity?.toUiAnime(),
+                    isPinned = animeId in meta.pinnedIds,
+                    hasDownloads = animeId in meta.downloadedIds,
+                    isLocalFolder = animeId.startsWith("local_folder:"),
                 )
             }
         } else {
@@ -176,37 +221,59 @@ class LibraryViewModel @Inject constructor(
                         updatedAt = entity.updatedAt,
                     ),
                     anime = animeEntity?.toUiAnime(),
+                    isPinned = entity.animeId in meta.pinnedIds,
+                    hasDownloads = entity.animeId in meta.downloadedIds,
+                    isLocalFolder = entity.animeId.startsWith("local_folder:"),
                 )
             }
         }
 
-        val filtered = if (filter.query.isBlank()) {
-            resolved
-        } else {
-            val q = filter.query.trim()
-            val fts = filter.ftsIds
-            resolved.filter { item ->
-                (fts != null && item.entry.animeId in fts) ||
-                    (item.anime?.titleRu?.contains(q, ignoreCase = true) == true) ||
-                    (item.anime?.titleEn?.contains(q, ignoreCase = true) == true) ||
-                    (item.entry.preferredVoiceover?.contains(q, ignoreCase = true) == true)
+        val nowMs = System.currentTimeMillis()
+        val smartFiltered = when (filter.smartFilter) {
+            LibrarySmartFilter.ALL -> resolved
+            LibrarySmartFilter.OFFLINE_DOWNLOADED -> resolved.filter { it.hasDownloads || it.isLocalFolder }
+            LibrarySmartFilter.PINNED -> resolved.filter { it.isPinned }
+            LibrarySmartFilter.WITH_NOTES -> resolved.filter { !it.entry.userNote.isNullOrBlank() }
+            LibrarySmartFilter.STALE_30D -> resolved.filter {
+                it.entry.updatedAt > 0L && (nowMs - it.entry.updatedAt) >= THIRTY_DAYS_MS
             }
         }
 
-        val sorted = when (filter.sort) {
-            LibrarySort.RECENT -> filtered.sortedByDescending { it.entry.updatedAt }
-            LibrarySort.TITLE -> filtered.sortedBy { it.anime?.titleRu ?: it.entry.animeId }
-            LibrarySort.SCORE -> filtered.sortedByDescending { it.entry.score.takeIf { s -> s > 0 }?.toFloat() ?: it.anime?.score ?: 0f }
+        val filtered = if (filter.query.isBlank()) {
+            smartFiltered
+        } else {
+            val q = filter.query.trim()
+            val fts = filter.ftsIds
+            smartFiltered.filter { item ->
+                (fts != null && item.entry.animeId in fts) ||
+                    (item.anime?.titleRu?.contains(q, ignoreCase = true) == true) ||
+                    (item.anime?.titleEn?.contains(q, ignoreCase = true) == true) ||
+                    (item.entry.preferredVoiceover?.contains(q, ignoreCase = true) == true) ||
+                    (item.entry.userNote?.contains(q, ignoreCase = true) == true)
+            }
         }
+
+        val secondaryComparator: Comparator<LibraryItemUi> = when (filter.sort) {
+            LibrarySort.RECENT -> compareByDescending { it.entry.updatedAt }
+            LibrarySort.TITLE -> compareBy { (it.anime?.titleRu ?: it.entry.animeId).lowercase() }
+            LibrarySort.SCORE -> compareByDescending {
+                it.entry.score.takeIf { s -> s > 0 }?.toFloat() ?: it.anime?.score ?: 0f
+            }
+        }
+        val sorted = filtered.sortedWith(
+            compareByDescending<LibraryItemUi> { it.isPinned }.then(secondaryComparator),
+        )
 
         LibraryUiState(
             selectedStatus = filter.status,
             selectedCollectionId = filter.collectionId,
-            collections = collections,
+            smartFilter = filter.smartFilter,
+            collections = meta.collections,
             searchQuery = filter.query,
             sort = filter.sort,
             countsByStatus = counts,
             items = sorted,
+            selectedAnimeIds = filter.selectedIds,
             shikimoriAccount = sync.account,
             connectedTrackersCount = sync.connectedCount,
             pendingSyncCount = sync.pending,
@@ -229,6 +296,15 @@ class LibraryViewModel @Inject constructor(
     fun selectStatus(status: WatchStatus) {
         selectedCollectionId.value = null
         selectedStatus.value = status
+        clearSelection()
+    }
+
+    fun selectSmartFilter(filter: LibrarySmartFilter) {
+        smartFilter.value = if (smartFilter.value == filter && filter != LibrarySmartFilter.ALL) {
+            LibrarySmartFilter.ALL
+        } else {
+            filter
+        }
     }
 
     fun selectCollection(collectionId: Long?) {
@@ -338,6 +414,108 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
+    fun togglePin(animeId: String) {
+        viewModelScope.launch {
+            settingsRepository.togglePinnedAnime(animeId)
+        }
+    }
+
+    fun toggleSelectItem(animeId: String) {
+        selectedAnimeIds.update { cur ->
+            if (animeId in cur) cur - animeId else cur + animeId
+        }
+    }
+
+    fun selectAllVisible() {
+        val visibleIds = uiState.value.items.map { it.entry.animeId }.toSet()
+        selectedAnimeIds.value = visibleIds
+    }
+
+    fun clearSelection() {
+        selectedAnimeIds.value = emptySet()
+    }
+
+    fun clearSyncMessage() {
+        syncMessage.value = null
+    }
+
+    fun batchChangeStatus(newStatus: WatchStatus) {
+        val ids = selectedAnimeIds.value.toList()
+        if (ids.isEmpty()) return
+        val itemsById = uiState.value.items.associateBy { it.entry.animeId }
+        clearSelection()
+        viewModelScope.launch {
+            var updated = 0
+            ids.forEach { animeId ->
+                val item = itemsById[animeId]
+                val anime = item?.anime
+                if (anime != null) {
+                    catalogRepository.setWatchStatus(anime, newStatus)
+                    multiTrackerSyncCoordinator.enqueueRateUpsertAll(
+                        animeId = anime.id,
+                        shikimoriId = anime.shikimoriId ?: anime.malId,
+                        malId = anime.malId ?: anime.shikimoriId,
+                        anilistId = anime.anilistId,
+                        status = newStatus,
+                        episodes = item.entry.watchedEpisodesCount,
+                        score = item.entry.score,
+                        rewatchCount = item.entry.rewatchCount,
+                        userNote = item.entry.userNote,
+                    )
+                    updated++
+                }
+            }
+            syncMessage.value = "Статус обновлён для $updated тайтл."
+        }
+    }
+
+    fun batchAddToCollection(collectionId: Long) {
+        val ids = selectedAnimeIds.value.toList()
+        if (ids.isEmpty()) return
+        clearSelection()
+        viewModelScope.launch {
+            val refs = ids.map { animeId ->
+                CollectionAnimeCrossRef(collectionId = collectionId, animeId = animeId)
+            }
+            collectionDao.addAnimeRefsToCollections(refs)
+            syncMessage.value = "Добавлено в коллекцию: ${ids.size}"
+        }
+    }
+
+    fun batchTogglePin() {
+        val ids = selectedAnimeIds.value.toList()
+        if (ids.isEmpty()) return
+        clearSelection()
+        viewModelScope.launch {
+            ids.forEach { settingsRepository.togglePinnedAnime(it) }
+            syncMessage.value = "Закрепление обновлено (${ids.size})"
+        }
+    }
+
+    fun batchDeleteFromLibrary() {
+        val ids = selectedAnimeIds.value.toList()
+        if (ids.isEmpty()) return
+        clearSelection()
+        viewModelScope.launch {
+            ids.forEach { libraryDao.delete(it) }
+            syncMessage.value = "Удалено из библиотеки: ${ids.size}"
+        }
+    }
+
+    fun importLocalFolder(treeUri: Uri, onImported: (String) -> Unit) {
+        viewModelScope.launch {
+            when (val res = localFolderMediaManager.importLocalFolderSeries(treeUri)) {
+                is AppResult.Success -> {
+                    syncMessage.value = "Локальная папка добавлена в библиотеку"
+                    onImported(res.data)
+                }
+                is AppResult.Error -> {
+                    syncMessage.value = res.error.message
+                }
+            }
+        }
+    }
+
     private fun com.aninya.core.database.entity.AnimeEntity.toUiAnime(): Anime = Anime(
         id = id,
         shikimoriId = shikimoriId,
@@ -357,12 +535,29 @@ class LibraryViewModel @Inject constructor(
         score = score,
     )
 
+    private data class FilterBase(
+        val status: WatchStatus,
+        val collectionId: Long?,
+        val smartFilter: LibrarySmartFilter,
+        val query: String,
+        val sort: LibrarySort,
+    )
+
     private data class FilterSpec(
         val status: WatchStatus,
         val collectionId: Long?,
+        val smartFilter: LibrarySmartFilter,
         val query: String,
         val sort: LibrarySort,
         val ftsIds: Set<String>?,
+        val selectedIds: Set<String>,
+    )
+
+    private data class CollectionsAndMeta(
+        val collections: List<CollectionWithCountRow>,
+        val colAnimeIds: List<String>,
+        val pinnedIds: Set<String>,
+        val downloadedIds: Set<String>,
     )
 
     private data class SyncBannerState(
@@ -375,5 +570,7 @@ class LibraryViewModel @Inject constructor(
 
     companion object {
         private val FTS_RESERVED_OPERATORS = setOf("AND", "OR", "NOT", "NEAR")
+        private const val THIRTY_DAYS_MS = 30L * 24L * 60L * 60L * 1000L
     }
 }
+

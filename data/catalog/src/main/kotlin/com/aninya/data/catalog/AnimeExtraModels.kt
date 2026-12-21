@@ -30,6 +30,13 @@ data class EpisodePreviewInfo(
     val title: String? = null,
 )
 
+data class AnimeThemes(
+    val openings: List<String> = emptyList(),
+    val endings: List<String> = emptyList(),
+) {
+    val isEmpty: Boolean get() = openings.isEmpty() && endings.isEmpty()
+}
+
 data class AnimeRichExtras(
     val studios: List<String> = emptyList(),
     val ageRating: String? = null,
@@ -42,6 +49,7 @@ data class AnimeRichExtras(
     val screenshots: List<String> = emptyList(),
     val episodePreviews: List<EpisodePreviewInfo> = emptyList(),
     val jikanEpisodes: Map<Int, JikanEpisodeMeta> = emptyMap(),
+    val themes: AnimeThemes = AnimeThemes(),
 )
 
 data class PersonalRecommendations(

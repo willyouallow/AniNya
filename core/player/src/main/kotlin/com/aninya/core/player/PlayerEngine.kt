@@ -1,6 +1,8 @@
 package com.aninya.core.player
 
 import com.aninya.core.model.Anime4kPreset
+import com.aninya.core.model.HwDecMode
+import com.aninya.core.model.SubAssOverrideMode
 import com.aninya.core.model.VideoStream
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.roundToInt
@@ -36,6 +38,16 @@ data class PlayerChapter(
     val startSec: Double,
 )
 
+data class PlayerDiagnostics(
+    val videoCodec: String = "",
+    val audioCodec: String = "",
+    val hwdecCurrent: String = "",
+    val fps: Double = 0.0,
+    val droppedFrames: Int = 0,
+    val cacheSpeedBytesPerSec: Long = 0L,
+    val cacheDurationSec: Double = 0.0,
+)
+
 enum class VideoAspectMode(
     val label: String,
     val shortBadge: String,
@@ -61,24 +73,34 @@ data class PlayerState(
     val selectedSubtitleId: Int? = null,
     val secondarySubtitleId: Int? = null,
     val subtitleScale: Float = 1.0f,
+    val subPosPercent: Int = 100,
+    val subAssOverride: SubAssOverrideMode = SubAssOverrideMode.OFF,
+    val subBackgroundBox: Boolean = false,
     val subtitleDelaySec: Double = 0.0,
     val audioDelayMs: Int = 0,
     val audioBoostPercent: Int = 100,
     val nightAudioMode: Boolean = false,
     val debandEnabled: Boolean = false,
+    val hwDecMode: HwDecMode = HwDecMode.AUTO,
     val brightness: Int = 0,
     val contrast: Int = 0,
     val saturation: Int = 0,
     val gamma: Int = 0,
+    val abLoopStartMs: Long? = null,
+    val abLoopEndMs: Long? = null,
     val chapters: List<PlayerChapter> = emptyList(),
     val anime4kPreset: Anime4kPreset = Anime4kPreset.OFF,
     val aspectMode: VideoAspectMode = VideoAspectMode.FIT,
     val shaderFallbackMessage: String? = null,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
+    val diagnostics: PlayerDiagnostics = PlayerDiagnostics(),
 ) {
     val subDelayMs: Int
         get() = (subtitleDelaySec * 1000.0).roundToInt()
+
+    val isAbLoopActive: Boolean
+        get() = abLoopStartMs != null && abLoopEndMs != null
 }
 
 typealias PlayerEngineState = PlayerState
@@ -102,13 +124,21 @@ interface PlayerEngine {
     fun addExternalSubtitle(filePath: String, title: String? = null, lang: String? = null)
     fun setSubtitleScale(scale: Float)
     fun setSubFontScale(scale: Float)
+    fun setSubPosPercent(percent: Int)
+    fun setSubAssOverride(mode: SubAssOverrideMode)
+    fun setSubBackgroundBox(enabled: Boolean)
     fun setSubtitleDelay(delaySec: Double)
     fun setSubDelayMs(delayMs: Int)
     fun setAudioDelayMs(delayMs: Int)
     fun setAudioBoost(percent: Int)
     fun setNightAudioMode(enabled: Boolean)
     fun setDeband(enabled: Boolean)
+    fun setHwDecMode(mode: HwDecMode)
     fun setColorEq(brightness: Int, contrast: Int, saturation: Int, gamma: Int)
+    fun setAbLoopA(positionMs: Long = state.value.positionMs)
+    fun setAbLoopB(positionMs: Long = state.value.positionMs)
+    fun clearAbLoop()
+    fun refreshDiagnostics()
     fun frameStep(forward: Boolean)
     fun seekToChapter(index: Int)
     fun refreshChapters()

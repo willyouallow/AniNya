@@ -13,9 +13,11 @@ import com.aninya.core.database.dao.LibraryDao
 import com.aninya.core.datastore.SettingsRepository
 import com.aninya.core.model.Anime4kPreset
 import com.aninya.core.model.DohProvider
+import com.aninya.core.model.HwDecMode
 import com.aninya.core.model.MirrorProbeResult
 import com.aninya.core.model.NetworkSettings
 import com.aninya.core.model.ProxyConfig
+import com.aninya.core.model.ThemeMode
 import com.aninya.core.model.ThemePalette
 import com.aninya.core.model.UserPreferences
 import com.aninya.core.network.MirrorConfigManager
@@ -212,6 +214,18 @@ class AppShellViewModel @Inject constructor(
         }
     }
 
+    fun selectThemeMode(mode: ThemeMode) {
+        viewModelScope.launch {
+            settingsRepository.setThemeMode(mode)
+        }
+    }
+
+    fun toggleDynamicSystemColor(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setDynamicSystemColor(enabled)
+        }
+    }
+
     fun toggleDynamicPoster(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepository.setDynamicPosterTheme(enabled)
@@ -221,6 +235,42 @@ class AppShellViewModel @Inject constructor(
     fun selectAnime4k(preset: Anime4kPreset) {
         viewModelScope.launch {
             settingsRepository.setAnime4kPreset(preset)
+        }
+    }
+
+    fun selectHwDecMode(mode: HwDecMode) {
+        viewModelScope.launch {
+            settingsRepository.setHwDecMode(mode)
+        }
+    }
+
+    fun toggleAutoNextEpisode(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setAutoNextEpisode(enabled)
+        }
+    }
+
+    fun setAutoNextCountdownSec(seconds: Int) {
+        viewModelScope.launch {
+            settingsRepository.setAutoNextCountdownSec(seconds)
+        }
+    }
+
+    fun setDoubleTapSeekSec(seconds: Int) {
+        viewModelScope.launch {
+            settingsRepository.setDoubleTapSeekSec(seconds)
+        }
+    }
+
+    fun setHoldPlaybackSpeed(speed: Float) {
+        viewModelScope.launch {
+            settingsRepository.setHoldPlaybackSpeed(speed)
+        }
+    }
+
+    fun toggleOfflineMode(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setOfflineMode(enabled)
         }
     }
 

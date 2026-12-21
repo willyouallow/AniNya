@@ -94,6 +94,15 @@ class DownloadEpisodeWorker @AssistedInject constructor(
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        DOWNLOAD_SEMAPHORE.acquire()
+        try {
+            doWorkInternal()
+        } finally {
+            DOWNLOAD_SEMAPHORE.release()
+        }
+    }
+
+    private suspend fun doWorkInternal(): Result = withContext(Dispatchers.IO) {
         val animeId = inputData.getString(KEY_ANIME_ID) ?: return@withContext Result.failure()
         val animeTitle = inputData.getString(KEY_ANIME_TITLE) ?: animeId
         val episodeNumber = inputData.getInt(KEY_EPISODE_NUMBER, 1)
@@ -106,7 +115,7 @@ class DownloadEpisodeWorker @AssistedInject constructor(
         val audioUrl = inputData.getString(KEY_AUDIO_URL)
         val preferredQuality = inputData.getInt(KEY_PREFERRED_QUALITY, 0).takeIf { it > 0 }
 
-        // Если пользователь удалил или поставил на паузу запись, пока она стояла в очереди lane — завершаемся чисто.
+        // Если пользователь удалил или поставил на паузу запись, пока она ждала слот — завершаемся чисто.
         val initialEntry = runCatching { downloadDao.getEntry(animeId, episodeNumber, voiceover) }.getOrNull()
         if (
             initialEntry == null ||
@@ -147,9 +156,12 @@ class DownloadEpisodeWorker @AssistedInject constructor(
             return@withContext Result.failure()
         }
 
-        // Очищаем чужие временные папки для той же серии/озвучки (например, после смены качества)
+        // Очищаем чужие временные папки строго для той же серии/озвучки (без затрагивания соседних студий).
         downloadsRoot.listFiles()?.forEach { file ->
-            if (file.name.startsWith(".tmp_${basePrefix}_") && file.name != ".tmp_$safeBase") {
+            if (file.name.startsWith(".tmp_") &&
+                file.name != ".tmp_$safeBase" &&
+                matchesPrefixSafely(file.name, basePrefix)
+            ) {
                 runCatching { file.deleteRecursively() }
             }
         }
@@ -899,6 +911,8 @@ class DownloadEpisodeWorker @AssistedInject constructor(
         private const val DB_THROTTLE_MS = 500L
         private const val DB_PROGRESS_DELTA = 0.02f
         private const val MAX_RETRY_ATTEMPTS = 3
+        private val DOWNLOAD_SEMAPHORE = kotlinx.coroutines.sync.Semaphore(permits = 2)
+        private val HASH_SUFFIX_REGEX = Regex("^_[0-9a-f]{8}(_hls)?(\\..+)?$")
 
         const val KEY_ANIME_ID = "anime_id"
         const val KEY_ANIME_TITLE = "anime_title"
@@ -914,8 +928,20 @@ class DownloadEpisodeWorker @AssistedInject constructor(
 
         internal fun safeBasePrefix(animeId: String, episodeNumber: Int, voiceover: String): String {
             val safeAnime = animeId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
-            val safeVoice = voiceover.replace(Regex("[^a-zA-Z0-9а-яА-Я_-]"), "_")
+            val safeVoice = voiceover.replace(Regex("[^a-zA-Z0-9а-яА-ЯёЁ_-]"), "_")
             return "${safeAnime}_ep${episodeNumber}_$safeVoice"
+        }
+
+        /**
+         * Безопасно проверяет, принадлежит ли файл/папка [fileName] именно [basePrefix],
+         * не затрагивая другие студии с общим префиксом (например, `Studio` не матчит `Studio_Band`).
+         */
+        internal fun matchesPrefixSafely(fileName: String, basePrefix: String): Boolean {
+            val stripped = fileName.removePrefix(".tmp_")
+            if (stripped == basePrefix) return true
+            if (!stripped.startsWith(basePrefix)) return false
+            val tail = stripped.substring(basePrefix.length)
+            return tail.startsWith(".") || tail == "_hls" || tail.startsWith("_hls.") || HASH_SUFFIX_REGEX.matches(tail)
         }
 
         internal fun shortHash(input: String): String {

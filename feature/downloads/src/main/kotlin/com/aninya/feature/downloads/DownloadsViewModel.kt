@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.aninya.core.common.AppResult
 import com.aninya.core.datastore.SettingsRepository
 import com.aninya.core.model.UserPreferences
+import com.aninya.data.download.AnimeStorageSummary
 import com.aninya.data.download.DownloadEntryUi
 import com.aninya.data.download.DownloadRepository
 import com.aninya.data.download.SmartNotifyScheduler
@@ -13,16 +14,20 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class DownloadsUiState(
     val downloads: List<DownloadEntryUi> = emptyList(),
+    val storageBreakdown: List<AnimeStorageSummary> = emptyList(),
+    val totalStorageBytes: Long = 0L,
     val preferences: UserPreferences = UserPreferences(),
     val statusMessage: String? = null,
 )
 
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class DownloadsViewModel @Inject constructor(
     private val downloadRepository: DownloadRepository,
@@ -31,14 +36,22 @@ class DownloadsViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val statusMessage = MutableStateFlow<String?>(null)
+    private val downloadsFlow = downloadRepository.observeAllDownloads()
+
+    private val storageBreakdownFlow = downloadsFlow.mapLatest {
+        downloadRepository.computeStorageBreakdown()
+    }
 
     val uiState: StateFlow<DownloadsUiState> = combine(
-        downloadRepository.observeAllDownloads(),
+        downloadsFlow,
+        storageBreakdownFlow,
         settingsRepository.userPreferences,
         statusMessage,
-    ) { downloads, prefs, msg ->
+    ) { downloads, breakdown, prefs, msg ->
         DownloadsUiState(
             downloads = downloads,
+            storageBreakdown = breakdown,
+            totalStorageBytes = breakdown.sumOf { it.totalBytes },
             preferences = prefs,
             statusMessage = msg,
         )
@@ -73,6 +86,42 @@ class DownloadsViewModel @Inject constructor(
         viewModelScope.launch {
             downloadRepository.deleteDownload(item.animeId, item.episodeNumber, item.voiceover)
         }
+    }
+
+    fun deleteAllForAnime(animeId: String, title: String) {
+        viewModelScope.launch {
+            val count = downloadRepository.deleteAllForAnime(animeId)
+            statusMessage.value = if (count > 0) {
+                "Удалено $count серий («$title»)"
+            } else {
+                "Для «$title» нет скачанных файлов"
+            }
+        }
+    }
+
+    fun deleteAllWatchedDownloads() {
+        viewModelScope.launch {
+            val count = downloadRepository.deleteAllWatchedDownloads()
+            statusMessage.value = if (count > 0) {
+                "Очищено просмотренных серий: $count"
+            } else {
+                "Просмотренных офлайн-серий не найдено"
+            }
+        }
+    }
+
+    fun exportEpisode(item: DownloadEntryUi) {
+        viewModelScope.launch {
+            statusMessage.value = "Экспортируем серию ${item.episodeNumber} в Movies/AniNya…"
+            when (val res = downloadRepository.exportEpisodeToDevice(item)) {
+                is AppResult.Success -> statusMessage.value = "Сохранено: ${res.data}"
+                is AppResult.Error -> statusMessage.value = res.error.message
+            }
+        }
+    }
+
+    fun clearStatusMessage() {
+        statusMessage.value = null
     }
 
     fun updateSmartAutoDownload(

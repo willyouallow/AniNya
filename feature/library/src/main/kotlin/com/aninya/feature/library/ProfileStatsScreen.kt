@@ -312,6 +312,13 @@ fun ProfileStatsScreen(
                     }
                 }
 
+                // Активность просмотров за 12 недель + Streak (серия дней подряд)
+                if (state.activity.heatmapDays.isNotEmpty()) {
+                    item(key = "activity_heatmap") {
+                        WatchActivityHeatmapCard(activity = state.activity)
+                    }
+                }
+
                 // Распределение по статусам
                 if (state.totalTitles > 0) {
                     item(key = "status_breakdown") {
@@ -587,3 +594,118 @@ private fun formatRelativeAgo(timestampMs: Long): String {
         else -> "${diffSec / 86_400L} дн. назад"
     }
 }
+
+@Composable
+private fun WatchActivityHeatmapCard(activity: ActivitySummary) {
+    val weeks = remember(activity.heatmapDays) {
+        activity.heatmapDays.chunked(7)
+    }
+    val primary = MaterialTheme.colorScheme.primary
+    val emptyColor = MaterialTheme.colorScheme.surfaceContainerHighest
+
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Активность за 12 недель",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                )
+                Text(
+                    text = "${activity.activeDaysLast12Weeks} акт. дн.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "Текущая серия",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = "${activity.currentStreakDays} дн.",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "Лучшая серия",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = "${activity.bestStreakDays} дн.",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            }
+
+            // 12 колонок (недели) × 7 строк (дни)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                weeks.forEach { weekDays ->
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        weekDays.forEach { cell ->
+                            val cellColor = when (cell.level) {
+                                0 -> emptyColor
+                                1 -> primary.copy(alpha = 0.30f)
+                                2 -> primary.copy(alpha = 0.55f)
+                                3 -> primary.copy(alpha = 0.80f)
+                                else -> primary
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(cellColor),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

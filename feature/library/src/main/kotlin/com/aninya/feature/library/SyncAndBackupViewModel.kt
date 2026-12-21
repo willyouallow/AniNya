@@ -6,8 +6,10 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aninya.core.common.AppResult
+import com.aninya.core.datastore.SettingsRepository
 import com.aninya.data.tracker.AnixartImportPreview
 import com.aninya.data.tracker.AnixartImporter
+import com.aninya.data.tracker.AutoBackupScheduler
 import com.aninya.data.tracker.BackupManager
 import com.aninya.data.tracker.MalXmlExporter
 import com.aninya.data.tracker.MultiTrackerSyncCoordinator
@@ -50,6 +52,8 @@ data class SyncBackupUiState(
     val aniListClientId: String = "",
     val malClientId: String = "",
     val webDavConfig: WebDavConfig = WebDavConfig(),
+    val autoBackupIntervalDays: Int = 0,
+    val autoBackupWifiOnly: Boolean = true,
     val isBusy: Boolean = false,
     val statusMessage: String? = null,
     val anixartProgressText: String? = null,
@@ -66,6 +70,8 @@ class SyncAndBackupViewModel @Inject constructor(
     private val malXmlExporter: MalXmlExporter,
     private val anixartImporter: AnixartImporter,
     private val backupManager: BackupManager,
+    private val settingsRepository: SettingsRepository,
+    private val autoBackupScheduler: AutoBackupScheduler,
 ) : ViewModel() {
 
     private val localState = MutableStateFlow(
@@ -126,7 +132,8 @@ class SyncAndBackupViewModel @Inject constructor(
     val uiState: StateFlow<SyncBackupUiState> = combine(
         accountsFlow,
         localState,
-    ) { acc, local ->
+        settingsRepository.userPreferences,
+    ) { acc, local, prefs ->
         val c = acc.counts
         local.copy(
             account = acc.shiki,
@@ -137,12 +144,28 @@ class SyncAndBackupViewModel @Inject constructor(
             aniListPendingCount = c.aniListPending,
             malPendingCount = c.malPending,
             failedSyncCount = c.failed,
+            autoBackupIntervalDays = prefs.autoBackupIntervalDays,
+            autoBackupWifiOnly = prefs.autoBackupWifiOnly,
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = localState.value,
     )
+
+    fun updateAutoBackupSchedule(intervalDays: Int, wifiOnly: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setAutoBackupConfig(intervalDays, wifiOnly)
+            autoBackupScheduler.syncSchedule(intervalDays, wifiOnly)
+            val msg = if (intervalDays <= 0) {
+                "Авто-бэкап на WebDAV отключён"
+            } else {
+                val net = if (wifiOnly) "только по Wi-Fi" else "при любой сети"
+                "Авто-бэкап на WebDAV включён: раз в $intervalDays дн. ($net)"
+            }
+            localState.update { it.copy(statusMessage = msg) }
+        }
+    }
 
     fun syncAllTrackersNow() {
         viewModelScope.launch {

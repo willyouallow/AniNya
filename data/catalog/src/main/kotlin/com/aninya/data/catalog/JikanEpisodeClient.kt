@@ -40,9 +40,21 @@ private data class JikanEpisodeDto(
     val recap: Boolean = false,
 )
 
+@Serializable
+private data class JikanThemesResponse(
+    val data: JikanThemesDataDto? = null,
+)
+
+@Serializable
+private data class JikanThemesDataDto(
+    val openings: List<String> = emptyList(),
+    val endings: List<String> = emptyList(),
+)
+
 /**
  * Клиент бесплатного публичного Jikan v4 REST API (`https://api.jikan.moe/v4`)
- * для получения флагов филлеров (`filler`), рекапов (`recap`) и названий серий по MAL ID.
+ * для получения флагов филлеров (`filler`), рекапов (`recap`), названий серий
+ * и списка опенингов/эндингов (`/themes`) по MAL ID.
  * Поддерживает пагинацию до 5 страниц (до 500 серий), бережную обработку rate-limit (429)
  * и 30-минутный in-memory LRU кэш.
  */
@@ -57,9 +69,18 @@ class JikanEpisodeClient @Inject constructor(
         val episodes: Map<Int, JikanEpisodeMeta>,
     )
 
+    private data class ThemesCacheEntry(
+        val expiresAtMs: Long,
+        val themes: AnimeThemes,
+    )
+
     private val cacheLock = Any()
     private val cache = object : LinkedHashMap<Long, CacheEntry>(CACHE_MAX_ENTRIES + 1, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, CacheEntry>?): Boolean =
+            size > CACHE_MAX_ENTRIES
+    }
+    private val themesCache = object : LinkedHashMap<Long, ThemesCacheEntry>(CACHE_MAX_ENTRIES + 1, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ThemesCacheEntry>?): Boolean =
             size > CACHE_MAX_ENTRIES
     }
 
@@ -81,12 +102,17 @@ class JikanEpisodeClient @Inject constructor(
         val collected = LinkedHashMap<Int, JikanEpisodeMeta>()
         var page = 1
         var hadSuccessfulPage = false
+        var allPagesSucceeded = true
 
         while (page <= MAX_PAGES) {
             if (page > 1) {
                 delay(PAGE_DELAY_MS)
             }
-            val pageResult = fetchPageWithRetry(malId = malId, page = page) ?: break
+            val pageResult = fetchPageWithRetry(malId = malId, page = page)
+            if (pageResult == null) {
+                allPagesSucceeded = false
+                break
+            }
             hadSuccessfulPage = true
             pageResult.data.forEach { dto ->
                 if (dto.malId > 0) {
@@ -105,7 +131,7 @@ class JikanEpisodeClient @Inject constructor(
         }
 
         val immutable = collected.toMap()
-        if (hadSuccessfulPage) {
+        if (hadSuccessfulPage && allPagesSucceeded) {
             synchronized(cacheLock) {
                 cache[malId] = CacheEntry(
                     expiresAtMs = System.currentTimeMillis() + CACHE_TTL_MS,
@@ -114,6 +140,56 @@ class JikanEpisodeClient @Inject constructor(
             }
         }
         immutable
+    }
+
+    suspend fun fetchThemes(malId: Long): AnimeThemes = withContext(ioDispatcher) {
+        if (malId <= 0L) return@withContext AnimeThemes()
+
+        val now = System.currentTimeMillis()
+        synchronized(cacheLock) {
+            val cached = themesCache[malId]
+            if (cached != null) {
+                if (cached.expiresAtMs > now) {
+                    return@withContext cached.themes
+                } else {
+                    themesCache.remove(malId)
+                }
+            }
+        }
+
+        val request = Request.Builder()
+            .url("$BASE_URL/anime/$malId/themes")
+            .header("Accept", "application/json")
+            .header("User-Agent", USER_AGENT)
+            .get()
+            .build()
+
+        repeat(2) { attempt ->
+            try {
+                okHttpClient.newCall(request).execute().use { resp ->
+                    when {
+                        resp.isSuccessful -> {
+                            val body = resp.body.string()
+                            val parsed = parseThemesJson(body, json)
+                            synchronized(cacheLock) {
+                                themesCache[malId] = ThemesCacheEntry(
+                                    expiresAtMs = System.currentTimeMillis() + CACHE_TTL_MS,
+                                    themes = parsed,
+                                )
+                            }
+                            return@withContext parsed
+                        }
+                        resp.code == 429 && attempt == 0 -> delay(RATE_LIMIT_RETRY_DELAY_MS)
+                        else -> return@withContext AnimeThemes()
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                return@withContext AnimeThemes()
+            }
+        }
+        AnimeThemes()
     }
 
     private suspend fun fetchPageWithRetry(malId: Long, page: Int): JikanEpisodesResponse? {
@@ -150,11 +226,20 @@ class JikanEpisodeClient @Inject constructor(
 
     companion object {
         private const val BASE_URL = "https://api.jikan.moe/v4"
-        private const val USER_AGENT = "AniNya/0.5"
+        private const val USER_AGENT = "AniNya/0.6"
         private const val MAX_PAGES = 5
         private const val PAGE_DELAY_MS = 380L
         private const val RATE_LIMIT_RETRY_DELAY_MS = 1_100L
         private const val CACHE_TTL_MS = 30L * 60L * 1_000L
         private const val CACHE_MAX_ENTRIES = 64
+
+        internal fun parseThemesJson(rawJson: String, json: Json): AnimeThemes {
+            val dto = runCatching { json.decodeFromString<JikanThemesResponse>(rawJson) }.getOrNull()?.data
+                ?: return AnimeThemes()
+            return AnimeThemes(
+                openings = dto.openings.map { it.trim() }.filter { it.isNotBlank() }.distinct(),
+                endings = dto.endings.map { it.trim() }.filter { it.isNotBlank() }.distinct(),
+            )
+        }
     }
 }

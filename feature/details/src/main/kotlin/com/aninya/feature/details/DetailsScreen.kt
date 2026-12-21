@@ -137,6 +137,8 @@ fun DetailsScreen(
     DynamicPosterTheme(
         seedColorArgb = state.seedColorArgb,
         enabled = state.dynamicPosterThemeEnabled,
+        themeMode = state.themeMode,
+        dynamicSystemColor = state.dynamicSystemColor,
         oledDarkMode = state.oledDarkMode,
         trueAmoledBlack = state.trueAmoledBlack,
         palette = state.themePalette,
@@ -919,6 +921,8 @@ private fun DetailsContent(
                         anime = anime,
                         extras = state.richExtras,
                         isLoadingExtras = state.isLoadingExtras,
+                        relatedStatuses = state.relatedStatuses,
+                        currentWatchStatus = state.libraryEntry?.status,
                         onOpenAnime = onOpenAnime,
                         onOpenTrailer = { url -> openExternalUrl(context, url) },
                         onClickStudio = onClickStudio,

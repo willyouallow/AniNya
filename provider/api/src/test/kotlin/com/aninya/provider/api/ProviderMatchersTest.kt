@@ -83,4 +83,13 @@ class ProviderMatchersTest {
         )
         assertEquals(null, SourceTitleMatcher.findBestMatch(brotherhood, oldFma))
     }
+
+    @Test
+    fun `VoiceoverExtractor keeps subtitle tracks distinct from AniLiberty dub`() {
+        assertEquals("AniLiberty", VoiceoverExtractor.normalizeStudio("AniLibria"))
+        assertEquals("AniLiberty", VoiceoverExtractor.normalizeStudio("AniLibria.TV"))
+        assertEquals("AniLiberty (Субтитры)", VoiceoverExtractor.normalizeStudio("AniLibria (Субтитры)"))
+        assertEquals("AniLiberty (Субтитры)", VoiceoverExtractor.normalizeStudio("AniLibria Sub"))
+        assertEquals("Субтитры", VoiceoverExtractor.normalizeStudio("Русские субтитры"))
+    }
 }

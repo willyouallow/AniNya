@@ -1,6 +1,11 @@
 package com.aninya.app
 
 import android.app.KeyguardManager
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Build
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -23,7 +28,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
@@ -56,15 +64,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.aninya.core.common.AppDiagnosticsLog
 import com.aninya.core.designsystem.theme.AniNyaTokens
 import com.aninya.core.model.Anime4kPreset
 import com.aninya.core.model.DohProvider
+import com.aninya.core.model.HwDecMode
 import com.aninya.core.model.ProxyConfig
 import com.aninya.core.model.ProxyType
+import com.aninya.core.model.ThemeMode
 import com.aninya.core.model.ThemePalette
 import java.net.URI
 import kotlin.math.roundToInt
@@ -165,8 +178,16 @@ internal fun AppearancePlayerSettingsScreen(
     onToggleOled: (Boolean) -> Unit,
     onToggleTrueAmoledBlack: (Boolean) -> Unit,
     onSelectThemePalette: (ThemePalette) -> Unit,
+    onSelectThemeMode: (ThemeMode) -> Unit = {},
+    onToggleDynamicSystemColor: (Boolean) -> Unit = {},
     onToggleDynamicPoster: (Boolean) -> Unit,
     onSelectAnime4k: (Anime4kPreset) -> Unit,
+    onSelectHwDecMode: (HwDecMode) -> Unit = {},
+    onToggleAutoNextEpisode: (Boolean) -> Unit = {},
+    onSetAutoNextCountdownSec: (Int) -> Unit = {},
+    onSetDoubleTapSeekSec: (Int) -> Unit = {},
+    onSetHoldPlaybackSpeed: (Float) -> Unit = {},
+    onToggleOfflineMode: (Boolean) -> Unit = {},
     onToggleDeband: (Boolean) -> Unit,
     onSetAudioBoostPercent: (Int) -> Unit,
     onToggleNightAudioMode: (Boolean) -> Unit,
@@ -207,6 +228,30 @@ internal fun AppearancePlayerSettingsScreen(
                             "Внешний вид",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                         )
+                        Text(
+                            text = "Режим темы",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            ThemeMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = prefs.themeMode == mode,
+                                    onClick = { onSelectThemeMode(mode) },
+                                    label = { Text(mode.displayName) },
+                                )
+                            }
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            SettingsToggleRow(
+                                title = "Material You (цвета обоев)",
+                                subtitle = "Использовать динамическую системную палитру Android 12+",
+                                checked = prefs.dynamicSystemColor,
+                                onCheckedChange = onToggleDynamicSystemColor,
+                            )
+                        }
                         Text(
                             text = "Цветовая палитра акцентов",
                             style = MaterialTheme.typography.labelLarge,
@@ -260,6 +305,12 @@ internal fun AppearancePlayerSettingsScreen(
                             subtitle = "Скрывать названия и превью ещё не просмотренных серий",
                             checked = prefs.antiSpoilerMode,
                             onCheckedChange = onToggleAntiSpoiler,
+                        )
+                        SettingsToggleRow(
+                            title = "Офлайн-режим",
+                            subtitle = "Быстрый доступ к скачанным сериям и локальным папкам без сети",
+                            checked = prefs.offlineMode,
+                            onCheckedChange = onToggleOfflineMode,
                         )
                     }
                 }
@@ -345,12 +396,85 @@ internal fun AppearancePlayerSettingsScreen(
                                 )
                             }
                         }
+                        Text(
+                            text = "Аппаратное декодирование (hwdec)",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            HwDecMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = prefs.hwDecMode == mode,
+                                    onClick = { onSelectHwDecMode(mode) },
+                                    label = { Text(mode.displayName) },
+                                )
+                            }
+                        }
                         SettingsToggleRow(
                             title = "Дебандинг (Deband)",
                             subtitle = "Убирает ступеньки градиентов в тёмных сценах (libmpv)",
                             checked = prefs.debandEnabled,
                             onCheckedChange = onToggleDeband,
                         )
+                        SettingsToggleRow(
+                            title = "Автопереход к следующей серии",
+                            subtitle = "Показывать таймер обратного отсчёта в конце серии с кнопками «Отмена» и «Сейчас»",
+                            checked = prefs.autoNextEpisode,
+                            onCheckedChange = onToggleAutoNextEpisode,
+                        )
+                        if (prefs.autoNextEpisode) {
+                            Text(
+                                text = "Таймер автоперехода: ${prefs.autoNextCountdownSec} сек.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                listOf(3, 5, 8, 10).forEach { sec ->
+                                    FilterChip(
+                                        selected = prefs.autoNextCountdownSec == sec,
+                                        onClick = { onSetAutoNextCountdownSec(sec) },
+                                        label = { Text("${sec}с") },
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = "Шаг перемотки двойным тапом: ${prefs.doubleTapSeekSec} сек.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            listOf(5, 10, 15, 30).forEach { sec ->
+                                FilterChip(
+                                    selected = prefs.doubleTapSeekSec == sec,
+                                    onClick = { onSetDoubleTapSeekSec(sec) },
+                                    label = { Text("${sec}с") },
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Скорость при удержании экрана: ${prefs.holdPlaybackSpeed}x",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            listOf(1.5f, 2.0f, 2.5f, 3.0f).forEach { spd ->
+                                FilterChip(
+                                    selected = kotlin.math.abs(prefs.holdPlaybackSpeed - spd) < 0.05f,
+                                    onClick = { onSetHoldPlaybackSpeed(spd) },
+                                    label = { Text("${spd}x") },
+                                )
+                            }
+                        }
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -839,6 +963,93 @@ internal fun AboutUpdatesScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                        }
+                    }
+                }
+            }
+
+            item(key = "diagnostics_logs") {
+                val context = LocalContext.current
+                val logEntries by AppDiagnosticsLog.entries.collectAsStateWithLifecycle()
+                val recentPreview = remember(logEntries) {
+                    logEntries.takeLast(12).joinToString("\n") { entry ->
+                        "[${entry.level}] ${entry.tag}: ${entry.message}"
+                    }
+                }
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.BugReport,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                text = "Диагностика и логи (${logEntries.size})",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            )
+                        }
+                        Text(
+                            text = "События плеера libmpv, загрузок, TorrServe и авто-бэкапа. Токены и пароли автоматически скрываются.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (recentPreview.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = recentPreview,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(10.dp),
+                                    maxLines = 12,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = "Журнал пуст — ошибок не зафиксировано.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    val exported = AppDiagnosticsLog.exportText()
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("AniNya Diagnostics", exported))
+                                    Toast.makeText(context, "Лог скопирован в буфер", Toast.LENGTH_SHORT).show()
+                                },
+                                enabled = logEntries.isNotEmpty(),
+                                shape = RoundedCornerShape(999.dp),
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.size(6.dp))
+                                Text("Скопировать лог")
+                            }
+                            OutlinedButton(
+                                onClick = { AppDiagnosticsLog.clear() },
+                                enabled = logEntries.isNotEmpty(),
+                                shape = RoundedCornerShape(999.dp),
+                            ) {
+                                Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.size(6.dp))
+                                Text("Очистить")
+                            }
                         }
                     }
                 }

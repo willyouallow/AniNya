@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -91,7 +92,9 @@ import com.aninya.core.designsystem.component.NetworkShieldBadge
 import com.aninya.core.model.Anime4kPreset
 import com.aninya.core.model.CatalogFilter
 import com.aninya.core.model.DohProvider
+import com.aninya.core.model.HwDecMode
 import com.aninya.core.model.ProxyConfig
+import com.aninya.core.model.ThemeMode
 import com.aninya.core.model.ThemePalette
 import com.aninya.feature.catalog.CatalogScreen
 import com.aninya.feature.catalog.MoodSwiperScreen
@@ -124,6 +127,7 @@ private data class PlayerRoute(
     val initialPositionMs: Long = 0L,
     val localVideoUri: String? = null,
     val localVideoTitle: String? = null,
+    val localVideoAuthHeader: String? = null,
 )
 
 @Serializable
@@ -179,14 +183,26 @@ fun AniNyaShell(
     onConsumeShareImageUri: () -> Unit = {},
     pendingRepoUrl: String? = null,
     onConsumeRepoUrl: () -> Unit = {},
+    pendingMagnetUrl: String? = null,
+    onConsumeMagnetUrl: () -> Unit = {},
+    pendingShortcutAction: String? = null,
+    onConsumeShortcutAction: () -> Unit = {},
     onRegisterUserLeaveHint: ((() -> Unit)?) -> Unit,
     onSelectDoh: (DohProvider, String) -> Unit,
     onSaveProxy: (ProxyConfig) -> Unit,
     onToggleOled: (Boolean) -> Unit,
     onToggleTrueAmoledBlack: (Boolean) -> Unit = {},
     onSelectThemePalette: (ThemePalette) -> Unit = {},
+    onSelectThemeMode: (ThemeMode) -> Unit = {},
+    onToggleDynamicSystemColor: (Boolean) -> Unit = {},
     onToggleDynamicPoster: (Boolean) -> Unit,
     onSelectAnime4k: (Anime4kPreset) -> Unit,
+    onSelectHwDecMode: (HwDecMode) -> Unit = {},
+    onToggleAutoNextEpisode: (Boolean) -> Unit = {},
+    onSetAutoNextCountdownSec: (Int) -> Unit = {},
+    onSetDoubleTapSeekSec: (Int) -> Unit = {},
+    onSetHoldPlaybackSpeed: (Float) -> Unit = {},
+    onToggleOfflineMode: (Boolean) -> Unit = {},
     onToggleDeband: (Boolean) -> Unit = {},
     onSetAudioBoostPercent: (Int) -> Unit = {},
     onToggleNightAudioMode: (Boolean) -> Unit = {},
@@ -218,6 +234,7 @@ fun AniNyaShell(
     var pendingOpenTrackersAfterOnboarding by rememberSaveable { mutableStateOf(false) }
     var pendingCatalogFilter by remember { mutableStateOf<CatalogFilter?>(null) }
     var pendingCatalogFilterRequestId by rememberSaveable { mutableIntStateOf(0) }
+    var externalSearchShortcutRequestId by rememberSaveable { mutableIntStateOf(0) }
 
     // Не мелькаем HomeScreen до загрузки настроек DataStore (иначе для новых пользователей видно мигание перед онбордингом).
     if (!state.isPreferencesLoaded) {
@@ -325,6 +342,34 @@ fun AniNyaShell(
         }
     }
 
+    LaunchedEffect(pendingMagnetUrl) {
+        if (!pendingMagnetUrl.isNullOrBlank()) {
+            navController.navigate(ExtensionsRoute) {
+                launchSingleTop = true
+            }
+        }
+    }
+
+    LaunchedEffect(pendingShortcutAction) {
+        when (pendingShortcutAction) {
+            "search" -> {
+                externalSearchShortcutRequestId += 1
+                navController.popBackStack(MainTabsRoute, inclusive = false)
+                onConsumeShortcutAction()
+            }
+            "downloads" -> {
+                navController.navigate(DownloadsRoute) { launchSingleTop = true }
+                onConsumeShortcutAction()
+            }
+            "trace" -> {
+                navController.navigate(TraceSearchRoute()) { launchSingleTop = true }
+                onConsumeShortcutAction()
+            }
+            null -> Unit
+            else -> onConsumeShortcutAction()
+        }
+    }
+
     val dialogUpdate = state.updateState.availableUpdate
     if (state.updateState.isDialogVisible && dialogUpdate != null) {
         AutoUpdateDialog(
@@ -357,6 +402,7 @@ fun AniNyaShell(
                 state = state,
                 pendingCatalogFilter = pendingCatalogFilter,
                 pendingCatalogFilterRequestId = pendingCatalogFilterRequestId,
+                externalSearchShortcutRequestId = externalSearchShortcutRequestId,
                 onRequestCatalogWithFilter = { filter ->
                     pendingCatalogFilter = filter
                     pendingCatalogFilterRequestId += 1
@@ -365,6 +411,7 @@ fun AniNyaShell(
                     pendingCatalogFilterRequestId = 0
                 },
                 onDisableIncognito = { onToggleIncognitoMode(false) },
+                onDisableOfflineMode = { onToggleOfflineMode(false) },
                 onOpenDetails = { animeId -> navController.navigate(DetailsRoute(animeId)) },
                 onOpenPlayer = { animeId, ep, providerId, voiceover ->
                     navController.navigate(PlayerRoute(animeId, ep, providerId, voiceover))
@@ -416,6 +463,10 @@ fun AniNyaShell(
                 initialPositionMs = route.initialPositionMs,
                 localVideoUri = route.localVideoUri,
                 localVideoTitle = route.localVideoTitle,
+                localVideoHeaders = route.localVideoAuthHeader
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { mapOf("Authorization" to it) }
+                    ?: emptyMap(),
             )
         }
         composable<TraceSearchRoute> { backStackEntry ->
@@ -451,10 +502,27 @@ fun AniNyaShell(
                 onBack = { navController.popBackStack() },
                 pendingRepoUrl = pendingRepoUrl,
                 onConsumePendingRepoUrl = onConsumeRepoUrl,
+                pendingMagnetUrl = pendingMagnetUrl,
+                onConsumePendingMagnetUrl = onConsumeMagnetUrl,
+                onOpenAnime = { animeId ->
+                    navController.navigate(DetailsRoute(animeId))
+                },
                 onOpenExternalAnime = { pkg, url, title, poster ->
                     onOpenExternalAnime(pkg, url, title, poster) { animeId ->
                         navController.navigate(DetailsRoute(animeId))
                     }
+                },
+                onPlayDirectStream = { url, title, authHeader ->
+                    navController.navigate(
+                        PlayerRoute(
+                            animeId = "torrserve",
+                            episodeNumber = 1,
+                            providerId = "torrserve",
+                            localVideoUri = url,
+                            localVideoTitle = title,
+                            localVideoAuthHeader = authHeader,
+                        ),
+                    )
                 },
             )
         }
@@ -490,8 +558,16 @@ fun AniNyaShell(
                 onToggleOled = onToggleOled,
                 onToggleTrueAmoledBlack = onToggleTrueAmoledBlack,
                 onSelectThemePalette = onSelectThemePalette,
+                onSelectThemeMode = onSelectThemeMode,
+                onToggleDynamicSystemColor = onToggleDynamicSystemColor,
                 onToggleDynamicPoster = onToggleDynamicPoster,
                 onSelectAnime4k = onSelectAnime4k,
+                onSelectHwDecMode = onSelectHwDecMode,
+                onToggleAutoNextEpisode = onToggleAutoNextEpisode,
+                onSetAutoNextCountdownSec = onSetAutoNextCountdownSec,
+                onSetDoubleTapSeekSec = onSetDoubleTapSeekSec,
+                onSetHoldPlaybackSpeed = onSetHoldPlaybackSpeed,
+                onToggleOfflineMode = onToggleOfflineMode,
                 onToggleDeband = onToggleDeband,
                 onSetAudioBoostPercent = onSetAudioBoostPercent,
                 onToggleNightAudioMode = onToggleNightAudioMode,
@@ -643,9 +719,11 @@ private fun MainTabsScaffold(
     state: AppShellUiState,
     pendingCatalogFilter: CatalogFilter?,
     pendingCatalogFilterRequestId: Int,
+    externalSearchShortcutRequestId: Int,
     onRequestCatalogWithFilter: (CatalogFilter) -> Unit,
     onConsumeCatalogFilter: () -> Unit,
     onDisableIncognito: () -> Unit,
+    onDisableOfflineMode: () -> Unit,
     onOpenDetails: (String) -> Unit,
     onOpenPlayer: (animeId: String, ep: Int, providerId: String, voiceover: String?) -> Unit,
     onOpenMoodSwiper: () -> Unit,
@@ -666,6 +744,13 @@ private fun MainTabsScaffold(
     LaunchedEffect(pendingCatalogFilterRequestId) {
         if (pendingCatalogFilterRequestId > 0) {
             currentTab = TopDestination.CATALOG
+        }
+    }
+
+    LaunchedEffect(externalSearchShortcutRequestId) {
+        if (externalSearchShortcutRequestId > 0) {
+            currentTab = TopDestination.CATALOG
+            searchFocusRequestId += 1
         }
     }
 
@@ -722,6 +807,16 @@ private fun MainTabsScaffold(
             if (state.userPreferences.incognitoMode) {
                 IncognitoBanner(
                     onExitIncognito = onDisableIncognito,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
+
+            if (state.userPreferences.offlineMode) {
+                OfflineModeBanner(
+                    onOpenDownloads = onOpenDownloads,
+                    onExitOfflineMode = onDisableOfflineMode,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp),
@@ -1100,3 +1195,44 @@ private fun SettingsRowItem(
         )
     }
 }
+
+@Composable
+private fun OfflineModeBanner(
+    onOpenDownloads: () -> Unit,
+    onExitOfflineMode: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.WifiOff,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = "Офлайн-режим",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onOpenDownloads) {
+                Text("Загрузки")
+            }
+            TextButton(onClick = onExitOfflineMode) {
+                Text("Выйти")
+            }
+        }
+    }
+}
+

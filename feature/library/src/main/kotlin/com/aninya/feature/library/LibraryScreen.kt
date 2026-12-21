@@ -1,28 +1,43 @@
 package com.aninya.feature.library
 
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.OfflinePin
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -81,7 +96,7 @@ private val STATUS_LABELS = mapOf(
 
 private val LIBRARY_COLLECTION_EMOJIS = listOf("📁", "❤️", "🔥", "🌙", "👑", "🤝", "☕", "🎬")
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun LibraryScreen(
     onAnimeClick: (String) -> Unit,
@@ -89,9 +104,48 @@ fun LibraryScreen(
     viewModel: LibraryViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     var createCollectionDialogOpen by remember { mutableStateOf(false) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var pendingDeleteCollection by remember { mutableStateOf<CollectionWithCountRow?>(null) }
+    var batchStatusMenuExpanded by remember { mutableStateOf(false) }
+    var batchCollectionMenuExpanded by remember { mutableStateOf(false) }
+    var confirmBatchDelete by remember { mutableStateOf(false) }
+
+    val folderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { treeUri ->
+        if (treeUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+            viewModel.importLocalFolder(treeUri) { importedAnimeId ->
+                onAnimeClick(importedAnimeId)
+            }
+        }
+    }
+
+    if (confirmBatchDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmBatchDelete = false },
+            title = { Text("Удалить выбранные (${state.selectedAnimeIds.size})?") },
+            text = { Text("Тайтлы будут удалены из вашей локальной библиотеки.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.batchDeleteFromLibrary()
+                        confirmBatchDelete = false
+                    },
+                ) { Text("Удалить") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmBatchDelete = false }) { Text("Отмена") }
+            },
+        )
+    }
 
     pendingDeleteCollection?.let { target ->
         AlertDialog(
@@ -254,20 +308,120 @@ fun LibraryScreen(
             }
         }
 
+        // Панель пакетных действий при выделении (долгое нажатие на карточку)
+        if (state.isSelectionMode) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = viewModel::clearSelection) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Снять выделение")
+                        }
+                        Text(
+                            text = "Выбрано: ${state.selectedAnimeIds.size}",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = viewModel::selectAllVisible) {
+                            Icon(Icons.Rounded.SelectAll, contentDescription = "Выбрать все")
+                        }
+                        Box {
+                            IconButton(onClick = { batchStatusMenuExpanded = true }) {
+                                Icon(Icons.Rounded.SwapHoriz, contentDescription = "Сменить статус")
+                            }
+                            DropdownMenu(
+                                expanded = batchStatusMenuExpanded,
+                                onDismissRequest = { batchStatusMenuExpanded = false },
+                            ) {
+                                WatchStatus.entries.forEach { st ->
+                                    DropdownMenuItem(
+                                        text = { Text(STATUS_LABELS[st] ?: st.name) },
+                                        onClick = {
+                                            viewModel.batchChangeStatus(st)
+                                            batchStatusMenuExpanded = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        if (state.collections.isNotEmpty()) {
+                            Box {
+                                IconButton(onClick = { batchCollectionMenuExpanded = true }) {
+                                    Icon(Icons.AutoMirrored.Rounded.DriveFileMove, contentDescription = "В коллекцию")
+                                }
+                                DropdownMenu(
+                                    expanded = batchCollectionMenuExpanded,
+                                    onDismissRequest = { batchCollectionMenuExpanded = false },
+                                ) {
+                                    state.collections.forEach { col ->
+                                        DropdownMenuItem(
+                                            text = { Text("${col.emoji} ${col.name}") },
+                                            onClick = {
+                                                viewModel.batchAddToCollection(col.id)
+                                                batchCollectionMenuExpanded = false
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        IconButton(onClick = viewModel::batchTogglePin) {
+                            Icon(Icons.Rounded.PushPin, contentDescription = "Закрепить / открепить")
+                        }
+                        IconButton(onClick = { confirmBatchDelete = true }) {
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                contentDescription = "Удалить",
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         state.syncMessage?.let { msg ->
             Card(
                 shape = RoundedCornerShape(12.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clickable { viewModel.clearSyncMessage() },
             ) {
-                Text(
-                    text = msg,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.padding(10.dp),
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        Icons.Rounded.Close,
+                        contentDescription = "Скрыть",
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
         }
 
@@ -286,7 +440,21 @@ fun LibraryScreen(
             }
         }
 
-        // Пользовательские коллекции / папки
+        // Умные фильтры (Офлайн, Закреплённые, С заметками, Давно не смотрел)
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(LibrarySmartFilter.entries, key = { "sf_${it.name}" }) { sf ->
+                FilterChip(
+                    selected = state.smartFilter == sf,
+                    onClick = { viewModel.selectSmartFilter(sf) },
+                    label = { Text(sf.label) },
+                )
+            }
+        }
+
+        // Пользовательские коллекции / папки + импорт локальной папки с сериалом
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -297,7 +465,16 @@ fun LibraryScreen(
                     leadingIcon = {
                         Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
                     },
-                    label = { Text("+ Папка") },
+                    label = { Text("+ Коллекция") },
+                )
+            }
+            item(key = "import_local_folder") {
+                AssistChip(
+                    onClick = { folderPicker.launch(null) },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    label = { Text("+ Папка с видео") },
                 )
             }
             items(state.collections, key = { "col_${it.id}" }) { col ->
@@ -340,6 +517,8 @@ fun LibraryScreen(
                         text = when {
                             state.searchQuery.isNotBlank() ->
                                 "По запросу «${state.searchQuery}» ничего не найдено."
+                            state.smartFilter != LibrarySmartFilter.ALL ->
+                                "Нет тайтлов под фильтр «${state.smartFilter.label}»."
                             activeCollection != null ->
                                 "В папке «${activeCollection.emoji} ${activeCollection.name}» пока пусто.\nДобавляй тайтлы через кнопку «📁 В коллекцию» в карточке аниме."
                             else ->
@@ -360,9 +539,19 @@ fun LibraryScreen(
                         key = { it.entry.animeId },
                         contentType = { "library_entry" },
                     ) { item ->
+                        val isSelected = item.entry.animeId in state.selectedAnimeIds
                         LibraryEntryCard(
                             item = item,
-                            onClick = { onAnimeClick(item.entry.animeId) },
+                            isSelected = isSelected,
+                            isSelectionMode = state.isSelectionMode,
+                            onClick = {
+                                if (state.isSelectionMode) {
+                                    viewModel.toggleSelectItem(item.entry.animeId)
+                                } else {
+                                    onAnimeClick(item.entry.animeId)
+                                }
+                            },
+                            onLongClick = { viewModel.toggleSelectItem(item.entry.animeId) },
                             onIncrementEpisode = { viewModel.incrementWatchedEpisode(item) },
                         )
                     }
@@ -372,10 +561,14 @@ fun LibraryScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LibraryEntryCard(
     item: LibraryItemUi,
+    isSelected: Boolean,
+    isSelectionMode: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
     onIncrementEpisode: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -388,78 +581,135 @@ private fun LibraryEntryCard(
     }
     val total = item.anime?.episodesTotal
     val watched = item.entry.watchedEpisodesCount
-    val canIncrement = item.anime != null &&
+    val canIncrement = !isSelectionMode &&
+        item.anime != null &&
         item.entry.status != WatchStatus.COMPLETED &&
         item.entry.status != WatchStatus.DROPPED &&
         (total == null || total <= 0 || watched < total)
 
-    Column(
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = if (isSelected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainer
+        },
+        border = if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainer)
-            .clickable(onClick = onClick),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(10.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            AsyncImage(
-                model = thumbRequest,
-                contentDescription = item.anime?.titleRu,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(width = 58.dp, height = 82.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-            )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = item.anime?.titleRu ?: item.entry.animeId,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val epLabel = if (total != null && total > 0) "$watched / $total сер." else "$watched сер."
-                val meta = buildList {
-                    add(epLabel)
-                    if (item.entry.score > 0) add("★ ${item.entry.score}/10")
-                    item.entry.preferredVoiceover?.takeIf { it.isNotBlank() }?.let { add(it) }
-                }.joinToString(" • ")
-                Text(
-                    text = meta,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (canIncrement) {
-                FilledTonalButton(
-                    onClick = onIncrementEpisode,
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                ) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Text("1", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
-                }
-            }
-        }
-        if (total != null && total > 0 && watched > 0) {
-            LinearProgressIndicator(
-                progress = { (watched.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(3.dp),
-                color = MaterialTheme.colorScheme.primary,
-                trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            )
+                    .padding(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box {
+                    AsyncImage(
+                        model = thumbRequest,
+                        contentDescription = item.anime?.titleRu,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(width = 58.dp, height = 82.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    )
+                    if (isSelected) {
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Rounded.CheckCircle,
+                                contentDescription = "Выбрано",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(26.dp),
+                            )
+                        }
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (item.isPinned) {
+                            Icon(
+                                Icons.Rounded.PushPin,
+                                contentDescription = "Закреплено",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                        if (item.hasDownloads || item.isLocalFolder) {
+                            Icon(
+                                imageVector = if (item.isLocalFolder) Icons.Rounded.FolderOpen else Icons.Rounded.OfflinePin,
+                                contentDescription = if (item.isLocalFolder) "Локальная папка" else "Доступно офлайн",
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                        Text(
+                            text = item.anime?.titleRu ?: item.entry.animeId,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    val epLabel = if (total != null && total > 0) "$watched / $total сер." else "$watched сер."
+                    val meta = buildList {
+                        add(epLabel)
+                        if (item.entry.score > 0) add("★ ${item.entry.score}/10")
+                        if (item.isLocalFolder) {
+                            add("Локальная папка")
+                        } else {
+                            item.entry.preferredVoiceover?.takeIf { it.isNotBlank() }?.let { add(it) }
+                        }
+                    }.joinToString(" • ")
+                    Text(
+                        text = meta,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (canIncrement) {
+                    FilledTonalButton(
+                        onClick = onIncrementEpisode,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text("1", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
+                    }
+                }
+            }
+            if (total != null && total > 0 && watched > 0) {
+                LinearProgressIndicator(
+                    progress = { (watched.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                )
+            }
         }
     }
 }
+

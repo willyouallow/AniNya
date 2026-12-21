@@ -708,6 +708,8 @@ internal fun RichOverviewSection(
     anime: Anime,
     extras: AnimeRichExtras,
     isLoadingExtras: Boolean = false,
+    relatedStatuses: Map<String, WatchStatus> = emptyMap(),
+    currentWatchStatus: WatchStatus? = null,
     onOpenAnime: (String) -> Unit,
     onOpenTrailer: (String) -> Unit,
     onClickStudio: (String) -> Unit = {},
@@ -846,22 +848,60 @@ internal fun RichOverviewSection(
             }
         }
 
-        // Хронология и связанные тайтлы (франшиза)
+        // Саундтреки (OP / ED из Jikan)
+        if (!extras.themes.isEmpty) {
+            AnimeSoundtracksSection(
+                themes = extras.themes,
+                onSearchTrack = onOpenTrailer,
+            )
+        }
+
+        // Дерево / Порядок просмотра франшизы + прогресс прохождения
         if (extras.related.isNotEmpty()) {
+            val orderedRelated = remember(extras.related) {
+                sortFranchiseWatchOrder(extras.related)
+            }
+            val totalFranchiseParts = orderedRelated.size + 1
+            val completedParts = orderedRelated.count { relatedStatuses[it.anime.id] == WatchStatus.COMPLETED } +
+                if (currentWatchStatus == WatchStatus.COMPLETED) 1 else 0
+
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Хронология и связанные",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Порядок просмотра франшизы",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    )
+                    Text(
+                        text = "$completedParts / $totalFranchiseParts",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                if (completedParts > 0) {
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { (completedParts.toFloat() / totalFranchiseParts.toFloat()).coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(999.dp)),
+                    )
+                }
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(extras.related, key = { "rel_${it.anime.id}" }) { rel ->
+                    items(orderedRelated.distinctBy { it.anime.id }, key = { "rel_${it.anime.id}" }) { rel ->
                         MiniAnimeCard(
                             anime = rel.anime,
                             badge = rel.relationLabel,
+                            watchStatus = relatedStatuses[rel.anime.id],
                             onClick = { onOpenAnime(rel.anime.id) },
                         )
                     }
@@ -881,10 +921,11 @@ internal fun RichOverviewSection(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(extras.similar, key = { "sim_${it.id}" }) { sim ->
+                    items(extras.similar.distinctBy { it.id }, key = { "sim_${it.id}" }) { sim ->
                         MiniAnimeCard(
                             anime = sim,
                             badge = sim.year?.toString(),
+                            watchStatus = relatedStatuses[sim.id],
                             onClick = { onOpenAnime(sim.id) },
                         )
                     }
@@ -894,10 +935,119 @@ internal fun RichOverviewSection(
     }
 }
 
+internal fun sortFranchiseWatchOrder(related: List<com.aninya.data.catalog.RelatedAnimeItem>): List<com.aninya.data.catalog.RelatedAnimeItem> {
+    fun relationRank(label: String): Int {
+        val l = label.lowercase()
+        return when {
+            l.contains("предыстор") || l.contains("приквел") || l.contains("prequel") -> 0
+            l.contains("основн") || l.contains("parent") -> 1
+            l.contains("продолж") || l.contains("сиквел") || l.contains("sequel") -> 2
+            l.contains("побоч") || l.contains("спин") || l.contains("side") || l.contains("spin") -> 3
+            l.contains("альтерн") || l.contains("alternative") -> 4
+            l.contains("компиляц") || l.contains("summary") -> 5
+            else -> 6
+        }
+    }
+    return related.sortedWith(
+        compareBy<com.aninya.data.catalog.RelatedAnimeItem> { relationRank(it.relationLabel) }
+            .thenBy { it.anime.year ?: Int.MAX_VALUE }
+            .thenBy { it.anime.titleRu },
+    )
+}
+
+@Composable
+private fun AnimeSoundtracksSection(
+    themes: com.aninya.data.catalog.AnimeThemes,
+    onSearchTrack: (String) -> Unit,
+) {
+    Column(
+        modifier = Modifier.padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = "Саундтреки (OP / ED)",
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+        )
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (themes.openings.isNotEmpty()) {
+                    Text(
+                        text = "Опенинги",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    themes.openings.take(6).forEach { track ->
+                        SoundtrackRow(track = track, onSearchTrack = onSearchTrack)
+                    }
+                }
+                if (themes.endings.isNotEmpty()) {
+                    if (themes.openings.isNotEmpty()) {
+                        androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+                    Text(
+                        text = "Эндинги",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.secondary,
+                    )
+                    themes.endings.take(6).forEach { track ->
+                        SoundtrackRow(track = track, onSearchTrack = onSearchTrack)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SoundtrackRow(
+    track: String,
+    onSearchTrack: (String) -> Unit,
+) {
+    val cleanQuery = remember(track) {
+        track.replace(Regex("^\\d+:\\s*"), "")
+            .replace(Regex("\\(eps?\\s*[^)]*\\)", RegexOption.IGNORE_CASE), "")
+            .trim()
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable {
+                val encoded = java.net.URLEncoder.encode(cleanQuery, "UTF-8")
+                onSearchTrack("https://music.youtube.com/search?q=$encoded")
+            }
+            .padding(vertical = 4.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.PlayCircleOutline,
+            contentDescription = "Найти трек",
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(18.dp),
+        )
+        Text(
+            text = track,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
 @Composable
 private fun MiniAnimeCard(
     anime: Anime,
     badge: String?,
+    watchStatus: WatchStatus? = null,
     onClick: () -> Unit,
 ) {
     Column(
@@ -919,6 +1069,29 @@ private fun MiniAnimeCard(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
+            watchStatus?.let { status ->
+                val (label, bgColor) = when (status) {
+                    WatchStatus.COMPLETED -> "✓" to Color(0xDD16A34A)
+                    WatchStatus.WATCHING -> "▶" to Color(0xDD7C3AED)
+                    WatchStatus.PLANNED -> "📌" to Color(0xDD0284C7)
+                    WatchStatus.ON_HOLD -> "⏸" to Color(0xDDD97706)
+                    WatchStatus.DROPPED -> "✕" to Color(0xDDDC2626)
+                }
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = bgColor,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp),
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                    )
+                }
+            }
             anime.score?.let { score ->
                 RatingPill(
                     score = String.format(Locale.US, "%.1f", score),

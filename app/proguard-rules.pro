@@ -58,6 +58,7 @@
 -keep class * extends androidx.work.ListenableWorker
 -keep class * extends androidx.work.InputMerger
 -keep class com.aninya.data.download.** { *; }
+-keep class com.aninya.data.tracker.AutoBackupWorker { *; }
 
 # ------------------------------------------------------------------------------
 # 5. Optional third-party warning suppressions (OkHttp / Conscrypt / Jsoup / Rx)

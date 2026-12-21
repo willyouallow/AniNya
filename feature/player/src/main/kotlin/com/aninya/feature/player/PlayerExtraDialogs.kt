@@ -56,6 +56,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -322,16 +326,28 @@ internal fun PlayerEpisodesDialog(
 internal fun PlayerProDialog(
     playerState: PlayerState,
     backgroundAudioEnabled: Boolean,
+    statsOverlayVisible: Boolean,
     isLocalVideo: Boolean,
     hasAnimeOverride: Boolean,
     onAudioBoostChange: (Int) -> Unit,
+    onAudioBoostCommit: (Int) -> Unit,
     onNightAudioToggle: (Boolean) -> Unit,
     onDebandToggle: (Boolean) -> Unit,
+    onHwDecModeSelect: (com.aninya.core.model.HwDecMode) -> Unit,
     onBackgroundAudioToggle: (Boolean) -> Unit,
+    onToggleStatsOverlay: (Boolean) -> Unit,
+    onSetAbLoopA: () -> Unit,
+    onSetAbLoopB: () -> Unit,
+    onClearAbLoop: () -> Unit,
     onColorEqChange: (brightness: Int, contrast: Int, saturation: Int, gamma: Int) -> Unit,
     onSubDelayMsChange: (Int) -> Unit,
     onAudioDelayMsChange: (Int) -> Unit,
     onSubFontScaleChange: (Float) -> Unit,
+    onSubFontScaleCommit: (Float) -> Unit,
+    onSubPosPercentChange: (Int) -> Unit,
+    onSubPosPercentCommit: (Int) -> Unit,
+    onSubAssOverrideSelect: (com.aninya.core.model.SubAssOverrideMode) -> Unit,
+    onSubBackgroundBoxToggle: (Boolean) -> Unit,
     onSelectSecondarySubtitle: (Int?) -> Unit,
     onFrameStep: (forward: Boolean) -> Unit,
     onSeekToChapter: (Int) -> Unit,
@@ -339,6 +355,10 @@ internal fun PlayerProDialog(
     onClearAnimeOverride: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var localBoost by remember(playerState.audioBoostPercent) { mutableStateOf(playerState.audioBoostPercent.toFloat()) }
+    var localSubScale by remember(playerState.subtitleScale) { mutableStateOf(playerState.subtitleScale.coerceIn(0.6f, 2.0f)) }
+    var localSubPos by remember(playerState.subPosPercent) { mutableStateOf(playerState.subPosPercent.coerceIn(50, 100).toFloat()) }
+
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(24.dp),
@@ -346,7 +366,7 @@ internal fun PlayerProDialog(
             contentColor = Color.White,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 540.dp),
+                .heightIn(max = 560.dp),
         ) {
             Column(
                 modifier = Modifier
@@ -375,6 +395,61 @@ internal fun PlayerProDialog(
                     }
                 }
 
+                // === Декодер и Диагностика ===
+                Text("Декодер (hwdec) и диагностика", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    com.aninya.core.model.HwDecMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = playerState.hwDecMode == mode,
+                            onClick = { onHwDecModeSelect(mode) },
+                            label = { Text(mode.displayName) },
+                        )
+                    }
+                }
+                ProSwitchRow(
+                    label = "Stats for Nerds (кодек, FPS, буфер, дропы)",
+                    checked = statsOverlayVisible,
+                    onCheckedChange = onToggleStatsOverlay,
+                )
+
+                HorizontalDivider(color = Color(0x22FFFFFF))
+
+                // === A-B Loop (зацикливание отрезка) ===
+                Text("A–B Loop (повтор отрезка)", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = onSetAbLoopA,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            playerState.abLoopStartMs?.let { "A: ${formatChapterTime(it / 1000.0)}" } ?: "Точка A",
+                            maxLines = 1,
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = onSetAbLoopB,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            playerState.abLoopEndMs?.let { "B: ${formatChapterTime(it / 1000.0)}" } ?: "Точка B",
+                            maxLines = 1,
+                        )
+                    }
+                    if (playerState.abLoopStartMs != null || playerState.abLoopEndMs != null) {
+                        OutlinedButton(onClick = onClearAbLoop) {
+                            Text("Сброс", color = Color(0xFFF87171))
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = Color(0x22FFFFFF))
+
                 // === Звук и воспроизведение ===
                 Text("Звук и фон", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
 
@@ -384,11 +459,18 @@ internal fun PlayerProDialog(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text("Усиление звука (Boost)", style = MaterialTheme.typography.bodyMedium, color = Color.White)
-                        Text("${playerState.audioBoostPercent}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        Text("${localBoost.roundToInt()}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     }
                     Slider(
-                        value = playerState.audioBoostPercent.toFloat(),
-                        onValueChange = { onAudioBoostChange(it.roundToInt().coerceIn(100, 200)) },
+                        value = localBoost,
+                        onValueChange = { raw ->
+                            val snapped = raw.roundToInt().coerceIn(100, 200)
+                            localBoost = snapped.toFloat()
+                            onAudioBoostChange(snapped)
+                        },
+                        onValueChangeFinished = {
+                            onAudioBoostCommit(localBoost.roundToInt().coerceIn(100, 200))
+                        },
                         valueRange = 100f..200f,
                         steps = 19,
                     )
@@ -483,7 +565,7 @@ internal fun PlayerProDialog(
 
                 HorizontalDivider(color = Color(0x22FFFFFF))
 
-                // === Субтитры (размер, задержка, двойные субтитры) ===
+                // === Субтитры (размер, позиция, ASS override, подложка, задержка, двойные субтитры) ===
                 Text("Субтитры Pro", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
 
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -492,14 +574,58 @@ internal fun PlayerProDialog(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text("Размер шрифта субтитров", style = MaterialTheme.typography.bodyMedium, color = Color.White)
-                        Text("${(playerState.subtitleScale * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        Text("${(localSubScale * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     }
                     Slider(
-                        value = playerState.subtitleScale.coerceIn(0.6f, 2.0f),
-                        onValueChange = { onSubFontScaleChange((it * 20f).roundToInt() / 20f) },
+                        value = localSubScale,
+                        onValueChange = { raw ->
+                            val snapped = ((raw * 20f).roundToInt() / 20f).coerceIn(0.6f, 2.0f)
+                            localSubScale = snapped
+                            onSubFontScaleChange(snapped)
+                        },
+                        onValueChangeFinished = { onSubFontScaleCommit(localSubScale) },
                         valueRange = 0.6f..2.0f,
                     )
                 }
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Позиция субтитров по вертикали", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                        Text("${localSubPos.roundToInt()}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    }
+                    Slider(
+                        value = localSubPos,
+                        onValueChange = { raw ->
+                            val snapped = raw.roundToInt().coerceIn(50, 100)
+                            localSubPos = snapped.toFloat()
+                            onSubPosPercentChange(snapped)
+                        },
+                        onValueChangeFinished = { onSubPosPercentCommit(localSubPos.roundToInt().coerceIn(50, 100)) },
+                        valueRange = 50f..100f,
+                    )
+                }
+
+                Text("Переопределение стиля ASS", style = MaterialTheme.typography.labelMedium, color = Color(0xCCFFFFFF))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    com.aninya.core.model.SubAssOverrideMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = playerState.subAssOverride == mode,
+                            onClick = { onSubAssOverrideSelect(mode) },
+                            label = { Text(mode.displayName) },
+                        )
+                    }
+                }
+                ProSwitchRow(
+                    label = "Тёмная подложка под субтитрами",
+                    checked = playerState.subBackgroundBox,
+                    onCheckedChange = onSubBackgroundBoxToggle,
+                )
 
                 Text(
                     text = String.format(Locale.US, "Задержка субтитров: %+d мс", playerState.subDelayMs),
@@ -635,6 +761,125 @@ internal fun PlayerProDialog(
                             Text("Сбросить настройки аниме", color = Color(0xFFF87171))
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun StatsForNerdsOverlay(
+    playerState: PlayerState,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val d = playerState.diagnostics
+    val speedLabel = when {
+        d.cacheSpeedBytesPerSec >= 1024L * 1024L ->
+            String.format(Locale.US, "%.2f МБ/с", d.cacheSpeedBytesPerSec / (1024.0 * 1024.0))
+        d.cacheSpeedBytesPerSec >= 1024L ->
+            "${d.cacheSpeedBytesPerSec / 1024L} КБ/с"
+        else -> "0 КБ/с"
+    }
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xB809090D),
+        contentColor = Color.White,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Stats for Nerds",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Surface(
+                    onClick = onClose,
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color(0x33FFFFFF),
+                ) {
+                    Text(
+                        text = "✕",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                    )
+                }
+            }
+            val res = if (playerState.videoWidth > 0 && playerState.videoHeight > 0) {
+                "${playerState.videoWidth}×${playerState.videoHeight}"
+            } else "—"
+            val fps = if (d.fps > 0.0) String.format(Locale.US, "%.2f fps", d.fps) else "—"
+            Text("Видео: ${d.videoCodec.ifBlank { "—" }} · $res · $fps", style = MaterialTheme.typography.labelSmall)
+            Text("Декодер: ${d.hwdecCurrent.ifBlank { playerState.hwDecMode.mpvValue }} · Дропы: ${d.droppedFrames}", style = MaterialTheme.typography.labelSmall)
+            Text("Аудио: ${d.audioCodec.ifBlank { "—" }} · Boost: ${playerState.audioBoostPercent}%", style = MaterialTheme.typography.labelSmall)
+            Text(
+                "Буфер: ${String.format(Locale.US, "%.1fс", d.cacheDurationSec)} · $speedLabel · ${playerState.anime4kPreset.badge}",
+                style = MaterialTheme.typography.labelSmall,
+            )
+            if (playerState.isAbLoopActive) {
+                Text(
+                    "A–B Loop: ${formatChapterTime((playerState.abLoopStartMs ?: 0L) / 1000.0)} → ${formatChapterTime((playerState.abLoopEndMs ?: 0L) / 1000.0)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFFFBBF24),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AutoNextCountdownOverlay(
+    nextEpisodeNumber: Int,
+    nextEpisodeTitle: String?,
+    secondsLeft: Int,
+    onPlayNow: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(18.dp),
+        color = Color(0xE6141422),
+        contentColor = Color.White,
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Следующая серия через $secondsLeft с",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                text = buildString {
+                    append("Серия $nextEpisodeNumber")
+                    if (!nextEpisodeTitle.isNullOrBlank()) append(" · $nextEpisodeTitle")
+                },
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = onPlayNow,
+                    shape = RoundedCornerShape(999.dp),
+                ) {
+                    Text("Смотреть сейчас")
+                }
+                OutlinedButton(
+                    onClick = onCancel,
+                    shape = RoundedCornerShape(999.dp),
+                ) {
+                    Text("Отмена", color = Color.White)
                 }
             }
         }

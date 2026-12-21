@@ -63,6 +63,7 @@ class PlayerCoreTest {
             mapOf(
                 "referrer" to "https://example.com/",
                 "script" to "/tmp/evil.lua",
+                "tls-verify" to "no",
                 "demuxer-lavf-o" to "allowed_extensions=ALL",
                 "stream-lavf-o" to "allowed_extensions=ALL",
                 "hls-bitrate" to "max",

@@ -10,6 +10,7 @@ import com.aninya.core.common.ApplicationScope
 import com.aninya.core.datastore.SettingsRepository
 import com.aninya.data.download.AniNyaNotificationHelper
 import com.aninya.data.download.SmartNotifyScheduler
+import com.aninya.data.tracker.AutoBackupScheduler
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.first
@@ -27,6 +28,9 @@ class AniNyaApplication : Application(), SingletonImageLoader.Factory, Configura
 
     @Inject
     lateinit var smartNotifyScheduler: SmartNotifyScheduler
+
+    @Inject
+    lateinit var autoBackupScheduler: AutoBackupScheduler
 
     @Inject
     lateinit var settingsRepository: SettingsRepository
@@ -48,6 +52,10 @@ class AniNyaApplication : Application(), SingletonImageLoader.Factory, Configura
             smartNotifyScheduler.syncSchedule(
                 enabled = prefs.notificationsEnabled,
                 intervalHours = prefs.notifyIntervalHours,
+            )
+            autoBackupScheduler.syncSchedule(
+                intervalDays = prefs.autoBackupIntervalDays,
+                wifiOnly = prefs.autoBackupWifiOnly,
             )
         }
     }

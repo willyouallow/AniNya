@@ -10,3 +10,6 @@
   - `loadAnimeDetails(animeId)` — работает с любыми ID (`libria:<id>` и `shiki:<id>`), автоматически матчит релиз AniLiberty или позволяет переключиться на Aniyomi-расширение.
   - `ensureShikimoriAnimesCached(ids)` — пакетно догружает все тайтлы из аккаунта Shikimori в `anime_cache`.
 - `TraceMoeClient` — клиент распознавания аниме по кадру/скриншоту (`https://api.trace.moe/search?anilistInfo&cutBorders`) с пакетным обогащением русских названий и постеров через `ShikimoriCatalogClient`.
+- `JikanEpisodeClient` — подгрузка метаданных серий (филлеры/рекапы) и тем саундтрека (OP/ED) с Jikan API v4.
+- `TorrServeClient` — прямой LAN-клиент TorrServe (MatriX API, `Proxy.NO_PROXY`) для добавления magnet/infohash и прямого стриминга BDRip в `libmpv`.
+- `LocalFolderMediaManager` — SAF-сканер локальных папок с сериалами (`.mkv`/`.mp4` + автоподхват `.ass`/`.srt`/`.mka`) и регистрацией в библиотеке (`local_folder:<hash>`).

@@ -49,6 +49,7 @@ import androidx.lifecycle.lifecycleScope
 import com.aninya.app.widget.AniNyaWidgetProvider
 import com.aninya.core.designsystem.component.AniNyaBrandLogo
 import com.aninya.core.designsystem.theme.AniNyaTheme
+import com.aninya.core.designsystem.theme.resolveIsDarkTheme
 import com.aninya.data.download.DownloadRepository
 import com.aninya.feature.library.PendingTrackerAuth
 import dagger.hilt.android.AndroidEntryPoint
@@ -81,6 +82,8 @@ class MainActivity : ComponentActivity() {
     private var pendingLocalVideo by mutableStateOf<PendingLocalVideo?>(null)
     private var pendingShareImageUri by mutableStateOf<String?>(null)
     private var pendingRepoUrl by mutableStateOf<String?>(null)
+    private var pendingMagnetUrl by mutableStateOf<String?>(null)
+    private var pendingShortcutAction by mutableStateOf<String?>(null)
     private var userLeaveHintAction: (() -> Unit)? = null
 
     private var isAppUnlocked by mutableStateOf(false)
@@ -112,6 +115,21 @@ class MainActivity : ComponentActivity() {
             val viewModel: AppShellViewModel = hiltViewModel()
             val state by viewModel.uiState.collectAsStateWithLifecycle()
             val prefs = state.userPreferences
+            val isDarkTheme = resolveIsDarkTheme(prefs.themeMode)
+
+            LaunchedEffect(isDarkTheme) {
+                if (isDarkTheme) {
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+                        navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+                    )
+                } else {
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+                        navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+                    )
+                }
+            }
 
             // Динамически применяем или снимаем FLAG_SECURE при изменении настройки скрытия экрана в Недавних.
             LaunchedEffect(prefs.hideRecentPreview) {
@@ -147,6 +165,8 @@ class MainActivity : ComponentActivity() {
                 oledDarkMode = prefs.oledDarkMode,
                 trueAmoledBlack = prefs.trueAmoledBlack,
                 palette = prefs.themePalette,
+                themeMode = prefs.themeMode,
+                dynamicSystemColor = prefs.dynamicSystemColor,
             ) {
                 if (needsUnlock) {
                     AppLockGateScreen(
@@ -168,14 +188,26 @@ class MainActivity : ComponentActivity() {
                         onConsumeShareImageUri = { pendingShareImageUri = null },
                         pendingRepoUrl = pendingRepoUrl,
                         onConsumeRepoUrl = { pendingRepoUrl = null },
+                        pendingMagnetUrl = pendingMagnetUrl,
+                        onConsumeMagnetUrl = { pendingMagnetUrl = null },
+                        pendingShortcutAction = pendingShortcutAction,
+                        onConsumeShortcutAction = { pendingShortcutAction = null },
                         onRegisterUserLeaveHint = { callback -> userLeaveHintAction = callback },
                         onSelectDoh = viewModel::selectDoh,
                         onSaveProxy = viewModel::saveProxy,
                         onToggleOled = viewModel::toggleOled,
                         onToggleTrueAmoledBlack = viewModel::toggleTrueAmoledBlack,
                         onSelectThemePalette = viewModel::selectThemePalette,
+                        onSelectThemeMode = viewModel::selectThemeMode,
+                        onToggleDynamicSystemColor = viewModel::toggleDynamicSystemColor,
                         onToggleDynamicPoster = viewModel::toggleDynamicPoster,
                         onSelectAnime4k = viewModel::selectAnime4k,
+                        onSelectHwDecMode = viewModel::selectHwDecMode,
+                        onToggleAutoNextEpisode = viewModel::toggleAutoNextEpisode,
+                        onSetAutoNextCountdownSec = viewModel::setAutoNextCountdownSec,
+                        onSetDoubleTapSeekSec = viewModel::setDoubleTapSeekSec,
+                        onSetHoldPlaybackSpeed = viewModel::setHoldPlaybackSpeed,
+                        onToggleOfflineMode = viewModel::toggleOfflineMode,
                         onToggleDeband = viewModel::toggleDeband,
                         onSetAudioBoostPercent = viewModel::setAudioBoostPercent,
                         onToggleNightAudioMode = viewModel::toggleNightAudioMode,
@@ -286,7 +318,16 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // 3. 1-Click добавление репозитория расширений (только full flavor)
+        // 3. Открытие magnet-ссылки в TorrServe
+        if (scheme == "magnet") {
+            val rawMagnet = uri.toString().trim()
+            if (rawMagnet.isNotBlank()) {
+                pendingMagnetUrl = rawMagnet
+            }
+            return
+        }
+
+        // 4. 1-Click добавление репозитория расширений (только full flavor)
         if ((scheme == "aniyomi" || scheme == "tachiyomi" || scheme == "aninya") && uri.host == "add-repo") {
             if (BuildConfig.HAS_EXTENSIONS) {
                 val repoUrl = uri.getQueryParameter("url")?.trim()
@@ -299,6 +340,12 @@ class MainActivity : ComponentActivity() {
 
         if (scheme != "aninya") return
         when (uri.host) {
+            "shortcut" -> {
+                val target = uri.path?.trim('/')?.lowercase().orEmpty()
+                if (target.isNotBlank()) {
+                    pendingShortcutAction = target
+                }
+            }
             "anime" -> {
                 val decodedId = uri.path?.trim('/')
                     ?.takeIf { it.isNotBlank() }

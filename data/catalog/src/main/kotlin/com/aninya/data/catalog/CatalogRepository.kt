@@ -72,6 +72,7 @@ class CatalogRepository @Inject constructor(
     private val shikimoriCatalogClient: ShikimoriCatalogClient,
     private val aniListClient: AniListClient,
     private val jikanEpisodeClient: JikanEpisodeClient,
+    private val localFolderMediaManager: LocalFolderMediaManager,
     private val extensionManager: ExtensionManager,
     private val settingsRepository: SettingsRepository,
     private val animeDao: AnimeDao,
@@ -207,10 +208,54 @@ class CatalogRepository @Inject constructor(
     suspend fun loadAnimeDetails(animeId: String): AppResult<AnimeDetailsBundle> {
         val cachedEntity = animeDao.getById(animeId)
 
+        // Локальный сериал из папки SAF (`local_folder:<hash>`)
+        if (animeId.startsWith(LocalFolderMediaManager.LOCAL_FOLDER_PREFIX)) {
+            val cached = cachedEntity?.toDomain()
+                ?: return AppResult.Error(AppError.Unknown("Локальный сериал не найден в кэше ($animeId)"))
+            return when (val scanRes = localFolderMediaManager.loadLocalFolderBundle(animeId)) {
+                is AppResult.Error -> scanRes
+                is AppResult.Success -> {
+                    val scan = scanRes.data
+                    AppResult.Success(
+                        AnimeDetailsBundle(
+                            anime = cached.copy(
+                                episodesTotal = scan.episodes.size,
+                                episodesAired = scan.episodes.size,
+                            ),
+                            episodes = scan.episodes,
+                            voiceovers = listOf(
+                                VoiceoverOption(
+                                    providerId = LocalFolderMediaManager.LOCAL_FOLDER_PROVIDER_ID,
+                                    studioName = LocalFolderMediaManager.LOCAL_VOICEOVER_LABEL,
+                                    rawLabel = LocalFolderMediaManager.LOCAL_VOICEOVER_LABEL,
+                                    episodesCount = scan.episodes.size,
+                                ),
+                            ),
+                            streamsByEpisode = scan.streamsByEpisode,
+                        ),
+                    )
+                }
+            }
+        }
+
         // Внешний тайтл, открытый напрямую из Direct Extension Browser (`ext:<pkgHash>:<urlHash>`)
         if (animeId.startsWith("ext:")) {
             val cached = cachedEntity?.toDomain()
                 ?: return AppResult.Error(AppError.Unknown("Тайтл расширения не найден в кэше ($animeId)"))
+            return AppResult.Success(
+                AnimeDetailsBundle(
+                    anime = cached,
+                    episodes = emptyList(),
+                    voiceovers = emptyList(),
+                    streamsByEpisode = emptyMap(),
+                ),
+            )
+        }
+
+        // AniList-only тайтл без MAL/Shikimori ID (`anilist:<id>`)
+        if (animeId.startsWith("anilist:")) {
+            val cached = cachedEntity?.toDomain()
+                ?: return AppResult.Error(AppError.Unknown("Тайтл AniList не найден в кэше ($animeId)"))
             return AppResult.Success(
                 AnimeDetailsBundle(
                     anime = cached,
@@ -250,16 +295,14 @@ class CatalogRepository @Inject constructor(
                 libriaId = directLibriaId,
                 existingCached = cachedEntity,
             )
-            // Самоисцеление: если ранее в Room сохранился ошибочный авто-матч AniLiberty (например,
-            // "Монстр" 2004 -> "Девушка-монстр" 2015), очищаем anilibertyId и перегружаем чистую карточку Shikimori.
+            // Самоисцеление без повторного HTTP-запроса: сверяем уже полученный ответ AniLiberty с кэшем Shikimori.
             if (loaded is AppResult.Success &&
                 animeId.startsWith("shiki:") &&
                 cachedEntity != null &&
                 aniLibertyManualMapping?.isManualOverride != true
             ) {
                 val cachedDomain = cachedEntity.toDomain()
-                val loadedLibria = aniLibertyApi.getReleaseDetails(directLibriaId)
-                if (loadedLibria is AppResult.Success && !isCompatibleAniLibertyMatch(cachedDomain, loadedLibria.data.anime)) {
+                if (!isCompatibleAniLibertyMatch(cachedDomain, loaded.data.anime)) {
                     animeDao.upsert(cachedEntity.copy(anilibertyId = null))
                 } else {
                     return loaded
@@ -517,6 +560,32 @@ class CatalogRepository @Inject constructor(
         providerId: String,
         preferredVoiceover: String? = null,
     ): AppResult<ProviderSourceBundle> {
+        if (providerId == LocalFolderMediaManager.LOCAL_FOLDER_PROVIDER_ID ||
+            anime.id.startsWith(LocalFolderMediaManager.LOCAL_FOLDER_PREFIX)
+        ) {
+            return when (val scanRes = localFolderMediaManager.loadLocalFolderBundle(anime.id)) {
+                is AppResult.Error -> scanRes
+                is AppResult.Success -> AppResult.Success(
+                    ProviderSourceBundle(
+                        providerId = LocalFolderMediaManager.LOCAL_FOLDER_PROVIDER_ID,
+                        providerName = LocalFolderMediaManager.LOCAL_VOICEOVER_LABEL,
+                        remoteUrl = anime.id,
+                        matchedRemoteTitle = scanRes.data.folderName,
+                        isManualMapping = true,
+                        episodes = scanRes.data.episodes,
+                        voiceovers = listOf(
+                            VoiceoverOption(
+                                providerId = LocalFolderMediaManager.LOCAL_FOLDER_PROVIDER_ID,
+                                studioName = LocalFolderMediaManager.LOCAL_VOICEOVER_LABEL,
+                                rawLabel = LocalFolderMediaManager.LOCAL_VOICEOVER_LABEL,
+                                episodesCount = scanRes.data.episodes.size,
+                            ),
+                        ),
+                        streamsByEpisode = scanRes.data.streamsByEpisode,
+                    ),
+                )
+            }
+        }
         if (providerId == AniLibertyApi.PROVIDER_ID) {
             return when (val details = loadAnimeDetails(anime.id)) {
                 is AppResult.Error -> details
@@ -785,6 +854,16 @@ class CatalogRepository @Inject constructor(
         voiceover: String?,
         builtInStreamsCache: Map<Int, List<VideoStream>> = emptyMap(),
     ): AppResult<List<VideoStream>> {
+        if (providerId == LocalFolderMediaManager.LOCAL_FOLDER_PROVIDER_ID ||
+            anime.id.startsWith(LocalFolderMediaManager.LOCAL_FOLDER_PREFIX)
+        ) {
+            val cached = builtInStreamsCache[episodeNumber].orEmpty()
+            if (cached.isNotEmpty()) return AppResult.Success(cached)
+            return when (val scan = localFolderMediaManager.loadLocalFolderBundle(anime.id)) {
+                is AppResult.Error -> scan
+                is AppResult.Success -> AppResult.Success(scan.data.streamsByEpisode[episodeNumber].orEmpty())
+            }
+        }
         if (providerId == AniLibertyApi.PROVIDER_ID) {
             val cached = builtInStreamsCache[episodeNumber].orEmpty()
             if (cached.isNotEmpty()) return AppResult.Success(cached)
@@ -853,9 +932,17 @@ class CatalogRepository @Inject constructor(
                 emptyMap()
             }
         }
+        val themesDeferred = async {
+            if (malLookup != null && malLookup > 0L) {
+                runCatching { jikanEpisodeClient.fetchThemes(malLookup) }.getOrDefault(AnimeThemes())
+            } else {
+                AnimeThemes()
+            }
+        }
         val extras = extrasDeferred.await()
         val aniExtras = aniListDeferred.await()
         val jikanEpisodes = jikanDeferred.await()
+        val themes = themesDeferred.await()
         val aniChars = aniExtras.characters
 
         val mergedCharacters = if (extras.characters.isNotEmpty()) {
@@ -900,6 +987,7 @@ class CatalogRepository @Inject constructor(
             characters = mergedCharacters,
             episodePreviews = aniExtras.episodePreviews,
             jikanEpisodes = jikanEpisodes,
+            themes = themes,
         )
     }
 
@@ -995,8 +1083,8 @@ class CatalogRepository @Inject constructor(
     suspend fun setWatchStatus(
         anime: Anime,
         status: WatchStatus?,
-        preferredProviderId: String = AniLibertyApi.PROVIDER_ID,
-        preferredVoiceover: String = AniLibertyApi.STUDIO_NAME,
+        preferredProviderId: String? = null,
+        preferredVoiceover: String? = null,
     ) {
         mergeAndUpsertAnime(anime)
         if (status == null) {
@@ -1004,14 +1092,28 @@ class CatalogRepository @Inject constructor(
         } else {
             val existing = libraryDao.getEntry(anime.id)
             val now = System.currentTimeMillis()
+            val resolvedProvider = preferredProviderId?.takeIf { it.isNotBlank() }
+                ?: existing?.preferredProviderId
+                ?: if (anime.id.startsWith(LocalFolderMediaManager.LOCAL_FOLDER_PREFIX)) {
+                    LocalFolderMediaManager.LOCAL_FOLDER_PROVIDER_ID
+                } else {
+                    AniLibertyApi.PROVIDER_ID
+                }
+            val resolvedVoiceover = preferredVoiceover?.takeIf { it.isNotBlank() }
+                ?: existing?.preferredVoiceover
+                ?: if (anime.id.startsWith(LocalFolderMediaManager.LOCAL_FOLDER_PREFIX)) {
+                    LocalFolderMediaManager.LOCAL_VOICEOVER_LABEL
+                } else {
+                    AniLibertyApi.STUDIO_NAME
+                }
             libraryDao.upsert(
                 LibraryEntryEntity(
                     animeId = anime.id,
                     status = status,
                     score = existing?.score ?: 0,
                     watchedEpisodesCount = existing?.watchedEpisodesCount ?: 0,
-                    preferredProviderId = preferredProviderId.ifBlank { existing?.preferredProviderId ?: AniLibertyApi.PROVIDER_ID },
-                    preferredVoiceover = preferredVoiceover.ifBlank { existing?.preferredVoiceover ?: AniLibertyApi.STUDIO_NAME },
+                    preferredProviderId = resolvedProvider,
+                    preferredVoiceover = resolvedVoiceover,
                     notifyNewEpisodes = existing?.notifyNewEpisodes ?: true,
                     lastNotifiedEpisode = existing?.lastNotifiedEpisode ?: 0,
                     rewatchCount = existing?.rewatchCount ?: 0,

@@ -14,6 +14,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -30,6 +31,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.foundation.layout.size
+import com.aninya.core.model.VoiceoverOption
 import com.aninya.core.player.PlayerState
 import com.aninya.core.player.VideoAspectMode
 import java.util.Locale
@@ -38,8 +41,8 @@ private val SUB_SCALE_PRESETS = listOf(0.75f, 0.9f, 1.0f, 1.2f, 1.4f)
 private val SUB_DELAY_DELTAS = listOf(-0.5, -0.2, 0.0, 0.2, 0.5)
 
 /**
- * Компактное полупрозрачное окно выбора аудиодорожек, ASS-субтитров, внешних субтитров,
- * масштаба видео (Fit/Fill/Stretch/16:9), масштаба/задержки субтитров и автопропуска OP/ED.
+ * Компактное полупрозрачное окно выбора озвучки/источника на лету, аудиодорожек, ASS-субтитров,
+ * внешних субтитров, масштаба видео (Fit/Fill/Stretch/16:9), масштаба/задержки субтитров и автопропуска OP/ED.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -47,6 +50,11 @@ internal fun PlayerTracksDialog(
     playerState: PlayerState,
     autoSkipOpening: Boolean,
     autoSkipEnding: Boolean,
+    availableVoiceovers: List<VoiceoverOption> = emptyList(),
+    activeProviderId: String = "",
+    activeVoiceover: String? = null,
+    isSwitchingVoiceover: Boolean = false,
+    onSelectVoiceover: (VoiceoverOption) -> Unit = {},
     onSelectAudio: (Int) -> Unit,
     onPickExternalAudio: () -> Unit,
     onSelectSubtitle: (Int?) -> Unit,
@@ -66,7 +74,7 @@ internal fun PlayerTracksDialog(
             contentColor = Color.White,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 500.dp),
+                .heightIn(max = 520.dp),
         ) {
             Column(
                 modifier = Modifier
@@ -80,13 +88,48 @@ internal fun PlayerTracksDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "Дорожки, субтитры и экран",
+                        text = "Озвучка, дорожки и экран",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = Color.White,
                     )
                     IconButton(onClick = onDismiss) {
                         Icon(Icons.Rounded.Close, contentDescription = "Закрыть", tint = Color.White)
                     }
+                }
+
+                // Быстрое переключение озвучки / источника прямо в плеере без потери позиции
+                if (availableVoiceovers.size > 1) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Озвучка / Источник", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        if (isSwitchingVoiceover) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        }
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        availableVoiceovers.forEach { opt ->
+                            val isCurrent = opt.providerId == activeProviderId &&
+                                opt.studioName.equals(activeVoiceover, ignoreCase = true)
+                            FilterChip(
+                                selected = isCurrent,
+                                enabled = !isSwitchingVoiceover,
+                                onClick = {
+                                    if (!isCurrent) onSelectVoiceover(opt)
+                                },
+                                label = {
+                                    val countSuffix = if (opt.episodesCount > 0) " (${opt.episodesCount})" else ""
+                                    Text("${opt.studioName}$countSuffix")
+                                },
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = Color(0x22FFFFFF))
                 }
 
                 // Масштаб экрана (Fit / Fill / Stretch / 16:9)
@@ -107,7 +150,7 @@ internal fun PlayerTracksDialog(
                 HorizontalDivider(color = Color(0x22FFFFFF))
 
                 // Аудиодорожки + подключение внешней озвучки
-                Text("Аудиодорожка (озвучка)", style = MaterialTheme.typography.labelLarge, color = Color(0xCCFFFFFF))
+                Text("Аудиодорожка потока", style = MaterialTheme.typography.labelLarge, color = Color(0xCCFFFFFF))
                 if (playerState.audioTracks.isEmpty()) {
                     Text(
                         text = "В потоке одна встроенная аудиодорожка",
@@ -120,8 +163,13 @@ internal fun PlayerTracksDialog(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         playerState.audioTracks.forEach { track ->
+                            val isSelected = if (playerState.selectedAudioId != null) {
+                                track.id == playerState.selectedAudioId
+                            } else {
+                                track.isSelected
+                            }
                             FilterChip(
-                                selected = track.id == playerState.selectedAudioId || track.isSelected,
+                                selected = isSelected,
                                 onClick = { onSelectAudio(track.id) },
                                 label = { Text(track.displayLabel) },
                             )

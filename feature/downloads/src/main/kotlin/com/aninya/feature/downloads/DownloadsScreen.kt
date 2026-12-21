@@ -27,20 +27,25 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -64,6 +69,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.aninya.core.designsystem.theme.AniNyaTokens
 import com.aninya.core.model.DownloadStatus
+import com.aninya.data.download.AnimeStorageSummary
 import com.aninya.data.download.DownloadEntryUi
 import java.util.Locale
 
@@ -78,6 +84,7 @@ fun DownloadsScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val prefs = state.preferences
     var pendingDeleteItem by remember { mutableStateOf<DownloadEntryUi?>(null) }
+    var pendingDeleteAnime by remember { mutableStateOf<AnimeStorageSummary?>(null) }
     var notifPermissionGranted by remember {
         mutableStateOf(
             Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
@@ -94,6 +101,27 @@ fun DownloadsScreen(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notifPermissionGranted) {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+    }
+
+    pendingDeleteAnime?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteAnime = null },
+            title = { Text("Удалить все серии тайтла?") },
+            text = {
+                Text("Будут удалены ${target.episodesCount} скачанных серий «${target.animeTitle}» (${formatBytes(target.totalBytes)}).")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deleteAllForAnime(target.animeId, target.animeTitle)
+                        pendingDeleteAnime = null
+                    },
+                ) { Text("Удалить") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteAnime = null }) { Text("Отмена") }
+            },
+        )
     }
 
     pendingDeleteItem?.let { target ->
@@ -186,15 +214,106 @@ fun DownloadsScreen(
                         Card(
                             shape = RoundedCornerShape(14.dp),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                            modifier = Modifier.clickable { viewModel.clearStatusMessage() },
                         ) {
-                            Text(
-                                text = msg,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(12.dp),
-                            )
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = msg,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = "Скрыть",
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Менеджер хранилища офлайн-загрузок
+                if (state.storageBreakdown.isNotEmpty()) {
+                    item(key = "storage_manager_card") {
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Менеджер хранилища",
+                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        )
+                                        Text(
+                                            text = "Занято: ${formatBytes(state.totalStorageBytes)} (${state.storageBreakdown.sumOf { it.episodesCount }} сер.)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = viewModel::deleteAllWatchedDownloads,
+                                        shape = RoundedCornerShape(999.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.CleaningServices,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(Modifier.size(6.dp))
+                                        Text("Просмотренные", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                                HorizontalDivider()
+                                state.storageBreakdown.forEach { summary ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = summary.animeTitle,
+                                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = "${summary.episodesCount} сер. • ${formatBytes(summary.totalBytes)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        IconButton(onClick = { pendingDeleteAnime = summary }) {
+                                            Icon(
+                                                Icons.Rounded.Delete,
+                                                contentDescription = "Удалить все серии тайтла",
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -251,6 +370,7 @@ fun DownloadsScreen(
                                 ensureNotificationPermission()
                                 viewModel.resume(item)
                             },
+                            onExport = { viewModel.exportEpisode(item) },
                             onDelete = { pendingDeleteItem = item },
                         )
                     }
@@ -408,6 +528,7 @@ private fun DownloadRowCard(
     onPlay: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
+    onExport: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val statusLabel = when (item.status) {
@@ -424,6 +545,9 @@ private fun DownloadRowCard(
         DownloadStatus.MUXING, DownloadStatus.DOWNLOADING -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
+    val canExport = item.status == DownloadStatus.COMPLETED &&
+        !item.localFilePath.isNullOrBlank() &&
+        !item.localFilePath!!.endsWith(".m3u8", ignoreCase = true)
 
     Card(
         shape = RoundedCornerShape(16.dp),
@@ -490,6 +614,11 @@ private fun DownloadRowCard(
                         DownloadStatus.COMPLETED -> {
                             IconButton(onClick = onPlay) {
                                 Icon(Icons.Rounded.PlayArrow, contentDescription = "Смотреть офлайн", tint = MaterialTheme.colorScheme.primary)
+                            }
+                            if (canExport) {
+                                IconButton(onClick = onExport) {
+                                    Icon(Icons.Rounded.SaveAlt, contentDescription = "Экспорт в Movies/AniNya")
+                                }
                             }
                         }
                         DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED -> {

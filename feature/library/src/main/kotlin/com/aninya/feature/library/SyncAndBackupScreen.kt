@@ -31,6 +31,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -846,6 +848,55 @@ fun SyncAndBackupScreen(
                                     Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.size(6.dp))
                                     Text("Скачать")
+                                }
+                            }
+
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                            Text(
+                                text = "Авто-бэкап на WebDAV по расписанию",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            )
+                            Text(
+                                text = "Фоновая отправка снимка библиотеки через WorkManager (использует сохранённые WebDAV-данные).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                listOf(0 to "Выкл", 1 to "1 дн", 3 to "3 дн", 7 to "7 дн").forEach { (days, label) ->
+                                    FilterChip(
+                                        selected = state.autoBackupIntervalDays == days,
+                                        onClick = {
+                                            viewModel.updateAutoBackupSchedule(
+                                                intervalDays = days,
+                                                wifiOnly = state.autoBackupWifiOnly,
+                                            )
+                                        },
+                                        label = { Text(label) },
+                                    )
+                                }
+                            }
+                            if (state.autoBackupIntervalDays > 0) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "Только по Wi-Fi",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    Switch(
+                                        checked = state.autoBackupWifiOnly,
+                                        onCheckedChange = { wifiOnly ->
+                                            viewModel.updateAutoBackupSchedule(
+                                                intervalDays = state.autoBackupIntervalDays,
+                                                wifiOnly = wifiOnly,
+                                            )
+                                        },
+                                    )
                                 }
                             }
                         }

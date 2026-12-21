@@ -2,11 +2,14 @@ package com.aninya.core.player
 
 import android.content.Context
 import android.util.Log
+import com.aninya.core.common.AppDiagnosticsLog
 import com.aninya.core.model.Anime4kPreset
+import com.aninya.core.model.HwDecMode
 import com.aninya.core.model.MediaTrack as StreamMediaTrack
 import com.aninya.core.model.NetworkSettings
 import com.aninya.core.model.ProxyConfig
 import com.aninya.core.model.ProxyType
+import com.aninya.core.model.SubAssOverrideMode
 import com.aninya.core.model.VideoStream
 import `is`.xyz.mpv.BaseMPVView
 import `is`.xyz.mpv.MPV
@@ -28,8 +31,8 @@ import kotlin.math.roundToInt
 
 /**
  * Реализация PlayerEngine поверх нативного libmpv (io.github.secozzi:mpv-android-lib).
- * Поддерживает аппаратное декодирование (hwdec=auto-safe), GPU-рендер, выбор аудио/ASS/двойных субтитров,
- * Player Pro (Audio Boost, Night Audio, Deband, Color EQ, покадровый шаг, MKV-главы),
+ * Поддерживает аппаратное/программное декодирование (hwdec), GPU-рендер, выбор аудио/ASS/двойных субтитров,
+ * Player Pro (Audio Boost, Night Audio, Deband, Color EQ, A-B Loop, Stats for Nerds, покадровый шаг, MKV-главы),
  * live-переключение GLSL-шейдеров Anime4K v4 и безопасное завершение без гонок с native close().
  */
 class MpvPlayerEngine(
@@ -92,6 +95,9 @@ class MpvPlayerEngine(
     @Volatile
     private var attachedView: BaseMPVView? = null
 
+    @Volatile
+    private var appliedMpvArgKeys: Set<String> = emptySet()
+
     val mpv: MPV = MPV(
         context = appContext,
         preInit = { instance ->
@@ -100,7 +106,7 @@ class MpvPlayerEngine(
             instance.setOptionString("vo", "null")
             instance.setOptionString("gpu-context", "android")
             instance.setOptionString("opengl-es", "yes")
-            instance.setOptionString("hwdec", "auto-safe")
+            instance.setOptionString("hwdec", "mediacodec")
             instance.setOptionString("hwdec-codecs", "h264,hevc,mpeg4,mpeg2video,vp8,vp9,av1")
             instance.setOptionString("ao", "audiotrack,opensles")
             instance.setOptionString("volume-max", "200")
@@ -136,6 +142,7 @@ class MpvPlayerEngine(
                 val lowerText = text.lowercase()
                 if (lowerPrefix in STREAM_ERROR_PREFIXES && text.isNotBlank()) {
                     lastStreamErrorLog = text.trim().take(160)
+                    AppDiagnosticsLog.warn("libmpv/$prefix", text.trim().take(240))
                 }
                 val activePreset = _state.value.anime4kPreset
                 val isShaderCompileFailure = activePreset != Anime4kPreset.OFF && (
@@ -146,6 +153,7 @@ class MpvPlayerEngine(
                     )
                 if (isShaderCompileFailure) {
                     Log.e(TAG, "GPU shader failure detected for $activePreset, reverting Anime4K to OFF")
+                    AppDiagnosticsLog.error("Anime4K", "GPU shader failure for $activePreset — reverting to OFF")
                     pendingPreset = Anime4kPreset.OFF
                     _state.update {
                         it.copy(
@@ -409,11 +417,18 @@ class MpvPlayerEngine(
                 isEnded = false,
                 error = null,
                 chapters = emptyList(),
+                abLoopStartMs = null,
+                abLoopEndMs = null,
             )
         }
 
         val executed = withMpv {
             runCatching {
+                runCatching {
+                    mpv.setPropertyString("ab-loop-a", "no")
+                    mpv.setPropertyString("ab-loop-b", "no")
+                }
+
                 // Разрешаем allowed_extensions=ALL ТОЛЬКО для локальных файлов (офлайн HLS AES-128 .bin/.key),
                 // НИКОГДА для удалённых HTTP/HTTPS потоков (безопасность FFmpeg/libmpv).
                 val isLocal = isLocalStreamUrl(stream.url)
@@ -428,7 +443,7 @@ class MpvPlayerEngine(
                     .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
                     ?.value
                     ?.takeIf { it.isNotBlank() }
-                    ?: "AniNya-Android/0.5"
+                    ?: "AniNya-Android/0.6"
                 mpv.setOptionString("user-agent", userAgent)
 
                 // Всегда сбрасываем прошлые заголовки, чтобы Referer/Cookie не утекали между потоками,
@@ -437,23 +452,34 @@ class MpvPlayerEngine(
                 val cleared = runCatching {
                     mpv.command("change-list", "http-header-fields", "clr", "")
                     extraHeaders.forEach { (k, v) ->
+                        val sanitizedKey = k.replace("\r", "").replace("\n", "")
                         val sanitizedValue = v.replace("\r", "").replace("\n", "")
-                        mpv.command("change-list", "http-header-fields", "append", "$k: $sanitizedValue")
+                        mpv.command("change-list", "http-header-fields", "append", "$sanitizedKey: $sanitizedValue")
                     }
                 }.isSuccess
                 if (!cleared) {
                     mpv.setOptionString("http-header-fields", "")
                 }
 
-                // Применяем безопасные mpvArgs из расширения строго по allowlist.
-                filterSafeMpvArgs(stream.mpvArgs).forEach { (key, value) ->
+                // Сбрасываем ранее применённые mpvArgs к дефолтам, чтобы параметры одного потока не утекали в следующий.
+                val safeArgs = filterSafeMpvArgs(stream.mpvArgs)
+                val toReset = appliedMpvArgKeys - safeArgs.keys
+                toReset.forEach { key ->
+                    val defaultVal = DEFAULT_MPV_OPTION_VALUES[key]
+                    if (defaultVal != null) {
+                        runCatching { mpv.setOptionString(key, defaultVal) }
+                    }
+                }
+                safeArgs.forEach { (key, value) ->
                     runCatching { mpv.setOptionString(key, value) }
                 }
+                appliedMpvArgKeys = safeArgs.keys
 
                 mpv.command("loadfile", stream.url, "replace")
             }.onFailure { err ->
                 replacingFile = false
                 Log.e(TAG, "Failed to load stream", err)
+                AppDiagnosticsLog.error("libmpv", "Failed to load stream", err)
                 _state.update { it.copy(isBuffering = false, error = err.message ?: "Ошибка загрузки потока") }
             }
         }
@@ -577,6 +603,30 @@ class MpvPlayerEngine(
         setSubtitleScale(scale.coerceIn(0.6f, 2.0f))
     }
 
+    override fun setSubPosPercent(percent: Int) {
+        val clamped = percent.coerceIn(50, 100)
+        _state.update { it.copy(subPosPercent = clamped) }
+        withMpv {
+            runCatching { mpv.setPropertyInt("sub-pos", clamped) }
+        }
+    }
+
+    override fun setSubAssOverride(mode: SubAssOverrideMode) {
+        _state.update { it.copy(subAssOverride = mode) }
+        withMpv {
+            runCatching { mpv.setPropertyString("sub-ass-override", mode.mpvValue) }
+        }
+    }
+
+    override fun setSubBackgroundBox(enabled: Boolean) {
+        _state.update { it.copy(subBackgroundBox = enabled) }
+        withMpv {
+            runCatching {
+                mpv.setPropertyString("sub-back-color", if (enabled) "#99000000" else "#00000000")
+            }
+        }
+    }
+
     override fun setSubtitleDelay(delaySec: Double) {
         val clamped = delaySec.coerceIn(-10.0, 10.0)
         withMpv {
@@ -633,6 +683,17 @@ class MpvPlayerEngine(
         }
     }
 
+    override fun setHwDecMode(mode: HwDecMode) {
+        _state.update { it.copy(hwDecMode = mode) }
+        withMpv {
+            runCatching {
+                mpv.setPropertyString("hwdec", mode.mpvValue)
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to switch hwdec to ${mode.mpvValue}", err)
+            }
+        }
+    }
+
     override fun setColorEq(brightness: Int, contrast: Int, saturation: Int, gamma: Int) {
         val b = brightness.coerceIn(-50, 50)
         val c = contrast.coerceIn(-50, 50)
@@ -652,6 +713,74 @@ class MpvPlayerEngine(
                 mpv.setPropertyDouble("contrast", c.toDouble())
                 mpv.setPropertyDouble("saturation", s.toDouble())
                 mpv.setPropertyDouble("gamma", g.toDouble())
+            }
+        }
+    }
+
+    override fun setAbLoopA(positionMs: Long) {
+        val pos = positionMs.coerceAtLeast(0L)
+        withMpv {
+            runCatching { mpv.setPropertyDouble("ab-loop-a", pos / 1000.0) }
+        }
+        _state.update { cur ->
+            val clearedEnd = cur.abLoopEndMs?.takeIf { it > pos }
+            if (clearedEnd == null) {
+                withMpv { runCatching { mpv.setPropertyString("ab-loop-b", "no") } }
+            }
+            cur.copy(abLoopStartMs = pos, abLoopEndMs = clearedEnd)
+        }
+    }
+
+    override fun setAbLoopB(positionMs: Long) {
+        val curA = _state.value.abLoopStartMs ?: 0L
+        val pos = positionMs.coerceAtLeast(curA + 500L)
+        withMpv {
+            runCatching {
+                if (_state.value.abLoopStartMs == null) {
+                    mpv.setPropertyDouble("ab-loop-a", curA / 1000.0)
+                }
+                mpv.setPropertyDouble("ab-loop-b", pos / 1000.0)
+            }
+        }
+        _state.update { it.copy(abLoopStartMs = curA, abLoopEndMs = pos) }
+    }
+
+    override fun clearAbLoop() {
+        withMpv {
+            runCatching {
+                mpv.setPropertyString("ab-loop-a", "no")
+                mpv.setPropertyString("ab-loop-b", "no")
+            }
+        }
+        _state.update { it.copy(abLoopStartMs = null, abLoopEndMs = null) }
+    }
+
+    override fun refreshDiagnostics() {
+        withMpv {
+            runCatching {
+                val vCodec = mpv.getPropertyString("video-codec")?.takeIf { it.isNotBlank() }
+                    ?: mpv.getPropertyString("video-format").orEmpty()
+                val aCodec = mpv.getPropertyString("audio-codec-name").orEmpty()
+                val hwdec = mpv.getPropertyString("hwdec-current")?.takeIf { it.isNotBlank() } ?: "software"
+                val fps = mpv.getPropertyDouble("estimated-vf-fps")
+                    ?: mpv.getPropertyDouble("container-fps")
+                    ?: 0.0
+                val dropped = mpv.getPropertyInt("frame-drop-count") ?: 0
+                val cacheSpeed = mpv.getPropertyDouble("cache-speed")?.toLong()?.coerceAtLeast(0L) ?: 0L
+                val cacheDur = mpv.getPropertyDouble("demuxer-cache-duration")?.coerceAtLeast(0.0) ?: 0.0
+                _state.update {
+                    it.copy(
+                        diagnostics = PlayerDiagnostics(
+                            videoCodec = vCodec,
+                            audioCodec = aCodec,
+                            hwdecCurrent = hwdec,
+                            fps = fps,
+                            droppedFrames = dropped,
+                            cacheSpeedBytesPerSec = cacheSpeed,
+                            cacheDurationSec = cacheDur,
+                        ),
+                    )
+                }
             }
         }
     }
@@ -846,7 +975,9 @@ class MpvPlayerEngine(
                     return@launch
                 }
             }
+            if (pendingPreset != preset) return@launch
             withMpv {
+                if (pendingPreset != preset) return@withMpv
                 runCatching {
                     if (preset == Anime4kPreset.OFF) {
                         mpv.command("change-list", "glsl-shaders", "clr", "")
@@ -897,8 +1028,22 @@ class MpvPlayerEngine(
             "deinterlace",
             "hwdec",
             "video-sync",
-            "tls-verify",
             "stream-lavf-o",
+        )
+
+        private val DEFAULT_MPV_OPTION_VALUES = mapOf(
+            "referrer" to "",
+            "hls-bitrate" to "max",
+            "force-seekable" to "no",
+            "demuxer-readahead-secs" to "20",
+            "network-timeout" to "60",
+            "cache-secs" to "3600000",
+            "audio-channels" to "auto-safe",
+            "sub-codepage" to "auto",
+            "deinterlace" to "no",
+            "hwdec" to "mediacodec",
+            "video-sync" to "audio",
+            "stream-lavf-o" to "",
         )
 
         internal fun isLocalStreamUrl(url: String): Boolean {

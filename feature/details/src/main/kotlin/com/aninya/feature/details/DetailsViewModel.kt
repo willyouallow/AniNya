@@ -88,12 +88,15 @@ data class DetailsUiState(
     val libraryEntry: LibraryEntry? = null,
     val selectedTab: DetailsTab = DetailsTab.EPISODES,
     val dynamicPosterThemeEnabled: Boolean = true,
+    val themeMode: com.aninya.core.model.ThemeMode = com.aninya.core.model.ThemeMode.DARK,
+    val dynamicSystemColor: Boolean = false,
     val oledDarkMode: Boolean = true,
     val trueAmoledBlack: Boolean = false,
     val themePalette: ThemePalette = ThemePalette.LAVENDER,
     val antiSpoilerMode: Boolean = false,
     val hideFillers: Boolean = false,
     val seedColorArgb: Int? = null,
+    val relatedStatuses: Map<String, WatchStatus> = emptyMap(),
     // Пользовательские коллекции
     val collections: List<CollectionWithCountRow> = emptyList(),
     val animeCollectionIds: Set<Long> = emptySet(),
@@ -132,7 +135,7 @@ data class DetailsUiState(
         }
 
     val isExternalProviderSelected: Boolean
-        get() = selectedProviderId != "aniliberty"
+        get() = selectedProviderId != "aniliberty" && selectedProviderId != "local_folder"
 
     val hasExternalExtensions: Boolean
         get() = availableProviders.any { !it.isBuiltIn }
@@ -147,6 +150,7 @@ class DetailsViewModel @Inject constructor(
     private val multiTrackerSyncCoordinator: MultiTrackerSyncCoordinator,
     private val downloadRepository: DownloadRepository,
     private val collectionDao: CollectionDao,
+    private val libraryDao: com.aninya.core.database.dao.LibraryDao,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(DetailsUiState())
@@ -213,24 +217,27 @@ class DetailsViewModel @Inject constructor(
                     } else {
                         emptyList()
                     }
+                    val isLocalFolder = bundle.anime.id.startsWith("local_folder:")
+                    val defaultProvId = if (isLocalFolder) "local_folder" else "aniliberty"
                     _uiState.update {
                         it.copy(
                             isLoading = false,
                             anime = bundle.anime,
-                            selectedProviderId = "aniliberty",
+                            selectedProviderId = defaultProvId,
                             matchedRemoteTitle = if (noBuiltInEpisodes) null else bundle.anime.titleRu,
-                            isManualMapping = false,
+                            isManualMapping = isLocalFolder,
                             episodes = enrichEpisodes(bundle.episodes, it.richExtras),
                             voiceovers = bundle.voiceovers,
                             unifiedVoiceovers = builtInChoices,
-                            selectedVoiceover = bundle.voiceovers.firstOrNull()?.studioName ?: "AniLiberty",
+                            selectedVoiceover = bundle.voiceovers.firstOrNull()?.studioName
+                                ?: if (isLocalFolder) "Локальная папка" else "AniLiberty",
                             seedColorArgb = bundle.anime.seedColorArgb ?: it.seedColorArgb,
-                            sourceError = if (noBuiltInEpisodes && externalProviders.isEmpty()) {
+                            sourceError = if (!isLocalFolder && noBuiltInEpisodes && externalProviders.isEmpty()) {
                                 "В AniLiberty этого релиза нет. Нажми «+ Ещё озвучки», чтобы подключить расширение Aniyomi с другими студиями."
                             } else null,
                         )
                     }
-                    if (externalProviders.isNotEmpty()) {
+                    if (!isLocalFolder && externalProviders.isNotEmpty()) {
                         scannedExternalProviderIds = externalProviders.map { it.id }.toSet()
                         scanAllExternalVoiceovers(
                             anime = bundle.anime,
@@ -239,7 +246,9 @@ class DetailsViewModel @Inject constructor(
                             autoSwitchIfNeeded = true,
                         )
                     }
-                    loadRichExtras(bundle.anime)
+                    if (!isLocalFolder) {
+                        loadRichExtras(bundle.anime)
+                    }
                 }
                 is AppResult.Error -> {
                     _uiState.update { it.copy(isLoading = false, error = res.error.message) }
@@ -263,6 +272,8 @@ class DetailsViewModel @Inject constructor(
                     progress = progress,
                     libEntry = libEntry,
                     dynamicPoster = prefs.dynamicPosterTheme,
+                    themeMode = prefs.themeMode,
+                    dynamicSystemColor = prefs.dynamicSystemColor,
                     oled = prefs.oledDarkMode,
                     trueAmoled = prefs.trueAmoledBlack,
                     themePalette = prefs.themePalette,
@@ -293,6 +304,8 @@ class DetailsViewModel @Inject constructor(
                         downloadStatusByEpisode = dlMap,
                         libraryEntry = obs.libEntry,
                         dynamicPosterThemeEnabled = obs.dynamicPoster,
+                        themeMode = obs.themeMode,
+                        dynamicSystemColor = obs.dynamicSystemColor,
                         oledDarkMode = obs.oled,
                         trueAmoledBlack = obs.trueAmoled,
                         themePalette = obs.themePalette,
@@ -466,9 +479,21 @@ class DetailsViewModel @Inject constructor(
             val extras = runCatching { catalogRepository.loadAnimeRichExtras(anime) }
                 .getOrDefault(AnimeRichExtras())
             if (loadedAnimeId != anime.id) return@launch
+            val relatedIds = (extras.related.map { it.anime.id } + extras.similar.map { it.id }).toSet()
+            val statusMap = if (relatedIds.isNotEmpty()) {
+                runCatching {
+                    libraryDao.observeAll().first()
+                        .asSequence()
+                        .filter { it.animeId in relatedIds }
+                        .associate { it.animeId to it.status }
+                }.getOrDefault(emptyMap())
+            } else {
+                emptyMap()
+            }
             _uiState.update { st ->
                 st.copy(
                     richExtras = extras,
+                    relatedStatuses = statusMap,
                     isLoadingExtras = false,
                     episodes = enrichEpisodes(rawCurrentSourceEpisodes, extras),
                 )
@@ -1137,6 +1162,8 @@ class DetailsViewModel @Inject constructor(
         val progress: Map<Int, EpisodeProgress>,
         val libEntry: LibraryEntry?,
         val dynamicPoster: Boolean,
+        val themeMode: com.aninya.core.model.ThemeMode,
+        val dynamicSystemColor: Boolean,
         val oled: Boolean,
         val trueAmoled: Boolean,
         val themePalette: ThemePalette,

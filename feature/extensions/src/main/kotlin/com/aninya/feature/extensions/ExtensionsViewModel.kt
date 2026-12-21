@@ -8,7 +8,12 @@ import androidx.lifecycle.viewModelScope
 import com.aninya.core.common.AppError
 import com.aninya.core.common.AppResult
 import com.aninya.core.datastore.SettingsRepository
+import com.aninya.data.catalog.CatalogRepository
+import com.aninya.data.catalog.TorrServeClient
+import com.aninya.data.catalog.TorrServeFile
+import com.aninya.data.catalog.TorrServeTorrent
 import com.aninya.provider.api.AvailableExtension
+import com.aninya.provider.api.BrowseMode
 import com.aninya.provider.api.ExtensionManager
 import com.aninya.provider.api.ExtensionPrefItem
 import com.aninya.provider.api.ExtensionRepo
@@ -17,22 +22,24 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.lang.reflect.InvocationTargetException
+import kotlinx.coroutines.supervisorScope
 import javax.inject.Inject
-import kotlin.coroutines.Continuation
-import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
 
-enum class ExtensionBrowseTab(val label: String, val modeName: String) {
-    POPULAR("Популярное", "POPULAR"),
-    LATEST("Новинки", "LATEST"),
-    SEARCH("Поиск", "SEARCH"),
+enum class ExtensionBrowseTab(val label: String, val mode: BrowseMode) {
+    POPULAR("Популярное", BrowseMode.POPULAR),
+    LATEST("Новинки", BrowseMode.LATEST),
+    SEARCH("Поиск", BrowseMode.SEARCH),
 }
 
 data class ExtensionBrowseItem(
@@ -61,6 +68,41 @@ data class ExtensionConfigState(
     val isLoading: Boolean = false,
 )
 
+data class GlobalSearchHit(
+    val title: String,
+    val posterUrl: String?,
+    val animeId: String? = null,
+    val sourcePackage: String? = null,
+    val remoteUrl: String? = null,
+    val sourceName: String,
+)
+
+data class GlobalSearchGroup(
+    val sourceId: String,
+    val sourceName: String,
+    val isBuiltIn: Boolean,
+    val isLoading: Boolean = false,
+    val items: List<GlobalSearchHit> = emptyList(),
+    val error: String? = null,
+)
+
+data class GlobalSearchState(
+    val query: String = "",
+    val isSearching: Boolean = false,
+    val groups: List<GlobalSearchGroup> = emptyList(),
+)
+
+data class TorrServeUiState(
+    val serverUrl: String = "",
+    val username: String = "",
+    val password: String = "",
+    val isConnected: Boolean = false,
+    val serverVersion: String? = null,
+    val isLoading: Boolean = false,
+    val torrents: List<TorrServeTorrent> = emptyList(),
+    val errorMessage: String? = null,
+)
+
 data class ExtensionsUiState(
     val isSupported: Boolean = false,
     val repos: List<ExtensionRepo> = emptyList(),
@@ -77,6 +119,8 @@ class ExtensionsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val extensionManager: ExtensionManager,
     private val settingsRepository: SettingsRepository,
+    private val catalogRepository: CatalogRepository,
+    private val torrServeClient: TorrServeClient,
 ) : ViewModel() {
 
     private val isRefreshing = MutableStateFlow(false)
@@ -88,8 +132,32 @@ class ExtensionsViewModel @Inject constructor(
     private val _browseState = MutableStateFlow(ExtensionBrowseState())
     val browseState: StateFlow<ExtensionBrowseState> = _browseState.asStateFlow()
 
+    private val _globalSearchState = MutableStateFlow(GlobalSearchState())
+    val globalSearchState: StateFlow<GlobalSearchState> = _globalSearchState.asStateFlow()
+
+    private val _torrServeState = MutableStateFlow(TorrServeUiState())
+    val torrServeState: StateFlow<TorrServeUiState> = _torrServeState.asStateFlow()
+
     private var lastRepoRefreshElapsedMs: Long = 0L
     private var browseJob: Job? = null
+    private var globalSearchJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            val prefs = settingsRepository.userPreferences.first()
+            val (user, pass) = settingsRepository.getTorrServeCredentials()
+            _torrServeState.update {
+                it.copy(
+                    serverUrl = prefs.torrServeUrl,
+                    username = user,
+                    password = pass,
+                )
+            }
+            if (prefs.torrServeUrl.isNotBlank()) {
+                refreshTorrServeTorrents(silent = true)
+            }
+        }
+    }
 
     private val dynamicState = combine(
         isRefreshing,
@@ -316,9 +384,17 @@ class ExtensionsViewModel @Inject constructor(
         append: Boolean,
     ) {
         browseJob = viewModelScope.launch {
-            when (val res = invokeBrowseSource(ext.pkg, tab.modeName, query, page)) {
+            when (val res = extensionManager.browseSource(ext.pkg, tab.mode, query, page)) {
                 is AppResult.Success -> {
-                    val (newItems, hasNext) = res.data
+                    val newItems = res.data.items.map { item ->
+                        ExtensionBrowseItem(
+                            title = item.title,
+                            url = item.url,
+                            posterUrl = item.posterUrl,
+                            sourcePackage = item.sourcePackage.ifBlank { ext.pkg },
+                            sourceName = item.sourceName.ifBlank { ext.name },
+                        )
+                    }
                     val merged = if (append) {
                         (_browseState.value.items + newItems).distinctBy { it.url }
                     } else {
@@ -327,7 +403,7 @@ class ExtensionsViewModel @Inject constructor(
                     _browseState.value = _browseState.value.copy(
                         items = merged,
                         page = page,
-                        hasNextPage = hasNext,
+                        hasNextPage = res.data.hasNextPage,
                         isLoading = false,
                         isLoadingMore = false,
                         errorMessage = null,
@@ -344,76 +420,249 @@ class ExtensionsViewModel @Inject constructor(
         }
     }
 
-    private suspend fun invokeBrowseSource(
-        packageName: String,
-        modeName: String,
-        query: String,
-        page: Int,
-    ): AppResult<Pair<List<ExtensionBrowseItem>, Boolean>> {
-        if (!extensionManager.isSupported) {
-            return AppResult.Error(AppError.Unknown("Обзор источников недоступен в Store-сборке"))
-        }
-        return try {
-            val mgrClass = extensionManager.javaClass
-            val loader = mgrClass.classLoader ?: javaClass.classLoader
-            val modeClass = Class.forName("com.aninya.provider.aniyomi.BrowseMode", false, loader)
-            val enumConstants = modeClass.enumConstants
-                ?: return AppResult.Error(AppError.Unknown("Не удалось инициализировать режим обзора"))
-            val modeEnum = enumConstants.firstOrNull { (it as Enum<*>).name == modeName }
-                ?: enumConstants.first()
-            val method = mgrClass.getMethod(
-                "browseSource",
-                String::class.java,
-                modeClass,
-                String::class.java,
-                Int::class.javaPrimitiveType,
-                Continuation::class.java,
+    // ─── Глобальный поиск по всем источникам (AniLiberty + все доверенные расширения) ───
+
+    fun updateGlobalSearchQuery(query: String) {
+        _globalSearchState.update { it.copy(query = query) }
+    }
+
+    fun submitGlobalSearch(queryOverride: String? = null) {
+        val q = (queryOverride ?: _globalSearchState.value.query).trim()
+        if (q.isEmpty()) return
+        globalSearchJob?.cancel()
+
+        val trustedExtensions = extensionManager.installedExtensions.value
+            .filter { it.isTrusted && it.loadError == null }
+        val initialGroups = buildList {
+            add(
+                GlobalSearchGroup(
+                    sourceId = "aniliberty",
+                    sourceName = "AniLiberty (каталог)",
+                    isBuiltIn = true,
+                    isLoading = true,
+                ),
             )
-            val rawResult = suspendCoroutineUninterceptedOrReturn<Any?> { cont ->
-                try {
-                    method.invoke(extensionManager, packageName, modeEnum, query, page, cont)
-                } catch (e: InvocationTargetException) {
-                    throw e.targetException ?: e
+            trustedExtensions.forEach { ext ->
+                add(
+                    GlobalSearchGroup(
+                        sourceId = ext.pkg,
+                        sourceName = ext.name,
+                        isBuiltIn = false,
+                        isLoading = true,
+                    ),
+                )
+            }
+        }
+        _globalSearchState.value = GlobalSearchState(
+            query = q,
+            isSearching = true,
+            groups = initialGroups,
+        )
+
+        globalSearchJob = viewModelScope.launch {
+            try {
+                supervisorScope {
+                    val jobs = mutableListOf(
+                        async {
+                            val res = runCatching { catalogRepository.search(q) }.getOrElse {
+                                AppResult.Error(AppError.Unknown(it.message ?: "Ошибка поиска"))
+                            }
+                            updateGlobalGroup("aniliberty") { g ->
+                                when (res) {
+                                    is AppResult.Success -> g.copy(
+                                        isLoading = false,
+                                        items = res.data.take(15).map { anime ->
+                                            GlobalSearchHit(
+                                                title = anime.titleRu.ifBlank { anime.titleEn.orEmpty() },
+                                                posterUrl = anime.posterUrl,
+                                                animeId = anime.id,
+                                                sourceName = "AniLiberty",
+                                            )
+                                        },
+                                        error = null,
+                                    )
+                                    is AppResult.Error -> g.copy(isLoading = false, error = res.error.message)
+                                }
+                            }
+                        },
+                    )
+                    trustedExtensions.forEach { ext ->
+                        jobs += async {
+                            val res = runCatching {
+                                extensionManager.browseSource(ext.pkg, BrowseMode.SEARCH, q, 1)
+                            }.getOrElse {
+                                if (it is CancellationException) throw it
+                                AppResult.Error(AppError.Unknown(it.message ?: "Ошибка расширения"))
+                            }
+                            updateGlobalGroup(ext.pkg) { g ->
+                                when (res) {
+                                    is AppResult.Success -> g.copy(
+                                        isLoading = false,
+                                        items = res.data.items.take(15).map { item ->
+                                            GlobalSearchHit(
+                                                title = item.title,
+                                                posterUrl = item.posterUrl,
+                                                sourcePackage = item.sourcePackage.ifBlank { ext.pkg },
+                                                remoteUrl = item.url,
+                                                sourceName = item.sourceName.ifBlank { ext.name },
+                                            )
+                                        },
+                                        error = null,
+                                    )
+                                    is AppResult.Error -> g.copy(isLoading = false, error = res.error.message)
+                                }
+                            }
+                        }
+                    }
+                    jobs.awaitAll()
+                }
+            } finally {
+                _globalSearchState.update { st ->
+                    st.copy(
+                        isSearching = false,
+                        groups = st.groups.map { if (it.isLoading) it.copy(isLoading = false) else it },
+                    )
                 }
             }
-            when (rawResult) {
-                is AppResult.Error -> rawResult
-                is AppResult.Success<*> -> {
-                    val pageObj = rawResult.data
-                        ?: return AppResult.Success(emptyList<ExtensionBrowseItem>() to false)
-                    val pageClass = pageObj.javaClass
-                    val rawItems = (pageClass.getMethod("getItems").invoke(pageObj) as? List<*>) ?: emptyList<Any?>()
-                    val hasNext = (pageClass.getMethod("getHasNextPage").invoke(pageObj) as? Boolean) ?: false
-                    val mapped = rawItems.mapNotNull { itemObj ->
-                        if (itemObj == null) return@mapNotNull null
-                        val itemClass = itemObj.javaClass
-                        val title = (itemClass.getMethod("getTitle").invoke(itemObj) as? String).orEmpty()
-                        val url = (itemClass.getMethod("getUrl").invoke(itemObj) as? String).orEmpty()
-                        val posterUrl = itemClass.getMethod("getPosterUrl").invoke(itemObj) as? String
-                        val srcPkg = (itemClass.getMethod("getSourcePackage").invoke(itemObj) as? String) ?: packageName
-                        val srcName = (itemClass.getMethod("getSourceName").invoke(itemObj) as? String).orEmpty()
-                        if (title.isBlank() || url.isBlank()) {
-                            null
-                        } else {
-                            ExtensionBrowseItem(
-                                title = title,
-                                url = url,
-                                posterUrl = posterUrl,
-                                sourcePackage = srcPkg,
-                                sourceName = srcName,
+        }
+    }
+
+    private fun updateGlobalGroup(sourceId: String, transform: (GlobalSearchGroup) -> GlobalSearchGroup) {
+        _globalSearchState.update { st ->
+            st.copy(groups = st.groups.map { g -> if (g.sourceId == sourceId) transform(g) else g })
+        }
+    }
+
+    // ─── TorrServe (прямой стриминг magnet / BDRip в libmpv) ───
+
+    fun updateTorrServeConfigFields(url: String, user: String, pass: String) {
+        _torrServeState.update { it.copy(serverUrl = url, username = user, password = pass) }
+    }
+
+    fun saveAndPingTorrServe() {
+        val current = _torrServeState.value
+        val normalized = TorrServeClient.normalizeServerUrl(current.serverUrl)
+        if (current.serverUrl.isNotBlank() && normalized == null) {
+            _torrServeState.update {
+                it.copy(errorMessage = "Укажите корректный HTTP/HTTPS адрес, например http://127.0.0.1:8090")
+            }
+            return
+        }
+        viewModelScope.launch {
+            _torrServeState.update { it.copy(isLoading = true, errorMessage = null) }
+            try {
+                settingsRepository.setTorrServeConfig(
+                    url = normalized.orEmpty(),
+                    username = current.username,
+                    password = current.password,
+                )
+                if (normalized.isNullOrBlank()) {
+                    _torrServeState.update {
+                        it.copy(
+                            serverUrl = "",
+                            isConnected = false,
+                            serverVersion = null,
+                            torrents = emptyList(),
+                            isLoading = false,
+                        )
+                    }
+                    statusMessage.value = "TorrServe отключён"
+                    return@launch
+                }
+                when (val pingRes = torrServeClient.ping(normalized, current.username, current.password)) {
+                    is AppResult.Success -> {
+                        _torrServeState.update {
+                            it.copy(
+                                serverUrl = normalized,
+                                isConnected = true,
+                                serverVersion = pingRes.data,
+                                errorMessage = null,
+                            )
+                        }
+                        statusMessage.value = "TorrServe подключён (${pingRes.data})"
+                        refreshTorrServeTorrents(silent = true)
+                    }
+                    is AppResult.Error -> {
+                        _torrServeState.update {
+                            it.copy(
+                                isConnected = false,
+                                serverVersion = null,
+                                isLoading = false,
+                                errorMessage = pingRes.error.message,
                             )
                         }
                     }
-                    AppResult.Success(mapped to hasNext)
                 }
-                else -> AppResult.Error(AppError.Unknown("Неожиданный ответ обзора источника"))
+            } finally {
+                _torrServeState.update { it.copy(isLoading = false) }
             }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (e: Throwable) {
-            AppResult.Error(AppError.Unknown(e.message ?: "Ошибка обзора источника", e))
         }
     }
+
+    fun refreshTorrServeTorrents(silent: Boolean = false) {
+        viewModelScope.launch {
+            if (!silent) _torrServeState.update { it.copy(isLoading = true, errorMessage = null) }
+            try {
+                when (val res = torrServeClient.listTorrents()) {
+                    is AppResult.Success -> {
+                        _torrServeState.update {
+                            it.copy(
+                                isConnected = true,
+                                torrents = res.data,
+                                errorMessage = null,
+                            )
+                        }
+                    }
+                    is AppResult.Error -> {
+                        if (!silent) {
+                            _torrServeState.update { it.copy(isConnected = false, errorMessage = res.error.message) }
+                        }
+                    }
+                }
+            } finally {
+                _torrServeState.update { it.copy(isLoading = false) }
+            }
+        }
+    }
+
+    fun addTorrServeMagnet(link: String, title: String? = null) {
+        val trimmed = link.trim()
+        if (trimmed.isBlank()) return
+        viewModelScope.launch {
+            _torrServeState.update { it.copy(isLoading = true, errorMessage = null) }
+            try {
+                when (val res = torrServeClient.addTorrent(link = trimmed, title = title)) {
+                    is AppResult.Success -> {
+                        statusMessage.value = "Добавлено в TorrServe: ${res.data.title}"
+                        refreshTorrServeTorrents(silent = true)
+                    }
+                    is AppResult.Error -> {
+                        _torrServeState.update { it.copy(errorMessage = res.error.message) }
+                    }
+                }
+            } finally {
+                _torrServeState.update { it.copy(isLoading = false) }
+            }
+        }
+    }
+
+    fun removeTorrServeTorrent(hash: String) {
+        viewModelScope.launch {
+            when (val res = torrServeClient.removeTorrent(hash)) {
+                is AppResult.Success -> {
+                    _torrServeState.update { st -> st.copy(torrents = st.torrents.filterNot { it.hash == hash }) }
+                    statusMessage.value = "Торрент удалён из TorrServe"
+                }
+                is AppResult.Error -> statusMessage.value = res.error.message
+            }
+        }
+    }
+
+    suspend fun resolveTorrServePlayable(
+        torrentHash: String,
+        file: TorrServeFile,
+    ): Pair<String, Map<String, String>>? = torrServeClient.buildStreamUrlAndHeaders(torrentHash, file)
+
 
     private fun needsUnknownSourcesPermission(): Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&

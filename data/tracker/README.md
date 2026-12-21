@@ -8,3 +8,4 @@
 - `MultiTrackerSyncCoordinator` — единая офлайн-очередь `sync_queue` и синхронизация сразу по всем подключённым трекерам (`Shikimori + AniList + MAL`) со стратегией `max(local, remote)` + `lastModifiedWins`.
 - `MalXmlExporter` — экспорт и импорт стандартного **MAL XML** (`.xml` / `.xml.gz`), совместимого с MyAnimeList, AniList, Shikimori, Kitsu и Simkl.
 - `AnixartImporter` & `BackupManager` — импорт JSON из Anixart + сжатые `.anibackup.json.gz` бекапы (локальный SAF и WebDAV).
+- `AutoBackupWorker` + `AutoBackupScheduler` — периодический фоновый авто-бэкап на WebDAV через WorkManager (1/3/7 дней, опция «только Wi-Fi»).

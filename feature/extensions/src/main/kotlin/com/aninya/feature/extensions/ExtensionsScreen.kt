@@ -71,6 +71,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SnackbarDuration
@@ -128,12 +129,18 @@ fun ExtensionsScreen(
     onBack: () -> Unit,
     pendingRepoUrl: String? = null,
     onConsumePendingRepoUrl: () -> Unit = {},
+    pendingMagnetUrl: String? = null,
+    onConsumePendingMagnetUrl: () -> Unit = {},
+    onOpenAnime: ((animeId: String) -> Unit)? = null,
     onOpenExternalAnime: ((sourcePackage: String, remoteUrl: String, title: String, posterUrl: String?) -> Unit)? = null,
+    onPlayDirectStream: ((url: String, title: String, authHeader: String?) -> Unit)? = null,
     viewModel: ExtensionsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val configState by viewModel.configState.collectAsStateWithLifecycle()
     val browseState by viewModel.browseState.collectAsStateWithLifecycle()
+    val globalSearchState by viewModel.globalSearchState.collectAsStateWithLifecycle()
+    val torrServeState by viewModel.torrServeState.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -148,6 +155,12 @@ fun ExtensionsScreen(
     var awaitingBrowserReturn by rememberSaveable { mutableStateOf(false) }
 
     val latestRepos by rememberUpdatedState(state.repos)
+
+    LaunchedEffect(pendingMagnetUrl) {
+        if (!pendingMagnetUrl.isNullOrBlank()) {
+            selectedTab = 2
+        }
+    }
 
     LaunchedEffect(state.statusMessage) {
         val msg = state.statusMessage ?: return@LaunchedEffect
@@ -367,10 +380,11 @@ fun ExtensionsScreen(
                     }
                 }
 
-                val tabs = listOf("Расширения", "Репозитории", "Приоритет озвучек")
-                PrimaryTabRow(
-                    selectedTabIndex = selectedTab,
+                val tabs = listOf("Расширения", "Поиск везде", "TorrServe", "Репозитории", "Озвучки")
+                PrimaryScrollableTabRow(
+                    selectedTabIndex = selectedTab.coerceIn(0, tabs.lastIndex),
                     containerColor = MaterialTheme.colorScheme.background,
+                    edgePadding = 12.dp,
                 ) {
                     tabs.forEachIndexed { idx, label ->
                         Tab(
@@ -398,9 +412,38 @@ fun ExtensionsScreen(
                         onPickLocalApk = {
                             localApkPicker.launch(arrayOf("application/vnd.android.package-archive", "*/*"))
                         },
-                        onOpenReposTab = { selectedTab = 1 },
+                        onOpenReposTab = { selectedTab = 3 },
                     )
-                    1 -> ReposTab(
+                    1 -> GlobalSearchTab(
+                        state = globalSearchState,
+                        onQueryChange = viewModel::updateGlobalSearchQuery,
+                        onSubmitSearch = { viewModel.submitGlobalSearch() },
+                        onOpenAnime = { animeId -> onOpenAnime?.invoke(animeId) },
+                        onOpenExternalAnime = onOpenExternalAnime,
+                    )
+                    2 -> TorrServeTab(
+                        state = torrServeState,
+                        initialMagnetInput = pendingMagnetUrl.orEmpty(),
+                        onConsumeInitialMagnet = onConsumePendingMagnetUrl,
+                        onConfigFieldsChange = viewModel::updateTorrServeConfigFields,
+                        onSaveAndPing = viewModel::saveAndPingTorrServe,
+                        onRefresh = { viewModel.refreshTorrServeTorrents(silent = false) },
+                        onAddMagnet = { viewModel.addTorrServeMagnet(it) },
+                        onRemoveTorrent = viewModel::removeTorrServeTorrent,
+                        onPlayFile = { torrent, file ->
+                            scope.launch {
+                                val resolved = viewModel.resolveTorrServePlayable(torrent.hash, file)
+                                if (resolved != null && onPlayDirectStream != null) {
+                                    val (streamUrl, headers) = resolved
+                                    val displayTitle = "${torrent.title} • ${file.fileName}"
+                                    onPlayDirectStream(streamUrl, displayTitle, headers["Authorization"])
+                                } else {
+                                    snackbarHostState.showSnackbar("Не удалось сформировать ссылку потока TorrServe")
+                                }
+                            }
+                        },
+                    )
+                    3 -> ReposTab(
                         state = state,
                         repoInput = repoInput,
                         onRepoInputChange = { repoInput = it },

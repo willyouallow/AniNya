@@ -58,6 +58,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay5
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Subtitles
@@ -157,6 +158,7 @@ fun PlayerScreen(
     initialPositionMs: Long = 0L,
     localVideoUri: String? = null,
     localVideoTitle: String? = null,
+    localVideoHeaders: Map<String, String> = emptyMap(),
     viewModel: PlayerViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
@@ -190,6 +192,10 @@ fun PlayerScreen(
     var screenshotDialogVisible by remember { mutableStateOf(false) }
     var episodesDialogVisible by remember { mutableStateOf(false) }
     var watchTogetherDialogVisible by remember { mutableStateOf(false) }
+    var statsOverlayVisible by remember { mutableStateOf(false) }
+    var autoNextSecondsLeft by remember { mutableStateOf<Int?>(null) }
+    var autoNextCancelledEp by remember { mutableStateOf<Int?>(null) }
+    var isPortraitMode by remember { mutableStateOf(false) }
     var isSeeking by remember { mutableStateOf(false) }
     var seekFraction by remember { mutableFloatStateOf(0f) }
 
@@ -453,23 +459,34 @@ fun PlayerScreen(
         }
     }
 
-    // Загрузка либо локального видеофайла (content:// -> fdclose://, file:// -> path), либо эпизода аниме
+    // Загрузка либо локального/прямого (TorrServe HTTP) видео, либо эпизода аниме
     LaunchedEffect(localVideoUri, localVideoTitle, animeId, episodeNumber, providerId, voiceover, initialPositionMs) {
         if (!localVideoUri.isNullOrBlank()) {
-            val resolved = withContext(Dispatchers.IO) {
-                resolveLocalVideoUrl(context, localVideoUri)
-            }
-            val displayTitle = withContext(Dispatchers.IO) {
-                resolveLocalVideoTitle(context, localVideoUri, localVideoTitle)
-            }
-            if (resolved != null) {
+            val isDirectHttp = localVideoUri.startsWith("http://", ignoreCase = true) ||
+                localVideoUri.startsWith("https://", ignoreCase = true)
+            if (isDirectHttp) {
                 viewModel.loadLocalVideo(
-                    resolvedUrl = resolved,
-                    title = displayTitle,
+                    resolvedUrl = localVideoUri,
+                    title = localVideoTitle ?: "TorrServe",
                     initialPositionMs = initialPositionMs,
+                    headers = localVideoHeaders,
                 )
             } else {
-                playerToastText = "Не удалось открыть локальный видеофайл"
+                val resolved = withContext(Dispatchers.IO) {
+                    resolveLocalVideoUrl(context, localVideoUri)
+                }
+                val displayTitle = withContext(Dispatchers.IO) {
+                    resolveLocalVideoTitle(context, localVideoUri, localVideoTitle)
+                }
+                if (resolved != null) {
+                    viewModel.loadLocalVideo(
+                        resolvedUrl = resolved,
+                        title = displayTitle,
+                        initialPositionMs = initialPositionMs,
+                    )
+                } else {
+                    playerToastText = "Не удалось открыть локальный видеофайл"
+                }
             }
         } else {
             viewModel.load(
@@ -488,15 +505,23 @@ fun PlayerScreen(
         uiState.anime?.id,
         uiState.activeAnimeOverride,
         uiState.preferredAnime4kPreset,
+        uiState.hwDecMode,
         uiState.debandEnabled,
         uiState.audioBoostPercent,
         uiState.nightAudioMode,
         uiState.subFontScale,
+        uiState.subPosPercent,
+        uiState.subAssOverride,
+        uiState.subBackgroundBox,
     ) {
         val ov = uiState.activeAnimeOverride
         val targetPreset = ov?.anime4kPreset ?: uiState.preferredAnime4kPreset
         if (engine.state.value.anime4kPreset != targetPreset) {
             engine.setAnime4kPreset(targetPreset)
+        }
+        val targetHwDec = ov?.hwDecMode ?: uiState.hwDecMode
+        if (engine.state.value.hwDecMode != targetHwDec) {
+            engine.setHwDecMode(targetHwDec)
         }
         val targetDeband = ov?.debandEnabled ?: uiState.debandEnabled
         if (engine.state.value.debandEnabled != targetDeband) {
@@ -512,6 +537,15 @@ fun PlayerScreen(
         if (abs(engine.state.value.subtitleScale - uiState.subFontScale) > 0.01f) {
             engine.setSubFontScale(uiState.subFontScale)
         }
+        if (engine.state.value.subPosPercent != uiState.subPosPercent) {
+            engine.setSubPosPercent(uiState.subPosPercent)
+        }
+        if (engine.state.value.subAssOverride != uiState.subAssOverride) {
+            engine.setSubAssOverride(uiState.subAssOverride)
+        }
+        if (engine.state.value.subBackgroundBox != uiState.subBackgroundBox) {
+            engine.setSubBackgroundBox(uiState.subBackgroundBox)
+        }
 
         val animeKey = "${uiState.anime?.id}:${ov.hashCode()}"
         if (ov != null && appliedPerAnimeKey != animeKey) {
@@ -522,6 +556,45 @@ fun PlayerScreen(
             ov.aspectMode?.let { modeName ->
                 VideoAspectMode.entries.firstOrNull { it.name == modeName }?.let { engine.setAspectMode(it) }
             }
+        }
+    }
+
+    // Обновляем тех-диагностику libmpv раз в секунду ТОЛЬКО когда включён Stats for Nerds.
+    LaunchedEffect(statsOverlayVisible) {
+        while (statsOverlayVisible) {
+            engine.refreshDiagnostics()
+            delay(1_000L)
+        }
+    }
+
+    // Автопереход к следующей серии с обратным отсчётом в конце эпизода.
+    LaunchedEffect(
+        playerState.isEnded,
+        uiState.autoNextEpisode,
+        uiState.hasNextEpisode,
+        uiState.currentEpisode?.number,
+        sleepTimerOption,
+        autoNextCancelledEp,
+    ) {
+        val curEpNum = uiState.currentEpisode?.number
+        if (playerState.isEnded &&
+            uiState.autoNextEpisode &&
+            uiState.hasNextEpisode &&
+            sleepTimerOption != SleepTimerOption.END_OF_EPISODE &&
+            curEpNum != null &&
+            autoNextCancelledEp != curEpNum &&
+            !watchTogetherState.isConnected
+        ) {
+            var remaining = uiState.autoNextCountdownSec.coerceIn(3, 15)
+            while (remaining > 0) {
+                autoNextSecondsLeft = remaining
+                delay(1_000L)
+                remaining -= 1
+            }
+            autoNextSecondsLeft = null
+            viewModel.playNextEpisode()
+        } else {
+            autoNextSecondsLeft = null
         }
     }
 
@@ -679,11 +752,46 @@ fun PlayerScreen(
         }
     }
 
-    // Загружаем HLS/MP4/локальный поток в libmpv при смене серии или качества.
-    LaunchedEffect(uiState.activeStream?.url) {
-        val stream = uiState.activeStream ?: return@LaunchedEffect
-        engine.setProxyConfig(viewModel.currentProxyConfig, stream.url)
-        engine.loadStream(stream, startPositionMs = uiState.resumePositionMs)
+    // Загружаем HLS/MP4/локальный/SAF поток в libmpv при смене серии, качества или озвучки.
+    LaunchedEffect(uiState.activeStream?.url, uiState.activeStream?.voiceover) {
+        val rawStream = uiState.activeStream ?: return@LaunchedEffect
+        val preparedStream = if (rawStream.url.startsWith("content://", ignoreCase = true) ||
+            rawStream.subtitleTrackUrls.any { it.url.startsWith("content://", ignoreCase = true) } ||
+            rawStream.audioTrackUrls.any { it.url.startsWith("content://", ignoreCase = true) }
+        ) {
+            withContext(Dispatchers.IO) {
+                val resolvedVideo = if (rawStream.url.startsWith("content://", ignoreCase = true)) {
+                    resolveLocalVideoUrl(context, rawStream.url) ?: rawStream.url
+                } else {
+                    rawStream.url
+                }
+                val resolvedSubs = rawStream.subtitleTrackUrls.mapNotNull { track ->
+                    if (track.url.startsWith("content://", ignoreCase = true)) {
+                        val (path, _) = copyExternalSubtitleToCache(context, Uri.parse(track.url)) ?: return@mapNotNull null
+                        track.copy(url = path)
+                    } else {
+                        track
+                    }
+                }
+                val resolvedAudio = rawStream.audioTrackUrls.mapNotNull { track ->
+                    if (track.url.startsWith("content://", ignoreCase = true)) {
+                        val (path, _) = copyExternalAudioToCache(context, Uri.parse(track.url)) ?: return@mapNotNull null
+                        track.copy(url = path)
+                    } else {
+                        track
+                    }
+                }
+                rawStream.copy(
+                    url = resolvedVideo,
+                    subtitleTrackUrls = resolvedSubs,
+                    audioTrackUrls = resolvedAudio,
+                )
+            }
+        } else {
+            rawStream
+        }
+        engine.setProxyConfig(viewModel.currentProxyConfig, preparedStream.url)
+        engine.loadStream(preparedStream, startPositionMs = uiState.resumePositionMs)
     }
 
     // Периодически сохраняем прогресс просмотра в Room каждые 5 секунд + при завершении серии.
@@ -846,7 +954,10 @@ fun PlayerScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(isLocked) {
+                    .pointerInput(isLocked, uiState.doubleTapSeekSec, uiState.holdPlaybackSpeed) {
+                        val seekStepMs = uiState.doubleTapSeekSec.coerceIn(5, 30) * 1_000L
+                        val seekSecLabel = uiState.doubleTapSeekSec.coerceIn(5, 30)
+                        val holdSpeed = uiState.holdPlaybackSpeed.coerceIn(1.25f, 3.0f)
                         detectTapGestures(
                             onTap = { controlsVisible = !controlsVisible },
                             onDoubleTap = { offset ->
@@ -856,16 +967,16 @@ fun PlayerScreen(
                                 val dur = engine.state.value.durationMs.coerceAtLeast(1L)
                                 when {
                                     offset.x < w * 0.35f -> {
-                                        val nextPos = (curPos - 10_000L).coerceAtLeast(0L)
-                                        engine.seekBy(-10_000L)
+                                        val nextPos = (curPos - seekStepMs).coerceAtLeast(0L)
+                                        engine.seekBy(-seekStepMs)
                                         broadcastSyncIfActive(posMs = nextPos)
-                                        doubleTapHud = DoubleTapHud("−10 сек", isLeft = true)
+                                        doubleTapHud = DoubleTapHud("−$seekSecLabel сек", isLeft = true)
                                     }
                                     offset.x > w * 0.65f -> {
-                                        val nextPos = (curPos + 10_000L).coerceAtMost(dur)
-                                        engine.seekBy(10_000L)
+                                        val nextPos = (curPos + seekStepMs).coerceAtMost(dur)
+                                        engine.seekBy(seekStepMs)
                                         broadcastSyncIfActive(posMs = nextPos)
-                                        doubleTapHud = DoubleTapHud("+10 сек", isLeft = false)
+                                        doubleTapHud = DoubleTapHud("+$seekSecLabel сек", isLeft = false)
                                     }
                                     else -> {
                                         val nextPlaying = !engine.state.value.isPlaying
@@ -888,7 +999,7 @@ fun PlayerScreen(
                                 if (!isLocked) {
                                     speedBeforeBoost = engine.state.value.playbackSpeed
                                     isBoost2x = true
-                                    engine.setSpeed(2.0f)
+                                    engine.setSpeed(holdSpeed)
                                 }
                             },
                         )
@@ -1471,6 +1582,20 @@ fun PlayerScreen(
                                 Icon(Icons.Rounded.Tune, contentDescription = "Дорожки и субтитры", tint = Color.White)
                             }
 
+                            // Поворот ориентации (Альбом ↔ Портрет)
+                            IconButton(
+                                onClick = {
+                                    isPortraitMode = !isPortraitMode
+                                    activity?.requestedOrientation = if (isPortraitMode) {
+                                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                                    } else {
+                                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                    }
+                                },
+                            ) {
+                                Icon(Icons.Rounded.ScreenRotation, contentDescription = "Повернуть экран", tint = Color.White)
+                            }
+
                             // Блокировка экрана
                             IconButton(onClick = { isLocked = true }) {
                                 Icon(Icons.Rounded.LockOpen, contentDescription = "Заблокировать", tint = Color.White)
@@ -1927,12 +2052,59 @@ fun PlayerScreen(
             }
         }
 
-        // Модальное окно дорожек, субтитров, масштаба и автопропуска
+        // Stats for Nerds тех-оверлей (только по запросу из Player Pro)
+        if (statsOverlayVisible && !isInPictureInPicture) {
+            StatsForNerdsOverlay(
+                playerState = playerState,
+                onClose = { statsOverlayVisible = false },
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 16.dp, top = 64.dp),
+            )
+        }
+
+        // Оверлей автоперехода к следующей серии
+        val autoNextRemaining = autoNextSecondsLeft
+        if (autoNextRemaining != null && !isInPictureInPicture) {
+            val curEpNum = uiState.currentEpisode?.number
+            val nextEp = curEpNum?.let { n -> uiState.episodes.firstOrNull { it.number > n } }
+            if (nextEp != null) {
+                AutoNextCountdownOverlay(
+                    nextEpisodeNumber = nextEp.number,
+                    nextEpisodeTitle = nextEp.title,
+                    secondsLeft = autoNextRemaining,
+                    onPlayNow = {
+                        autoNextSecondsLeft = null
+                        viewModel.playNextEpisode()
+                    },
+                    onCancel = {
+                        autoNextSecondsLeft = null
+                        autoNextCancelledEp = curEpNum
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 20.dp, bottom = 92.dp),
+                )
+            }
+        }
+
+        // Модальное окно озвучек, дорожек, субтитров, масштаба и автопропуска
         if (tracksDialogVisible) {
             PlayerTracksDialog(
                 playerState = playerState,
                 autoSkipOpening = uiState.autoSkipOpening,
                 autoSkipEnding = uiState.autoSkipEnding,
+                availableVoiceovers = uiState.availableVoiceovers,
+                activeProviderId = uiState.providerId,
+                activeVoiceover = uiState.voiceover,
+                isSwitchingVoiceover = uiState.isSwitchingVoiceover,
+                onSelectVoiceover = { option ->
+                    val currentPos = engine.state.value.positionMs
+                    tracksDialogVisible = false
+                    lastScreenshotUri = null
+                    playerToastText = "Озвучка: ${option.studioName}"
+                    viewModel.switchVoiceover(option, currentPos)
+                },
                 onSelectAudio = { engine.selectAudioTrack(it) },
                 onPickExternalAudio = {
                     tracksDialogVisible = false
@@ -1960,15 +2132,18 @@ fun PlayerScreen(
             )
         }
 
-        // Диалог Player Pro (Audio Boost, Night Audio, Deband, Color EQ, Dual Subs, Chapters, Frame-step, Per-Anime Override)
+        // Диалог Player Pro (hwdec, Stats, A-B Loop, Audio Boost, Night Audio, Deband, Color EQ, Subtitles Pro, Chapters, Frame-step, Per-Anime Override)
         if (proDialogVisible) {
             PlayerProDialog(
                 playerState = playerState,
                 backgroundAudioEnabled = uiState.backgroundAudioEnabled,
+                statsOverlayVisible = statsOverlayVisible,
                 isLocalVideo = uiState.isLocalVideo,
                 hasAnimeOverride = uiState.hasAnimeOverride,
                 onAudioBoostChange = { pct ->
                     engine.setAudioBoost(pct)
+                },
+                onAudioBoostCommit = { pct ->
                     viewModel.setAudioBoostPercent(pct)
                 },
                 onNightAudioToggle = { enabled ->
@@ -1979,8 +2154,32 @@ fun PlayerScreen(
                     engine.setDeband(enabled)
                     viewModel.setDebandEnabled(enabled)
                 },
+                onHwDecModeSelect = { mode ->
+                    engine.setHwDecMode(mode)
+                    viewModel.setHwDecMode(mode)
+                    lastScreenshotUri = null
+                    playerToastText = "Декодер: ${mode.displayName}"
+                },
                 onBackgroundAudioToggle = { enabled ->
                     viewModel.setBackgroundAudioEnabled(enabled)
+                },
+                onToggleStatsOverlay = { enabled ->
+                    statsOverlayVisible = enabled
+                },
+                onSetAbLoopA = {
+                    engine.setAbLoopA()
+                    lastScreenshotUri = null
+                    playerToastText = "A–B Loop: точка A установлена"
+                },
+                onSetAbLoopB = {
+                    engine.setAbLoopB()
+                    lastScreenshotUri = null
+                    playerToastText = "A–B Loop: зацикливание активно"
+                },
+                onClearAbLoop = {
+                    engine.clearAbLoop()
+                    lastScreenshotUri = null
+                    playerToastText = "A–B Loop отключён"
                 },
                 onColorEqChange = { b, c, s, g ->
                     engine.setColorEq(b, c, s, g)
@@ -1993,7 +2192,23 @@ fun PlayerScreen(
                 },
                 onSubFontScaleChange = { scale ->
                     engine.setSubFontScale(scale)
+                },
+                onSubFontScaleCommit = { scale ->
                     viewModel.setSubFontScale(scale)
+                },
+                onSubPosPercentChange = { pos ->
+                    engine.setSubPosPercent(pos)
+                },
+                onSubPosPercentCommit = { pos ->
+                    viewModel.setSubPosPercent(pos)
+                },
+                onSubAssOverrideSelect = { mode ->
+                    engine.setSubAssOverride(mode)
+                    viewModel.setSubAssOverride(mode)
+                },
+                onSubBackgroundBoxToggle = { enabled ->
+                    engine.setSubBackgroundBox(enabled)
+                    viewModel.setSubBackgroundBox(enabled)
                 },
                 onSelectSecondarySubtitle = { sid ->
                     engine.setSecondarySubTrack(sid)
@@ -2014,6 +2229,7 @@ fun PlayerScreen(
                             aspectMode = playerState.aspectMode.name,
                             debandEnabled = playerState.debandEnabled,
                             audioBoostPercent = playerState.audioBoostPercent,
+                            hwDecMode = playerState.hwDecMode,
                         ),
                     )
                     lastScreenshotUri = null

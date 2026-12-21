@@ -42,6 +42,80 @@ data class WatchHistoryItemUi(
     val watchedAt: Long,
 )
 
+data class ActivityDayCell(
+    val epochDay: Long,
+    val count: Int,
+    val level: Int,
+)
+
+data class ActivitySummary(
+    val heatmapDays: List<ActivityDayCell> = emptyList(),
+    val currentStreakDays: Int = 0,
+    val bestStreakDays: Int = 0,
+    val activeDaysLast12Weeks: Int = 0,
+)
+
+object ActivityStatsCalculator {
+    const val HEATMAP_WEEKS = 12
+    const val HEATMAP_DAYS = HEATMAP_WEEKS * 7
+
+    fun compute(
+        watchedTimestampsMs: List<Long>,
+        nowMs: Long = System.currentTimeMillis(),
+        zoneId: java.time.ZoneId = java.time.ZoneId.systemDefault(),
+    ): ActivitySummary {
+        val today = java.time.Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
+        val todayEpoch = today.toEpochDay()
+        val countsByDay = HashMap<Long, Int>()
+        for (ts in watchedTimestampsMs) {
+            if (ts <= 0L) continue
+            val day = java.time.Instant.ofEpochMilli(ts).atZone(zoneId).toLocalDate().toEpochDay()
+            countsByDay[day] = (countsByDay[day] ?: 0) + 1
+        }
+
+        val startDay = todayEpoch - (HEATMAP_DAYS - 1)
+        val cells = (startDay..todayEpoch).map { day ->
+            val cnt = countsByDay[day] ?: 0
+            val level = when {
+                cnt <= 0 -> 0
+                cnt == 1 -> 1
+                cnt <= 3 -> 2
+                cnt <= 6 -> 3
+                else -> 4
+            }
+            ActivityDayCell(epochDay = day, count = cnt, level = level)
+        }
+
+        val activeDaysSorted = countsByDay.keys.sorted()
+        var bestStreak = 0
+        var run = 0
+        var prevDay: Long? = null
+        for (d in activeDaysSorted) {
+            run = if (prevDay != null && d == prevDay + 1L) run + 1 else 1
+            if (run > bestStreak) bestStreak = run
+            prevDay = d
+        }
+
+        var currentStreak = 0
+        var cursor = when {
+            (countsByDay[todayEpoch] ?: 0) > 0 -> todayEpoch
+            (countsByDay[todayEpoch - 1L] ?: 0) > 0 -> todayEpoch - 1L
+            else -> Long.MIN_VALUE
+        }
+        while (cursor != Long.MIN_VALUE && (countsByDay[cursor] ?: 0) > 0) {
+            currentStreak++
+            cursor--
+        }
+
+        return ActivitySummary(
+            heatmapDays = cells,
+            currentStreakDays = currentStreak,
+            bestStreakDays = bestStreak,
+            activeDaysLast12Weeks = cells.count { it.count > 0 },
+        )
+    }
+}
+
 data class ProfileStatsUiState(
     val account: ShikimoriAccount? = null,
     val displayName: String = "Локальный профиль",
@@ -61,6 +135,7 @@ data class ProfileStatsUiState(
     val topGenres: List<GenreStatUi> = emptyList(),
     val topPosters: List<PassportPosterItem> = emptyList(),
     val archetype: ViewerArchetype = ViewerArchetype("🌸", "Путешественник AniNya", "История просмотров только начинается"),
+    val activity: ActivitySummary = ActivitySummary(),
     val watchHistory: List<WatchHistoryItemUi> = emptyList(),
 )
 
@@ -113,7 +188,7 @@ class ProfileStatsViewModel @Inject constructor(
 
     val uiState: StateFlow<ProfileStatsUiState> = combine(
         libraryDao.observeAll(),
-        episodeProgressDao.observeWatchHistory(limit = 40),
+        episodeProgressDao.observeWatchHistory(limit = 500),
         accountFlow,
     ) { entries, historyRows, accMeta ->
         val countsByStatus = WatchStatus.entries.associateWith { st ->
@@ -169,7 +244,11 @@ class ProfileStatsViewModel @Inject constructor(
             countsByStatus = countsByStatus,
         )
 
-        val history = historyRows.map { row ->
+        val activity = ActivityStatsCalculator.compute(
+            watchedTimestampsMs = historyRows.map { it.progress.watchedAt },
+        )
+
+        val history = historyRows.take(40).map { row ->
             WatchHistoryItemUi(
                 animeId = row.anime.id,
                 titleRu = row.anime.titleRu,
@@ -203,6 +282,7 @@ class ProfileStatsViewModel @Inject constructor(
             topGenres = topGenres,
             topPosters = topPosters,
             archetype = archetype,
+            activity = activity,
             watchHistory = history,
         )
     }

@@ -15,8 +15,11 @@ import com.aninya.core.model.Anime4kPreset
 import com.aninya.core.model.AnimePlayerOverride
 import com.aninya.core.model.DownloadStatus
 import com.aninya.core.model.Episode
+import com.aninya.core.model.HwDecMode
 import com.aninya.core.model.ProxyConfig
+import com.aninya.core.model.SubAssOverrideMode
 import com.aninya.core.model.VideoStream
+import com.aninya.core.model.VoiceoverOption
 import com.aninya.core.model.WatchStatus
 import com.aninya.core.network.DynamicProxySelector
 import com.aninya.core.player.PlayerChapter
@@ -31,6 +34,8 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,6 +44,7 @@ import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
@@ -50,6 +56,8 @@ data class PlayerScreenUiState(
     val anime: Anime? = null,
     val providerId: String = "aniliberty",
     val voiceover: String? = null,
+    val availableVoiceovers: List<VoiceoverOption> = emptyList(),
+    val isSwitchingVoiceover: Boolean = false,
     val episodes: List<Episode> = emptyList(),
     val currentEpisode: Episode? = null,
     val availableStreams: List<VideoStream> = emptyList(),
@@ -58,12 +66,20 @@ data class PlayerScreenUiState(
     val watchedThresholdPercent: Int = 85,
     val skipTimes: EpisodeSkipTimes = EpisodeSkipTimes(),
     val preferredAnime4kPreset: Anime4kPreset = Anime4kPreset.OFF,
+    val hwDecMode: HwDecMode = HwDecMode.AUTO,
     val autoSkipOpening: Boolean = false,
     val autoSkipEnding: Boolean = false,
+    val autoNextEpisode: Boolean = true,
+    val autoNextCountdownSec: Int = 5,
+    val doubleTapSeekSec: Int = 10,
+    val holdPlaybackSpeed: Float = 2.0f,
     val debandEnabled: Boolean = false,
     val audioBoostPercent: Int = 100,
     val nightAudioMode: Boolean = false,
     val subFontScale: Float = 1.0f,
+    val subPosPercent: Int = 100,
+    val subAssOverride: SubAssOverrideMode = SubAssOverrideMode.OFF,
+    val subBackgroundBox: Boolean = false,
     val backgroundAudioEnabled: Boolean = false,
     val incognitoMode: Boolean = false,
     val activeAnimeOverride: AnimePlayerOverride? = null,
@@ -116,6 +132,7 @@ class PlayerViewModel @Inject constructor(
     private var lastLoadArgs: LoadArgs? = null
     private var loadJob: Job? = null
     private var skipLoadJob: Job? = null
+    private var voiceoversLoadJob: Job? = null
     private var smartDownloadTriggeredForEp: Int? = null
     private val pendingDeleteLock = Any()
     private val pendingWatchedDeletes = mutableSetOf<WatchedDownloadKey>()
@@ -142,12 +159,20 @@ class PlayerViewModel @Inject constructor(
                     state.copy(
                         watchedThresholdPercent = prefs.markWatchedThresholdPercent,
                         preferredAnime4kPreset = prefs.anime4kPreset,
+                        hwDecMode = prefs.hwDecMode,
                         autoSkipOpening = prefs.autoSkipOpening,
                         autoSkipEnding = prefs.autoSkipEnding,
+                        autoNextEpisode = prefs.autoNextEpisode,
+                        autoNextCountdownSec = prefs.autoNextCountdownSec,
+                        doubleTapSeekSec = prefs.doubleTapSeekSec,
+                        holdPlaybackSpeed = prefs.holdPlaybackSpeed,
                         debandEnabled = prefs.debandEnabled,
                         audioBoostPercent = prefs.audioBoostPercent,
                         nightAudioMode = prefs.nightAudioMode,
                         subFontScale = prefs.subFontScale,
+                        subPosPercent = prefs.subPosPercent,
+                        subAssOverride = prefs.subAssOverride,
+                        subBackgroundBox = prefs.subBackgroundBox,
                         backgroundAudioEnabled = prefs.backgroundAudioEnabled,
                         incognitoMode = prefs.incognitoMode,
                         activeAnimeOverride = if (!state.isLocalVideo && currentAnimeId != null) {
@@ -178,25 +203,31 @@ class PlayerViewModel @Inject constructor(
         resolvedUrl: String,
         title: String?,
         initialPositionMs: Long = 0L,
+        headers: Map<String, String> = emptyMap(),
     ) {
         loadJob?.cancel()
         skipLoadJob?.cancel()
+        voiceoversLoadJob?.cancel()
         loadedKey = "local:$resolvedUrl"
         smartDownloadTriggeredForEp = null
-        val displayTitle = title?.takeIf { it.isNotBlank() } ?: "Локальное видео"
+        val isNetworkDirect = resolvedUrl.startsWith("http://", ignoreCase = true) ||
+            resolvedUrl.startsWith("https://", ignoreCase = true)
+        val displayTitle = title?.takeIf { it.isNotBlank() } ?: if (isNetworkDirect) "TorrServe" else "Локальное видео"
         val stream = VideoStream(
             url = resolvedUrl,
-            quality = "Локальный",
-            providerId = "local",
-            voiceover = "Локальный файл",
+            quality = if (isNetworkDirect) "TorrServe" else "Локальный",
+            providerId = if (isNetworkDirect) "torrserve" else "local",
+            voiceover = if (isNetworkDirect) "TorrServe" else "Локальный файл",
+            headers = headers,
         )
         _uiState.update {
             it.copy(
                 isLoading = false,
                 error = null,
                 anime = null,
-                providerId = "local",
-                voiceover = "Локальный файл",
+                providerId = stream.providerId,
+                voiceover = stream.voiceover,
+                availableVoiceovers = emptyList(),
                 episodes = emptyList(),
                 currentEpisode = null,
                 availableStreams = listOf(stream),
@@ -388,6 +419,62 @@ class PlayerViewModel @Inject constructor(
                 )
             }
             loadSkipTimes(skipEpisode, bundle.anime.malId)
+            loadAvailableVoiceovers(bundle.anime, bundle.voiceovers)
+        }
+    }
+
+    private fun loadAvailableVoiceovers(anime: Anime, builtInVoiceovers: List<VoiceoverOption>) {
+        if (anime.id.startsWith("local_folder:")) {
+            _uiState.update { it.copy(availableVoiceovers = builtInVoiceovers) }
+            return
+        }
+        voiceoversLoadJob?.cancel()
+        voiceoversLoadJob = viewModelScope.launch {
+            val collected = mutableListOf<VoiceoverOption>()
+            collected.addAll(builtInVoiceovers)
+            val providers = runCatching { catalogRepository.observeAvailableProviders().first() }.getOrDefault(emptyList())
+                .filterNot { it.isBuiltIn }
+            if (providers.isNotEmpty()) {
+                val extra = supervisorScope {
+                    providers.map { prov ->
+                        async {
+                            runCatching {
+                                (catalogRepository.loadProviderSource(anime, prov.id, null) as? AppResult.Success)
+                                    ?.data
+                                    ?.voiceovers
+                                    .orEmpty()
+                            }.getOrDefault(emptyList())
+                        }
+                    }.awaitAll().flatten()
+                }
+                collected.addAll(extra)
+            }
+            val unique = collected.distinctBy { "${it.providerId}:${it.studioName.lowercase()}" }
+            _uiState.update { it.copy(availableVoiceovers = unique) }
+        }
+    }
+
+    fun switchVoiceover(option: VoiceoverOption, currentPosMs: Long) {
+        val st = _uiState.value
+        val anime = st.anime ?: return
+        val curEp = st.currentEpisode ?: return
+        if (st.isLocalVideo || st.isSwitchingVoiceover) return
+        if (option.providerId == st.providerId && option.studioName.equals(st.voiceover, ignoreCase = true)) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSwitchingVoiceover = true) }
+            try {
+                loadedKey = null
+                load(
+                    animeId = anime.id,
+                    episodeNumber = curEp.number,
+                    providerId = option.providerId,
+                    voiceover = option.studioName,
+                    initialPositionMs = currentPosMs.coerceAtLeast(0L),
+                )
+            } finally {
+                _uiState.update { it.copy(isSwitchingVoiceover = false) }
+            }
         }
     }
 
@@ -428,6 +515,12 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    fun setHwDecMode(mode: HwDecMode) {
+        viewModelScope.launch {
+            settingsRepository.setHwDecMode(mode)
+        }
+    }
+
     fun toggleAutoSkipOpening(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepository.setAutoSkipOpening(enabled)
@@ -437,6 +530,12 @@ class PlayerViewModel @Inject constructor(
     fun toggleAutoSkipEnding(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepository.setAutoSkipEnding(enabled)
+        }
+    }
+
+    fun setAutoNextEpisode(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setAutoNextEpisode(enabled)
         }
     }
 
@@ -461,6 +560,24 @@ class PlayerViewModel @Inject constructor(
     fun setSubFontScale(scale: Float) {
         viewModelScope.launch {
             settingsRepository.setSubFontScale(scale)
+        }
+    }
+
+    fun setSubPosPercent(percent: Int) {
+        viewModelScope.launch {
+            settingsRepository.setSubPosPercent(percent)
+        }
+    }
+
+    fun setSubAssOverride(mode: SubAssOverrideMode) {
+        viewModelScope.launch {
+            settingsRepository.setSubAssOverride(mode)
+        }
+    }
+
+    fun setSubBackgroundBox(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setSubBackgroundBox(enabled)
         }
     }
 

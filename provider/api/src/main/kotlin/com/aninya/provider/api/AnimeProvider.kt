@@ -149,7 +149,9 @@ object SourceTitleMatcher {
  */
 object VoiceoverExtractor {
 
-    private val canonicalAliases: List<Pair<Regex, String>> = listOf(
+    private val subtitlesRegex = Regex("субтитр|subtitles|\\bsub\\b", RegexOption.IGNORE_CASE)
+
+    private val studioAliases: List<Pair<Regex, String>> = listOf(
         Regex("anilibria|aniliberty|анилибрия|анилиберти", RegexOption.IGNORE_CASE) to "AniLiberty",
         Regex("studio\\s*band|студийная\\s*банда", RegexOption.IGNORE_CASE) to "Studio Band",
         Regex("dream\\s*cast|дрим\\s*каст", RegexOption.IGNORE_CASE) to "Dream Cast",
@@ -158,18 +160,22 @@ object VoiceoverExtractor {
         Regex("sovet\\s*romantica|совет\\s*романтика", RegexOption.IGNORE_CASE) to "SovetRomantica",
         Regex("shiza|шиза", RegexOption.IGNORE_CASE) to "SHIZA Project",
         Regex("anistar|анистар", RegexOption.IGNORE_CASE) to "AniStar",
-        Regex("субтитр|subtitles|\\bsub\\b", RegexOption.IGNORE_CASE) to "Субтитры",
     )
 
     fun normalizeStudio(raw: String): String {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return "Оригинал"
-        return canonicalAliases.firstOrNull { (pattern, _) -> pattern.containsMatchIn(trimmed) }?.second
-            ?: trimmed
+        val matchedStudio = studioAliases.firstOrNull { (pattern, _) -> pattern.containsMatchIn(trimmed) }?.second
+        val isSub = subtitlesRegex.containsMatchIn(trimmed)
+        return when {
+            isSub && matchedStudio != null -> "$matchedStudio (Субтитры)"
+            isSub -> "Субтитры"
+            matchedStudio != null -> matchedStudio
+            else -> trimmed
+        }
     }
 
-    fun isSubtitles(raw: String): Boolean =
-        Regex("субтитр|subtitles|\\bsub\\b", RegexOption.IGNORE_CASE).containsMatchIn(raw)
+    fun isSubtitles(raw: String): Boolean = subtitlesRegex.containsMatchIn(raw)
 
     fun sortByUserPriority(
         options: List<VoiceoverOption>,

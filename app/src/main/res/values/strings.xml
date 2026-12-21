@@ -1,4 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="widget_aninya_description">Продолжить просмотр последнего аниме в AniNya</string>
+    <string name="shortcut_search_short">Поиск</string>
+    <string name="shortcut_search_long">Поиск аниме</string>
+    <string name="shortcut_downloads_short">Загрузки</string>
+    <string name="shortcut_downloads_long">Офлайн-загрузки</string>
+    <string name="shortcut_trace_short">По кадру</string>
+    <string name="shortcut_trace_long">Найти аниме по кадру</string>
 </resources>

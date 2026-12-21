@@ -112,4 +112,14 @@ class DownloadModuleTest {
         assertTrue(rewritten.contains("seg_00001.m4s"))
         assertTrue(rewritten.endsWith("#EXT-X-ENDLIST"))
     }
+
+    @Test
+    fun `matchesPrefixSafely prevents Studio from deleting Studio_Band files`() {
+        val studioPrefix = DownloadEpisodeWorker.safeBasePrefix("shiki_1", 1, "Studio")
+        assertTrue(DownloadEpisodeWorker.matchesPrefixSafely("${studioPrefix}.mp4", studioPrefix))
+        assertTrue(DownloadEpisodeWorker.matchesPrefixSafely("${studioPrefix}.mp4.part", studioPrefix))
+        assertTrue(DownloadEpisodeWorker.matchesPrefixSafely("${studioPrefix}_hls", studioPrefix))
+        assertFalse(DownloadEpisodeWorker.matchesPrefixSafely("${studioPrefix}_Band.mp4", studioPrefix))
+        assertFalse(DownloadEpisodeWorker.matchesPrefixSafely("${studioPrefix}_Band_hls", studioPrefix))
+    }
 }

@@ -1,6 +1,10 @@
 package com.aninya.data.download
 
+import android.content.ContentValues
 import android.content.Context
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.Data
@@ -12,6 +16,7 @@ import com.aninya.core.common.AppError
 import com.aninya.core.common.AppResult
 import com.aninya.core.database.dao.AnimeDao
 import com.aninya.core.database.dao.DownloadDao
+import com.aninya.core.database.dao.EpisodeProgressDao
 import com.aninya.core.database.entity.DownloadEntryEntity
 import com.aninya.core.datastore.SettingsRepository
 import com.aninya.core.model.Anime
@@ -19,14 +24,15 @@ import com.aninya.core.model.DownloadStatus
 import com.aninya.core.model.VideoStream
 import com.aninya.data.catalog.CatalogRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -45,21 +51,28 @@ data class DownloadEntryUi(
     val updatedAt: Long,
 )
 
+data class AnimeStorageSummary(
+    val animeId: String,
+    val animeTitle: String,
+    val posterUrl: String?,
+    val episodesCount: Int,
+    val totalBytes: Long,
+)
+
 /**
- * Управляет очередью офлайн-загрузок (2 параллельных канала `aninya_dl_lane_0` / `aninya_dl_lane_1`),
- * паузой/возобновлением, локальным офлайн-фоллбэком и Smart Auto-Download.
+ * Управляет очередью офлайн-загрузок (независимые unique-задачи с лимитом 2 параллельных потока),
+ * паузой/возобновлением, менеджером хранилища, экспортом видео, локальным офлайн-фоллбэком и Smart Auto-Download.
  */
 @Singleton
 class DownloadRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val downloadDao: DownloadDao,
     private val animeDao: AnimeDao,
+    private val episodeProgressDao: EpisodeProgressDao,
     private val catalogRepository: CatalogRepository,
     private val settingsRepository: SettingsRepository,
     private val json: Json,
 ) {
-    private val laneCounter = AtomicInteger(0)
-
     private val workManager: WorkManager
         get() = WorkManager.getInstance(context)
 
@@ -260,16 +273,18 @@ class DownloadRepository @Inject constructor(
             .setRequiresStorageNotLow(true)
             .build()
 
+        val workName = uniqueWorkName(animeId, episodeNumber, voiceover)
         val request = OneTimeWorkRequestBuilder<DownloadEpisodeWorker>()
             .setInputData(input)
             .setConstraints(constraints)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15L, TimeUnit.SECONDS)
             .addTag("download:$animeId")
-            .addTag(uniqueWorkName(animeId, episodeNumber, voiceover))
+            .addTag(workName)
             .build()
 
-        val laneName = DOWNLOAD_LANES[Math.floorMod(laneCounter.getAndIncrement(), DOWNLOAD_LANES.size)]
-        workManager.enqueueUniqueWork(laneName, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+        // Независимая unique-задача на каждый эпизод: пауза/удаление отменяют строго её,
+        // а ошибка одного эпизода больше не ломает всю остальную очередь (ограничение до 2 потоков — через Semaphore).
+        workManager.enqueueUniqueWork(workName, ExistingWorkPolicy.REPLACE, request)
         return AppResult.Success(Unit)
     }
 
@@ -328,18 +343,139 @@ class DownloadRepository @Inject constructor(
         val basePrefix = DownloadEpisodeWorker.safeBasePrefix(animeId, episodeNumber, voiceover)
         val downloadsRoot = File(context.filesDir, "downloads")
         downloadsRoot.listFiles()?.forEach { file ->
-            val name = file.name
-            val matchesLegacyOrHashed = name == basePrefix ||
-                name.startsWith("${basePrefix}_") ||
-                name.startsWith("${basePrefix}.") ||
-                name == ".tmp_$basePrefix" ||
-                name.startsWith(".tmp_${basePrefix}_")
-            if (matchesLegacyOrHashed) {
+            if (DownloadEpisodeWorker.matchesPrefixSafely(file.name, basePrefix)) {
                 runCatching {
                     if (file.isDirectory) file.deleteRecursively() else file.delete()
                 }
             }
         }
+    }
+
+    suspend fun computeStorageBreakdown(): List<AnimeStorageSummary> = withContext(Dispatchers.IO) {
+        val all = downloadDao.observeAll().first()
+        if (all.isEmpty()) return@withContext emptyList()
+        val animeById = animeDao.getByIds(all.map { it.animeId }.distinct()).associateBy { it.id }
+        all.groupBy { it.animeId }.map { (animeId, entries) ->
+            val diskBytes = entries.sumOf { entry ->
+                val path = entry.localFilePath
+                if (!path.isNullOrBlank()) {
+                    val f = File(path)
+                    when {
+                        f.name == "playlist.m3u8" && f.parentFile?.parentFile?.name == "downloads" ->
+                            computeDirectorySize(f.parentFile)
+                        f.exists() -> f.length()
+                        else -> entry.totalBytes.coerceAtLeast(0L)
+                    }
+                } else {
+                    entry.totalBytes.coerceAtLeast(0L)
+                }
+            }
+            val anime = animeById[animeId]
+            AnimeStorageSummary(
+                animeId = animeId,
+                animeTitle = anime?.titleRu ?: animeId,
+                posterUrl = anime?.posterUrl,
+                episodesCount = entries.size,
+                totalBytes = diskBytes,
+            )
+        }.sortedByDescending { it.totalBytes }
+    }
+
+    suspend fun deleteAllForAnime(animeId: String): Int {
+        val entries = downloadDao.observeForAnime(animeId).first()
+        entries.forEach { entry ->
+            deleteDownload(entry.animeId, entry.episodeNumber, entry.voiceover)
+        }
+        return entries.size
+    }
+
+    suspend fun deleteAllWatchedDownloads(): Int {
+        val all = downloadDao.observeAll().first()
+            .filter { it.status == DownloadStatus.COMPLETED }
+        if (all.isEmpty()) return 0
+        var deleted = 0
+        val byAnime = all.groupBy { it.animeId }
+        for ((animeId, entries) in byAnime) {
+            val watchedNums = episodeProgressDao.observeForAnime(animeId).first()
+                .filter { it.isWatched }
+                .map { it.episodeNumber }
+                .toSet()
+            for (entry in entries) {
+                if (entry.episodeNumber in watchedNums) {
+                    deleteDownload(entry.animeId, entry.episodeNumber, entry.voiceover)
+                    deleted++
+                }
+            }
+        }
+        return deleted
+    }
+
+    /**
+     * Экспортирует завершённую офлайн-серию (MP4/MKV/TS) в системную папку `Movies/AniNya` через MediaStore.
+     */
+    suspend fun exportEpisodeToDevice(entry: DownloadEntryUi): AppResult<String> = withContext(Dispatchers.IO) {
+        val rawPath = entry.localFilePath
+            ?: return@withContext AppResult.Error(AppError.Unknown("Файл серии ещё не скачан"))
+        val srcFile = File(rawPath)
+        if (!srcFile.exists() || !srcFile.isFile) {
+            return@withContext AppResult.Error(AppError.Unknown("Локальный файл не найден на диске"))
+        }
+        if (srcFile.extension.equals("m3u8", ignoreCase = true)) {
+            return@withContext AppResult.Error(
+                AppError.Unknown("HLS-бандл (m3u8) с сегментами воспроизводится только внутри AniNya — экспорт доступен для MP4/MKV/TS файлов."),
+            )
+        }
+        val ext = srcFile.extension.lowercase().ifBlank { "mp4" }
+        val mime = when (ext) {
+            "mkv" -> "video/x-matroska"
+            "ts" -> "video/mp2t"
+            "webm" -> "video/webm"
+            else -> "video/mp4"
+        }
+        val safeTitle = entry.animeTitle.replace(Regex("[^a-zA-Z0-9а-яА-ЯёЁ _-]"), "_").trim().take(48).ifBlank { "AniNya" }
+        val safeVoice = entry.voiceover.replace(Regex("[^a-zA-Z0-9а-яА-ЯёЁ _-]"), "_").trim().take(24)
+        val displayName = "${safeTitle}_ep${entry.episodeNumber}_${safeVoice}.$ext"
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
+                    put(MediaStore.Video.Media.MIME_TYPE, mime)
+                    put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/AniNya")
+                    put(MediaStore.Video.Media.IS_PENDING, 1)
+                }
+                val resolver = context.contentResolver
+                val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                    ?: return@withContext AppResult.Error(AppError.Unknown("Не удалось создать файл в Movies/AniNya"))
+                try {
+                    resolver.openOutputStream(uri)?.use { out ->
+                        srcFile.inputStream().use { input -> input.copyTo(out, 64 * 1024) }
+                    } ?: error("Не удалось открыть поток записи")
+                    values.clear()
+                    values.put(MediaStore.Video.Media.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                } catch (e: Throwable) {
+                    runCatching { resolver.delete(uri, null, null) }
+                    throw e
+                }
+                AppResult.Success("Movies/AniNya/$displayName")
+            } else {
+                @Suppress("DEPRECATION")
+                val outDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "AniNya").apply {
+                    mkdirs()
+                }
+                val outFile = File(outDir, displayName)
+                srcFile.copyTo(outFile, overwrite = true)
+                AppResult.Success(outFile.absolutePath)
+            }
+        } catch (e: Throwable) {
+            AppResult.Error(AppError.Unknown("Ошибка экспорта: ${e.message}", e))
+        }
+    }
+
+    private fun computeDirectorySize(dir: File?): Long {
+        if (dir == null || !dir.exists()) return 0L
+        return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
     }
 
     /**
