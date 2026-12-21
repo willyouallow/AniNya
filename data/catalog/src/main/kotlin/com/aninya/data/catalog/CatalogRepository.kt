@@ -569,14 +569,31 @@ class CatalogRepository @Inject constructor(
 
         val existingMapping = sourceMappingDao.getMapping(anime.id, providerId)
         if (existingMapping != null) {
-            val existingRes = fetchForRemote(
-                remoteUrl = existingMapping.remoteUrl,
-                remoteTitle = existingMapping.remoteTitle,
-                isManual = existingMapping.isManualOverride,
-            )
-            // Если привязка ручная или реально отдала серии — сразу возвращаем; иначе пробуем переискать (например, если страница удалена на сайте).
-            if (existingMapping.isManualOverride || (existingRes is AppResult.Success && existingRes.data.episodes.isNotEmpty())) {
-                return existingRes
+            val isAutoMappingStillValid = existingMapping.isManualOverride ||
+                SourceTitleMatcher.findBestMatch(
+                    anime = anime,
+                    candidates = listOf(
+                        ProviderSearchHit(
+                            providerId = providerId,
+                            remoteIdOrUrl = existingMapping.remoteUrl,
+                            title = existingMapping.remoteTitle,
+                        ),
+                    ),
+                    minScore = 0.72,
+                ) != null
+            if (!isAutoMappingStillValid) {
+                // Самоисцеление: удаляем старую ошибочную авто-привязку (например, "Монстр" -> "Монстрик Карамелька").
+                sourceMappingDao.deleteMapping(anime.id, providerId)
+            } else {
+                val existingRes = fetchForRemote(
+                    remoteUrl = existingMapping.remoteUrl,
+                    remoteTitle = existingMapping.remoteTitle,
+                    isManual = existingMapping.isManualOverride,
+                )
+                // Если привязка ручная или реально отдала серии — сразу возвращаем; иначе пробуем переискать (например, если страница удалена на сайте).
+                if (existingMapping.isManualOverride || (existingRes is AppResult.Success && existingRes.data.episodes.isNotEmpty())) {
+                    return existingRes
+                }
             }
         }
 
@@ -592,7 +609,7 @@ class CatalogRepository @Inject constructor(
             when (val searchRes = provider.search(query)) {
                 is AppResult.Success -> {
                     hadAnySuccess = true
-                    SourceTitleMatcher.findRankedMatches(anime, searchRes.data, minScore = 0.65, maxCount = 4)
+                    SourceTitleMatcher.findRankedMatches(anime, searchRes.data, minScore = 0.72, maxCount = 4)
                         .forEach { hit -> rankedCandidates.putIfAbsent(hit.remoteIdOrUrl, hit) }
                     if (rankedCandidates.size >= 3) break
                 }

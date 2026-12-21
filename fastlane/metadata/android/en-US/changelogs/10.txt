@@ -1,0 +1,3 @@
+AniNya 0.5.2:
+• Auto-heals previously cached wrong auto-matches in external Aniyomi extensions (source_title_mapping)
+• Raised extension auto-match confidence threshold (0.72) to eliminate false-positive bindings on short titles
