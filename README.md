@@ -51,7 +51,7 @@ OLED-интерфейс на **Jetpack Compose (Material 3)** • нативны
 - **Нативный `libmpv`** с аппаратным декодированием, переключением аудиодорожек, внешними субтитрами (`.ass`/`.srt`/`.vtt`) и режимами масштаба (*Fit / Fill / Stretch / 16:9*).
 - **7 встроенных шейдеров Anime4K v4** — апскейл и очистка картинки в реальном времени прямо на телефоне.
 - **Автопропуск OP / ED** (`AniSkip` + встроенные таймкоды) с цветными маркерами на таймлайне.
-- **Кинотеатр вдвоём (Watch Together)** — синхронный просмотр с друзьями по коду комнаты `NYA-XXXX`, с мини-чатом и реакциями поверх видео.
+- **Кинотеатр вдвоём (Watch Together)** — синхронный просмотр с друзьями по секретному приглашению, с мини-чатом и реакциями поверх видео.
 - **Удобства:** жесты яркости/громкости/перемотки, удержание `2x`, «−5 сек + субтитры», таймер сна, PiP, чистый скриншот кадра напрямую из `libmpv`.
 
 ### Каталог и умные инструменты
@@ -97,7 +97,7 @@ OLED-интерфейс на **Jetpack Compose (Material 3)** • нативны
 <summary><b>🛠 Для разработчиков: архитектура, сборка и тесты</b></summary>
 
 ### Стек и модули
-Multi-module Clean Architecture (Kotlin 2.4, Jetpack Compose, Hilt, Room v3 + FTS4, OkHttp, Coil 3, `libmpv`, WorkManager):
+Многомодульный проект использует Kotlin 2.4, Jetpack Compose, Hilt, Room 2.8 со схемой версии 7 и FTS4, OkHttp, Coil 3, `libmpv` и WorkManager.
 
 - `:app` — навигация, `full`/`store` флейворы, ABI splits, R8, автоапдейтер
 - `:core:*` — `common`, `model`, `datastore`, `database`, `network`, `designsystem`, `player`
@@ -120,7 +120,7 @@ Multi-module Clean Architecture (Kotlin 2.4, Jetpack Compose, Hilt, Room v3 + FT
   -PaninyaKeyAlias="..." \
   -PaninyaKeyPassword="..."
 
-# Все 10 наборов unit-тестов
+# Все 12 наборов unit-тестов
 ./gradlew \
   :core:common:testDebugUnitTest \
   :core:network:testDebugUnitTest \
@@ -131,8 +131,21 @@ Multi-module Clean Architecture (Kotlin 2.4, Jetpack Compose, Hilt, Room v3 + FT
   :data:skip:testDebugUnitTest \
   :data:tracker:testDebugUnitTest \
   :data:download:testDebugUnitTest \
+  :feature:home:testDebugUnitTest \
+  :feature:player:testDebugUnitTest \
   :app:testFullDebugUnitTest
+
+python3 scripts/check_database.py
+python3 scripts/check_strings.py
+python3 -B scripts/test_verification.py
+python3 scripts/check_apks.py --variant debug
+./gradlew :app:lintFullDebug :app:lintStoreDebug
+./gradlew -PisolatedTestApp=true -PdevAbi=arm64-v8a \
+  :core:database:connectedDebugAndroidTest :core:datastore:connectedDebugAndroidTest \
+  :data:tracker:connectedDebugAndroidTest :app:connectedFullDebugAndroidTest
 ```
+
+Изменения рабочей версии и состояние проверок собраны в [плане работ](docs/ROADMAP.md). [Проверка на тестовом устройстве](docs/TESTING.md) описывает запуск обеих сборок и интерпретацию замеров.
 
 Автопубликация релизов настроена в [`.github/workflows/release.yml`](.github/workflows/release.yml) по тегу `v*.*.*` (требуются GitHub Actions secrets `ANINYA_KEYSTORE_BASE64`, `ANINYA_KEYSTORE_PASSWORD`, `ANINYA_KEY_ALIAS`, `ANINYA_KEY_PASSWORD`; опционально OAuth IDs для трекеров).
 

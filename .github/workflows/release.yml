@@ -40,6 +40,12 @@ jobs:
           echo "$KEYSTORE_B64" | base64 --decode > "${{ runner.temp }}/aninya-release.jks"
           echo "ANINYA_KEYSTORE_PATH=${{ runner.temp }}/aninya-release.jks" >> "$GITHUB_ENV"
 
+      - name: Verify database migrations and SQL
+        run: |
+          python3 scripts/check_database.py
+          python3 scripts/check_strings.py
+          python3 -B scripts/test_verification.py
+
       - name: Run Unit Tests
         run: >
           ./gradlew
@@ -52,6 +58,8 @@ jobs:
           :data:skip:testDebugUnitTest
           :data:tracker:testDebugUnitTest
           :data:download:testDebugUnitTest
+          :feature:home:testDebugUnitTest
+          :feature:player:testDebugUnitTest
           :app:testFullDebugUnitTest
 
       - name: Build Full & Store Release APKs (R8 Minified)
@@ -65,6 +73,11 @@ jobs:
           ANILIST_CLIENT_ID: ${{ secrets.ANILIST_CLIENT_ID }}
           MAL_CLIENT_ID: ${{ secrets.MAL_CLIENT_ID }}
         run: ./gradlew assembleFullRelease assembleStoreRelease
+
+      - name: Verify release signatures, ABI matrix and 16 KiB alignment
+        env:
+          ANINYA_SIGNER_SHA256: ${{ vars.ANINYA_SIGNER_SHA256 }}
+        run: python3 scripts/check_apks.py
 
       - name: Package Signed APKs & Generate SHA256SUMS.txt
         shell: bash
@@ -84,8 +97,8 @@ jobs:
             cp "$apk" "release-assets/AniNya-${clean}-${TAG}.apk"
             COUNT=$((COUNT + 1))
           done
-          if [ "$COUNT" -eq 0 ]; then
-            echo "::error::No signed release APKs found!"
+          if [ "$COUNT" -ne 6 ]; then
+            echo "::error::Expected exactly six signed APKs"
             exit 1
           fi
           (cd release-assets && sha256sum *.apk > SHA256SUMS.txt)

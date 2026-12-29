@@ -1,5 +1,8 @@
 package com.aninya.feature.details
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
+import com.aninya.core.model.episodeOrder
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aninya.core.common.AppResult
@@ -27,8 +30,8 @@ import com.aninya.data.tracker.ShikimoriSyncRepository
 import com.aninya.provider.api.ProviderSearchHit
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -38,12 +41,17 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import com.aninya.core.database.entity.DownloadEntryEntity
 import javax.inject.Inject
 
-enum class DetailsTab(val title: String) {
-    EPISODES("Серии"),
-    OVERVIEW("Обзор"),
-    REVIEWS("Комментарии"),
+enum class DetailsTab(private val titleRes: Int) {
+    EPISODES(TextRes.string.aninya_episodes_460),
+    OVERVIEW(TextRes.string.aninya_overview),
+    REVIEWS(TextRes.string.aninya_comments);
+
+    val title: String get() = appText(titleRes)
 }
 
 data class UnifiedVoiceoverChoice(
@@ -74,7 +82,7 @@ data class DetailsUiState(
     val voiceovers: List<VoiceoverOption> = emptyList(),
     val selectedVoiceover: String = "AniLiberty",
     val progressByEpisode: Map<Int, EpisodeProgress> = emptyMap(),
-    val downloadStatusByEpisode: Map<Int, DownloadStatus> = emptyMap(),
+    val downloads: List<DownloadEntryEntity> = emptyList(),
     val libraryEntry: LibraryEntry? = null,
     val selectedTab: DetailsTab = DetailsTab.EPISODES,
     val dynamicPosterThemeEnabled: Boolean = true,
@@ -98,18 +106,28 @@ data class DetailsUiState(
     val commentsError: String? = null,
     val isShikimoriSignedIn: Boolean = false,
 ) {
+    val downloadStatusByEpisode: Map<Int, DownloadStatus> by lazy {
+        downloads.filter {
+            it.providerId == selectedProviderId && it.voiceover.equals(selectedVoiceover, ignoreCase = true)
+        }.groupBy { it.episodeNumber }.mapValues { (_, entries) ->
+            if (entries.any { it.status == DownloadStatus.COMPLETED }) DownloadStatus.COMPLETED
+            else entries.maxBy { it.updatedAt }.status
+        }
+    }
+
     val nextEpisodeToWatch: Int
         get() {
             if (episodes.isEmpty()) return 1
             val inProgress = progressByEpisode.values
-                .filter { !it.isWatched && it.positionMs > 0L }
+                .filter { (!it.isWatched || it.rewatching) && it.positionMs > 0L &&
+                    episodes.any { ep -> ep.number == it.episodeNumber } }
                 .maxByOrNull { it.watchedAt }
             if (inProgress != null) return inProgress.episodeNumber
             val lastWatched = progressByEpisode.values
                 .filter { it.isWatched }
-                .maxOfOrNull { it.episodeNumber }
+                .maxOfOrNull { it.episodeNumber.episodeOrder() }
             return if (lastWatched != null) {
-                episodes.firstOrNull { it.number > lastWatched }?.number ?: episodes.last().number
+                episodes.firstOrNull { it.number.episodeOrder() > lastWatched }?.number ?: episodes.last().number
             } else {
                 episodes.first().number
             }
@@ -137,6 +155,7 @@ class DetailsViewModel @Inject constructor(
     val uiState: StateFlow<DetailsUiState> = _uiState.asStateFlow()
 
     private var loadedAnimeId: String? = null
+    private var loadJob: Job? = null
     private var observeJob: Job? = null
     private var sourceJob: Job? = null
     private var scanVoiceoversJob: Job? = null
@@ -147,15 +166,7 @@ class DetailsViewModel @Inject constructor(
     private var builtInEpisodesByNumber: Map<Int, Episode> = emptyMap()
     private var rawCurrentSourceEpisodes: List<Episode> = emptyList()
 
-    fun load(animeId: String) {
-        if (loadedAnimeId == animeId && _uiState.value.anime != null) return
-        loadedAnimeId = animeId
-        userManuallyPickedVoiceover = false
-        scannedExternalProviderIds = emptySet()
-        builtInEpisodesByNumber = emptyMap()
-        rawCurrentSourceEpisodes = emptyList()
-        richExtrasJob?.cancel()
-
+    private fun observeAnime(animeId: String) {
         observeJob?.cancel()
         observeJob = viewModelScope.launch {
             val baseFlow = combine(
@@ -187,13 +198,13 @@ class DetailsViewModel @Inject constructor(
                 downloadRepository.observeDownloadsForAnime(animeId),
                 collectionsFlow,
             ) { obs, downloads, colsPair ->
-                Triple(obs, downloads.mapValues { it.value.status }, colsPair)
+                Triple(obs, downloads, colsPair)
             }.collect { (obs, dlMap, colsPair) ->
                 voiceoverPriorityOrder = obs.voiceoverPriority
                 _uiState.update { st ->
                     st.copy(
                         progressByEpisode = obs.progress,
-                        downloadStatusByEpisode = dlMap,
+                        downloads = dlMap,
                         libraryEntry = obs.libEntry,
                         dynamicPosterThemeEnabled = obs.dynamicPoster,
                         oledDarkMode = obs.oled,
@@ -209,7 +220,7 @@ class DetailsViewModel @Inject constructor(
                 val loadedAnime = _uiState.value.anime
                 val externalNow = obs.providers.filter { !it.isBuiltIn }
                 val externalIds = externalNow.map { it.id }.toSet()
-                if (loadedAnime != null && externalNow.isNotEmpty() && externalIds != scannedExternalProviderIds) {
+                if (!_uiState.value.isLoading && loadedAnime != null && externalNow.isNotEmpty() && externalIds != scannedExternalProviderIds) {
                     scannedExternalProviderIds = externalIds
                     val builtInOnly = _uiState.value.unifiedVoiceovers.filter { it.isBuiltIn }
                     scanAllExternalVoiceovers(
@@ -221,19 +232,37 @@ class DetailsViewModel @Inject constructor(
                 }
             }
         }
+    }
 
-        viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isLoading = true,
-                    error = null,
-                    sourceError = null,
-                    richExtras = AnimeRichExtras(),
-                )
+    fun load(animeId: String) {
+        if (loadedAnimeId == animeId && _uiState.value.anime != null) return
+        loadedAnimeId = animeId
+        userManuallyPickedVoiceover = false
+        scannedExternalProviderIds = emptySet()
+        builtInEpisodesByNumber = emptyMap()
+        rawCurrentSourceEpisodes = emptyList()
+        richExtrasJob?.cancel()
+
+        loadJob?.cancel()
+        sourceJob?.cancel()
+        scanVoiceoversJob?.cancel()
+        _uiState.value = DetailsUiState()
+        observeJob?.cancel()
+        loadJob = viewModelScope.launch {
+            val cachedAnime = catalogRepository.cachedAnime(animeId)
+            currentCoroutineContext().ensureActive()
+            val observedId = cachedAnime?.id ?: animeId
+            observeAnime(observedId)
+            cachedAnime?.let { cached ->
+                currentCoroutineContext().ensureActive()
+                _uiState.update { it.copy(anime = cached, seedColorArgb = cached.seedColorArgb ?: it.seedColorArgb) }
             }
-            when (val res = catalogRepository.loadAnimeDetails(animeId)) {
+            val res = catalogRepository.loadAnimeDetails(animeId)
+            currentCoroutineContext().ensureActive()
+            when (res) {
                 is AppResult.Success -> {
                     val bundle = res.data
+                    if (bundle.anime.id != observedId) observeAnime(bundle.anime.id)
                     builtInEpisodesByNumber = bundle.episodes.associateBy { it.number }
                     rawCurrentSourceEpisodes = bundle.episodes
                     val noBuiltInEpisodes = bundle.episodes.isEmpty()
@@ -265,7 +294,7 @@ class DetailsViewModel @Inject constructor(
                             selectedVoiceover = bundle.voiceovers.firstOrNull()?.studioName ?: "AniLiberty",
                             seedColorArgb = bundle.anime.seedColorArgb ?: it.seedColorArgb,
                             sourceError = if (noBuiltInEpisodes && externalProviders.isEmpty()) {
-                                "В AniLiberty этого релиза нет. Нажми «+ Ещё озвучки», чтобы подключить расширение Aniyomi с другими студиями."
+                                appText(TextRes.string.aninya_this_title_is_unavailable_on_aniliberty_select)
                             } else null,
                         )
                     }
@@ -281,7 +310,9 @@ class DetailsViewModel @Inject constructor(
                     loadRichExtras(bundle.anime)
                 }
                 is AppResult.Error -> {
-                    _uiState.update { it.copy(isLoading = false, error = res.error.message) }
+                    _uiState.update {
+                        it.copy(isLoading = false, error = res.error.message, sourceError = res.error.message)
+                    }
                 }
             }
         }
@@ -296,12 +327,17 @@ class DetailsViewModel @Inject constructor(
         scanVoiceoversJob?.cancel()
         scanVoiceoversJob = viewModelScope.launch {
             _uiState.update { it.copy(isScanningVoiceovers = true) }
-            val discovered = coroutineScope {
-                externalProviders.map { provider ->
-                    async {
-                        val res = withTimeoutOrNull(8_000L) {
-                            catalogRepository.loadProviderSource(anime, provider.id)
+            val discovered = mutableMapOf<String, List<UnifiedVoiceoverChoice>>()
+            fun choices() = (builtInChoices + externalProviders.flatMap { discovered[it.id].orEmpty() })
+                .distinctBy { it.providerId to it.studioName.lowercase() }
+            coroutineScope {
+                val permits = Semaphore(4)
+                externalProviders.forEach { provider ->
+                    launch {
+                        val res = permits.withPermit {
+                            withTimeoutOrNull(8_000L) { catalogRepository.loadProviderSource(anime, provider.id) }
                         }
+                        currentCoroutineContext().ensureActive()
                         if (res is AppResult.Success && res.data.episodes.isNotEmpty()) {
                             val src = res.data
                             val studios = src.voiceovers.ifEmpty {
@@ -313,27 +349,24 @@ class DetailsViewModel @Inject constructor(
                                     ),
                                 )
                             }
-                            studios.map { vo ->
+                            discovered[provider.id] = studios.map { vo ->
                                 UnifiedVoiceoverChoice(
                                     providerId = provider.id,
                                     providerName = provider.displayName,
                                     studioName = vo.studioName,
-                                    episodesCount = src.episodes.size,
+                                    episodesCount = vo.episodesCount.takeIf { it > 0 } ?: src.episodes.size,
                                     isBuiltIn = false,
                                 )
                             }
-                        } else {
-                            emptyList()
+                            val partial = sortUnifiedVoiceovers(choices(), voiceoverPriorityOrder)
+                            _uiState.update { it.copy(unifiedVoiceovers = partial) }
                         }
                     }
-                }.awaitAll().flatten()
+                }
             }
 
             val priority = settingsRepository.userPreferences.first().voiceoverPriority
-            val merged = sortUnifiedVoiceovers(
-                (builtInChoices + discovered).distinctBy { "${it.providerId}|${it.studioName.lowercase()}" },
-                priority,
-            )
+            val merged = sortUnifiedVoiceovers(choices(), priority)
             _uiState.update {
                 it.copy(
                     isScanningVoiceovers = false,
@@ -438,7 +471,7 @@ class DetailsViewModel @Inject constructor(
             dl != DownloadStatus.COMPLETED && dl != DownloadStatus.DOWNLOADING && dl != DownloadStatus.QUEUED
         }
         if (targets.isEmpty()) {
-            _uiState.update { it.copy(actionMessage = "Все серии уже скачаны или в очереди") }
+            _uiState.update { it.copy(actionMessage = appText(TextRes.string.aninya_all_episodes_are_downloaded_or_queued)) }
             return
         }
         viewModelScope.launch {
@@ -454,7 +487,7 @@ class DetailsViewModel @Inject constructor(
                 if (res is AppResult.Success) queued++
             }
             _uiState.update {
-                it.copy(actionMessage = "Поставлено в очередь на скачивание: $queued сер.")
+                it.copy(actionMessage = appText(TextRes.string.aninya_queued_episodes_for_download, queued))
             }
         }
     }
@@ -462,14 +495,8 @@ class DetailsViewModel @Inject constructor(
     fun markWatchedUpTo(episodeNumber: Int) {
         val st = _uiState.value
         val anime = st.anime ?: return
-        val targetEp = episodeNumber.coerceAtLeast(1)
+        val targetEp = episodeNumber.takeIf { it > 0 } ?: return
         viewModelScope.launch {
-            catalogRepository.markEpisodesWatchedUpTo(
-                animeId = anime.id,
-                upToEpisode = targetEp,
-                providerId = st.selectedProviderId,
-                voiceover = st.selectedVoiceover,
-            )
             val total = anime.episodesTotal
             val nextStatus = when {
                 total != null && targetEp >= total -> WatchStatus.COMPLETED
@@ -477,25 +504,17 @@ class DetailsViewModel @Inject constructor(
                 else -> st.libraryEntry.status
             }
             val score = st.libraryEntry?.score ?: 0
-            catalogRepository.updateLibraryEntryDetails(
+            multiTrackerSyncCoordinator.updateLibrary(
                 anime = anime,
                 status = nextStatus,
                 score = score,
                 watchedEpisodes = targetEp,
+                markThrough = targetEp,
                 preferredProviderId = st.selectedProviderId,
                 preferredVoiceover = st.selectedVoiceover,
             )
-            multiTrackerSyncCoordinator.enqueueRateUpsertAll(
-                animeId = anime.id,
-                shikimoriId = anime.shikimoriId ?: anime.malId,
-                malId = anime.malId ?: anime.shikimoriId,
-                anilistId = anime.anilistId,
-                status = nextStatus,
-                episodes = targetEp,
-                score = score,
-            )
             _uiState.update {
-                it.copy(actionMessage = "Отмечено просмотренным до $targetEp серии")
+                it.copy(actionMessage = appText(TextRes.string.aninya_marked_through_episode_as_watched, targetEp))
             }
         }
     }
@@ -525,7 +544,7 @@ class DetailsViewModel @Inject constructor(
             collectionDao.addAnimeToCollection(
                 CollectionAnimeCrossRef(collectionId = id, animeId = animeId),
             )
-            _uiState.update { it.copy(actionMessage = "Добавлено в коллекцию «$trimmed»") }
+            _uiState.update { it.copy(actionMessage = appText(TextRes.string.aninya_added_to, trimmed)) }
         }
     }
 
@@ -537,9 +556,9 @@ class DetailsViewModel @Inject constructor(
     }
 
     fun loadComments(reset: Boolean = false) {
-        val shikiId = _uiState.value.anime?.shikimoriId ?: _uiState.value.anime?.malId
+        val shikiId = _uiState.value.anime?.shikimoriId
         if (shikiId == null || shikiId <= 0L) {
-            _uiState.update { it.copy(commentsError = "У этого тайтла нет привязанного Shikimori ID.") }
+            _uiState.update { it.copy(commentsError = appText(TextRes.string.aninya_no_shikimori_id_is_linked_to_this)) }
             return
         }
         val nextPage = if (reset) 1 else _uiState.value.commentsPage + 1
@@ -556,7 +575,7 @@ class DetailsViewModel @Inject constructor(
                             comments = merged,
                             commentsPage = nextPage,
                             commentsHasMore = pageData.hasMore,
-                            commentsError = if (merged.isEmpty()) "Комментариев пока нет." else null,
+                            commentsError = if (merged.isEmpty()) appText(TextRes.string.aninya_no_comments_yet) else null,
                         )
                     }
                 }
@@ -644,7 +663,7 @@ class DetailsViewModel @Inject constructor(
             }
             settingsRepository.setVoiceoverPriority(updated)
             _uiState.update {
-                it.copy(actionMessage = "⭐ «$trimmed» выбрана любимой озвучкой по умолчанию")
+                it.copy(actionMessage = appText(TextRes.string.aninya_is_now_your_preferred_dub, trimmed))
             }
         }
     }
@@ -683,7 +702,7 @@ class DetailsViewModel @Inject constructor(
                                     providerId = providerId,
                                     providerName = src.providerName,
                                     studioName = vo.studioName,
-                                    episodesCount = src.episodes.size,
+                                    episodesCount = vo.episodesCount.takeIf { it > 0 } ?: src.episodes.size,
                                     isBuiltIn = providerId == "aniliberty",
                                 )
                             }
@@ -751,7 +770,7 @@ class DetailsViewModel @Inject constructor(
                         it.copy(
                             manualBindSearching = false,
                             manualBindHits = res.data,
-                            manualBindError = if (res.data.isEmpty()) "Ничего не найдено" else null,
+                            manualBindError = if (res.data.isEmpty()) appText(TextRes.string.aninya_no_results) else null,
                         )
                     }
                 }
@@ -791,24 +810,10 @@ class DetailsViewModel @Inject constructor(
         val st = _uiState.value
         val anime = st.anime ?: return
         viewModelScope.launch {
-            catalogRepository.setWatchStatus(
-                anime = anime,
-                status = status,
-                preferredProviderId = st.selectedProviderId,
-                preferredVoiceover = st.selectedVoiceover,
+            multiTrackerSyncCoordinator.updateLibrary(
+                anime = anime, status = status,
+                preferredProviderId = st.selectedProviderId, preferredVoiceover = st.selectedVoiceover,
             )
-            if (status != null) {
-                val watchedCount = st.progressByEpisode.values.count { it.isWatched }
-                multiTrackerSyncCoordinator.enqueueRateUpsertAll(
-                    animeId = anime.id,
-                    shikimoriId = anime.shikimoriId ?: anime.malId,
-                    malId = anime.malId ?: anime.shikimoriId,
-                    anilistId = anime.anilistId,
-                    status = status,
-                    episodes = maxOf(watchedCount, st.libraryEntry?.watchedEpisodesCount ?: 0),
-                    score = st.libraryEntry?.score ?: 0,
-                )
-            }
         }
     }
 
@@ -820,22 +825,13 @@ class DetailsViewModel @Inject constructor(
         val st = _uiState.value
         val anime = st.anime ?: return
         viewModelScope.launch {
-            catalogRepository.updateLibraryEntryDetails(
+            multiTrackerSyncCoordinator.updateLibrary(
                 anime = anime,
                 status = status,
                 score = score,
                 watchedEpisodes = watchedEpisodes,
                 preferredProviderId = st.selectedProviderId,
                 preferredVoiceover = st.selectedVoiceover,
-            )
-            multiTrackerSyncCoordinator.enqueueRateUpsertAll(
-                animeId = anime.id,
-                shikimoriId = anime.shikimoriId ?: anime.malId,
-                malId = anime.malId ?: anime.shikimoriId,
-                anilistId = anime.anilistId,
-                status = status,
-                episodes = watchedEpisodes,
-                score = score,
             )
         }
     }

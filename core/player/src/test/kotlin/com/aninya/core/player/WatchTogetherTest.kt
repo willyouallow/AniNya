@@ -12,23 +12,41 @@ class WatchTogetherTest {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     @Test
-    fun `room code generation and normalization follow NYA-XXXX format`() {
+    fun `room invitations contain 130 bits and are separate from the public topic`() {
         val generated = WatchTogetherClient.generateRoomCode()
         assertTrue(generated.startsWith("NYA-"))
-        assertEquals(8, generated.length)
+        assertEquals(30, generated.length)
+        assertTrue(WatchTogetherClient.isValidRoomCode(generated))
+        assertEquals(generated, WatchTogetherClient.normalizeRoomCode(generated.lowercase()))
+        assertFalse(WatchTogetherClient.isValidRoomCode("NYA-4821"))
+        assertFalse(WatchTogetherClient.topicForRoomCode(generated).contains(generated))
+    }
 
-        assertEquals("NYA-4821", WatchTogetherClient.normalizeRoomCode("nya 4821"))
-        assertEquals("NYA-ABCD", WatchTogetherClient.normalizeRoomCode("abcd"))
-        assertEquals("aninya-sync-v1-nya-4821", WatchTogetherClient.topicForRoomCode("NYA-4821"))
+    @Test
+    fun `room rejects wrong keys tampered messages plaintext and replay`() {
+        val code = WatchTogetherClient.generateRoomCode()
+        val writer = RoomCipher(code)
+        val reader = RoomCipher(code)
+        val text = "Private chat 🔒"
+        val first = writer.seal(text)
+        assertFalse(first.contains(text))
+        assertFalse(first == writer.seal(text))
+        assertEquals(null, reader.open(text))
+        assertEquals(null, RoomCipher(WatchTogetherClient.generateRoomCode()).open(first))
+        val modified = first.replaceRange(20, 21, if (first[20] == 'A') "B" else "A")
+        assertEquals(null, reader.open(modified))
+        assertEquals(text, reader.open(first))
+        assertEquals(null, reader.open(first))
     }
 
     @Test
     fun `invite link and drift correction work as expected`() {
-        val link = WatchTogetherClient.buildInviteLink("nya-9912", "shiki:52991", 3)
-        assertEquals("aninya://room/NYA-9912?animeId=shiki:52991&ep=3", link)
+        val code = WatchTogetherClient.generateRoomCode()
+        val link = WatchTogetherClient.buildInviteLink(code, "shiki:52991", 3)
+        assertEquals("aninya://room/$code?animeId=shiki:52991&ep=3", link)
 
         val fullLink = WatchTogetherClient.buildInviteLink(
-            roomCode = "nya-9912",
+            roomCode = code,
             animeId = "shiki:52991",
             episodeNumber = 3,
             providerId = "aniyomi:ru.kodik",

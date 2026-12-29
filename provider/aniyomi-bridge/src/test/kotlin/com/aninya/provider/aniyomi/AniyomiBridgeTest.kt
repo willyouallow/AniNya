@@ -69,7 +69,22 @@ class AniyomiBridgeTest {
 
             override suspend fun getAnimeDetails(anime: SAnime): SAnime = anime
 
-            override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> = listOf(
+            override suspend fun getSeasonList(anime: SAnime): List<SAnime> =
+                (7 downTo 1).map { season ->
+                    SAnime.create().apply { url = "/season/$season"; season_number = season.toDouble() }
+                }
+
+            override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> = when {
+                anime.url == "/multi" -> emptyList()
+                anime.url.startsWith("/season/") -> listOf(1f, 1.5f, 2f).map { number ->
+                    SEpisode.create().apply {
+                        url = "${anime.url}/$number"
+                        name = "Episode $number"
+                        episode_number = number
+                        scanlator = "Studio Band"
+                    }
+                }
+                else -> listOf(
                 SEpisode.create().apply {
                     url = "/ep/1"
                     name = "Серия 1"
@@ -77,13 +92,14 @@ class AniyomiBridgeTest {
                     scanlator = "Студийная Банда"
                 },
             )
+            }
 
             override suspend fun getHosterList(episode: SEpisode): List<Hoster> = listOf(
                 Hoster(
                     hosterName = "Kodik",
                     videoList = listOf(
                         Video(
-                            videoUrl = "https://cdn.example/video.m3u8",
+                            videoUrl = "https://cdn.example${episode.url}/video.m3u8",
                             videoTitle = "Kodik - 1080p",
                             headers = Headers.headersOf("Referer", "https://kodik.example"),
                             subtitleTracks = listOf(Track("https://cdn.example/ru.ass", "Русские")),
@@ -108,6 +124,13 @@ class AniyomiBridgeTest {
         assertEquals("1080p", streams.first().quality)
         assertEquals("https://kodik.example", streams.first().headers["Referer"])
         assertEquals(1, streams.first().subtitleTrackUrls.size)
+        val episodes = (adapter.getEpisodes("test", "/multi", null) as AppResult.Success).data
+        assertEquals(21, episodes.size)
+        assertEquals(listOf(1, -1500, 2, 3, -3500, 4), episodes.take(6).map { it.number })
+        val special = (adapter.getStreams("/multi", -3500, null) as AppResult.Success).data.single()
+        assertTrue(special.url.contains("/season/2/1.5/"))
+        assertTrue((adapter.getStreams("/multi", 3, "missing") as AppResult.Success).data.isEmpty())
+        assertTrue((adapter.getEpisodes("test", "/multi", "missing") as AppResult.Success).data.isEmpty())
     }
 
     @Test

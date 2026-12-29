@@ -1,5 +1,7 @@
 package com.aninya.feature.catalog
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aninya.core.common.AppResult
@@ -24,9 +26,11 @@ import kotlinx.coroutines.launch
 import java.time.LocalDate
 import javax.inject.Inject
 
-enum class CatalogTab(val title: String) {
-    CATALOG("Каталог"),
-    SCHEDULE("Календарь"),
+enum class CatalogTab(private val titleRes: Int) {
+    CATALOG(TextRes.string.aninya_catalog),
+    SCHEDULE(TextRes.string.aninya_schedule);
+
+    val title: String get() = appText(titleRes)
 }
 
 data class CatalogUiState(

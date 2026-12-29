@@ -1,5 +1,9 @@
 package com.aninya.feature.player
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
+import com.aninya.core.model.episodeOrder
+import com.aninya.core.model.episodeLabel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aninya.core.common.AppResult
@@ -7,7 +11,6 @@ import com.aninya.core.common.ApplicationScope
 import com.aninya.core.database.dao.AnimeDao
 import com.aninya.core.database.dao.DownloadDao
 import com.aninya.core.database.dao.EpisodeProgressDao
-import com.aninya.core.database.dao.LibraryDao
 import com.aninya.core.database.entity.AnimeEntity
 import com.aninya.core.datastore.SettingsRepository
 import com.aninya.core.model.Anime
@@ -16,7 +19,6 @@ import com.aninya.core.model.DownloadStatus
 import com.aninya.core.model.Episode
 import com.aninya.core.model.ProxyConfig
 import com.aninya.core.model.VideoStream
-import com.aninya.core.model.WatchStatus
 import com.aninya.core.network.DynamicProxySelector
 import com.aninya.data.catalog.CatalogRepository
 import com.aninya.data.catalog.EpisodeMetadataEnricher
@@ -27,7 +29,10 @@ import com.aninya.data.tracker.MultiTrackerSyncCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -57,19 +62,44 @@ data class PlayerScreenUiState(
     val preferredAnime4kPreset: Anime4kPreset = Anime4kPreset.OFF,
     val autoSkipOpening: Boolean = false,
     val autoSkipEnding: Boolean = false,
+    val seekStepSeconds: Int = 10,
+    val controlsTimeoutSeconds: Int = 4,
+    val autoplayNextEpisode: Boolean = false,
 ) {
+    internal fun roomTarget(event: com.aninya.core.player.SyncPlayEvent): Episode? {
+        val title = anime ?: return null
+        val matches = when (val id = event.animeId) {
+            null -> false
+            title.id -> true
+            else -> id == title.shikimoriId?.let { "shiki:$it" } ||
+                id == title.anilibertyId?.let { "libria:$it" } ||
+                id == title.malId?.let { "mal:$it" } ||
+                id == title.anilistId?.let { "anilist:$it" }
+        }
+        return if (matches) episodes.firstOrNull { it.number == event.episodeNumber } else null
+    }
+
+    internal fun adjacent(number: Int, forward: Boolean): Episode? = if (forward) {
+        episodes.filter { it.number.episodeOrder() > number.episodeOrder() }.minByOrNull { it.number.episodeOrder() }
+    } else {
+        episodes.filter { it.number.episodeOrder() < number.episodeOrder() }.maxByOrNull { it.number.episodeOrder() }
+    }
+
     val hasNextEpisode: Boolean
         get() {
             val cur = currentEpisode ?: return false
-            return episodes.any { it.number > cur.number }
+            return episodes.any { it.number.episodeOrder() > cur.number.episodeOrder() }
         }
 
     val hasPreviousEpisode: Boolean
         get() {
             val cur = currentEpisode ?: return false
-            return episodes.any { it.number < cur.number }
+            return episodes.any { it.number.episodeOrder() < cur.number.episodeOrder() }
         }
 }
+
+internal fun List<Int>.nextAfter(number: Int): Int? =
+    asSequence().filter { it.episodeOrder() > number.episodeOrder() }.minByOrNull { it.episodeOrder() }
 
 @HiltViewModel
 class PlayerViewModel @Inject constructor(
@@ -79,7 +109,6 @@ class PlayerViewModel @Inject constructor(
     private val downloadRepository: DownloadRepository,
     private val multiTrackerSyncCoordinator: MultiTrackerSyncCoordinator,
     private val animeDao: AnimeDao,
-    private val libraryDao: LibraryDao,
     private val episodeProgressDao: EpisodeProgressDao,
     private val downloadDao: DownloadDao,
     private val json: Json,
@@ -95,16 +124,25 @@ class PlayerViewModel @Inject constructor(
     val uiState: StateFlow<PlayerScreenUiState> = _uiState.asStateFlow()
 
     private var builtInStreamsByEpisode: Map<Int, List<VideoStream>> = emptyMap()
-    private var loadedKey: String? = null
+    private var loadedKey: LoadArgs? = null
+    private var playbackJob: Job? = null
+    private var saveJob: Deferred<Boolean>? = null
+    internal val playbackFiles = PlaybackFiles { file, saved ->
+        applicationScope.launch {
+            if (saved.await()) downloadRepository.deleteWatchedFile(file.animeId, file.episode, file.stream)
+        }
+    }
     private var lastLoadArgs: LoadArgs? = null
     private var skipLoadJob: Job? = null
     private var smartDownloadTriggeredForEp: Int? = null
+    private var canStartRepeat = false
 
     private data class LoadArgs(
         val animeId: String,
         val episodeNumber: Int,
         val providerId: String,
         val voiceover: String?,
+        val offlineQuality: String? = null,
     )
 
     init {
@@ -116,6 +154,9 @@ class PlayerViewModel @Inject constructor(
                         preferredAnime4kPreset = prefs.anime4kPreset,
                         autoSkipOpening = prefs.autoSkipOpening,
                         autoSkipEnding = prefs.autoSkipEnding,
+                        seekStepSeconds = prefs.seekStepSeconds.coerceIn(5, 60),
+                        controlsTimeoutSeconds = prefs.controlsTimeoutSeconds.coerceIn(2, 20),
+                        autoplayNextEpisode = prefs.autoplayNextEpisode,
                     )
                 }
             }
@@ -125,7 +166,7 @@ class PlayerViewModel @Inject constructor(
     fun retryLoad() {
         val args = lastLoadArgs ?: return
         loadedKey = null
-        load(args.animeId, args.episodeNumber, args.providerId, args.voiceover)
+        load(args.animeId, args.episodeNumber, args.providerId, args.voiceover, args.offlineQuality)
     }
 
     fun load(
@@ -133,149 +174,122 @@ class PlayerViewModel @Inject constructor(
         episodeNumber: Int,
         providerId: String = "aniliberty",
         voiceover: String? = null,
+        offlineQuality: String? = null,
     ) {
-        val normalizedProvider = providerId.ifBlank { "aniliberty" }
-        lastLoadArgs = LoadArgs(animeId, episodeNumber, normalizedProvider, voiceover)
-        val key = "$animeId:$episodeNumber:$normalizedProvider:${voiceover.orEmpty()}"
-        if (loadedKey == key && _uiState.value.activeStream != null) return
-        loadedKey = key
-        smartDownloadTriggeredForEp = null
+        val args = LoadArgs(animeId, episodeNumber, providerId.ifBlank { "aniliberty" }, voiceover, offlineQuality)
+        if (loadedKey == args && _uiState.value.activeStream != null) return
+        resolvePlayback(args)
+    }
 
-        viewModelScope.launch {
+    private fun resolvePlayback(args: LoadArgs, previous: PlayerScreenUiState? = null) {
+        playbackJob?.cancel()
+        skipLoadJob?.cancel()
+        lastLoadArgs = args
+        playbackJob = viewModelScope.launch {
+            val (animeId, number, provider, voice, quality) = args
             _uiState.update { it.copy(isLoading = true, error = null) }
-            val prefs = settingsRepository.userPreferences.first()
-            val savedProgress = catalogRepository.observeEpisodeProgress(animeId).first()
-            val epProgress = savedProgress[episodeNumber]
-            val startMs = if (epProgress != null && !epProgress.isWatched) epProgress.positionMs else 0L
+            saveJob?.join()
+            val saved = episodeProgressDao.getForEpisode(animeId, number)
+            val resume = saved?.takeUnless { it.isWatched && !it.rewatching }?.positionMs ?: 0L
+            val offline = downloadRepository.findOfflineEpisodeStream(animeId, number, provider, voice, quality)
+            ensureActive()
 
-            // 1. Проверяем наличие скачанного локального файла/HLS (работает даже в авиарежиме для shiki:* и libria:*!).
-            val offlineStream = downloadRepository.findOfflineEpisodeStream(animeId, episodeNumber, voiceover)
-            val detailsRes = catalogRepository.loadAnimeDetails(animeId)
+            fun fail(message: String) {
+                ensureActive()
+                if (offline == null) _uiState.update { it.copy(isLoading = false, error = message) }
+            }
 
-            suspend fun applyOfflineFallback(fallbackAnime: Anime?) {
-                val resolvedAnime = fallbackAnime
-                    ?: animeDao.getById(animeId)?.toFullAnime()
-                    ?: Anime(id = animeId, titleRu = animeId)
-                val downloadedEpisodes = downloadDao.observeForAnime(animeId).first()
-                    .filter { it.status == DownloadStatus.COMPLETED }
-                    .map { it.episodeNumber }
-                    .distinct()
-                    .sorted()
-                    .map { num -> Episode(animeId = animeId, number = num, title = "Серия $num (Офлайн)") }
-                    .ifEmpty { listOf(Episode(animeId = animeId, number = episodeNumber, title = "Серия $episodeNumber (Офлайн)")) }
-                val targetEp = downloadedEpisodes.firstOrNull { it.number == episodeNumber }
-                    ?: Episode(animeId = animeId, number = episodeNumber, title = "Серия $episodeNumber (Офлайн)")
-                val stream = offlineStream ?: return
+            fun publish(
+                anime: Anime, episodes: List<Episode>, episode: Episode,
+                selected: VideoStream, streams: List<VideoStream>,
+            ) {
+                ensureActive()
+                smartDownloadTriggeredForEp = null
+                canStartRepeat = saved?.isWatched == true
+                loadedKey = args
                 _uiState.update {
                     it.copy(
-                        isLoading = false,
-                        error = null,
-                        anime = resolvedAnime,
-                        providerId = stream.providerId,
-                        voiceover = voiceover ?: stream.voiceover,
-                        episodes = downloadedEpisodes,
-                        currentEpisode = targetEp,
-                        availableStreams = listOf(stream),
-                        activeStream = stream,
-                        resumePositionMs = startMs,
-                        watchedThresholdPercent = prefs.markWatchedThresholdPercent,
-                        preferredAnime4kPreset = prefs.anime4kPreset,
-                        autoSkipOpening = prefs.autoSkipOpening,
-                        autoSkipEnding = prefs.autoSkipEnding,
-                        skipTimes = EpisodeSkipTimes(),
+                        isLoading = false, error = null, anime = anime, providerId = selected.providerId,
+                        voiceover = voice ?: selected.voiceover, episodes = episodes,
+                        currentEpisode = episode, availableStreams = streams, activeStream = selected,
+                        resumePositionMs = resume, skipTimes = EpisodeSkipTimes(),
                     )
                 }
             }
 
-            if (detailsRes is AppResult.Error) {
-                if (offlineStream != null) {
-                    applyOfflineFallback(fallbackAnime = null)
-                    return@launch
-                }
-                _uiState.update { it.copy(isLoading = false, error = detailsRes.error.message) }
+            // Render a playable local file before any metadata or stream requests.
+            if (offline != null) {
+                val anime = previous?.anime ?: animeDao.getById(animeId)?.toFullAnime()
+                    ?: Anime(id = animeId, titleRu = animeId)
+                val episodes = previous?.episodes ?: downloadDao.observeForAnime(animeId).first()
+                    .filter { it.status == DownloadStatus.COMPLETED && it.providerId == provider &&
+                        it.voiceover.equals(offline.voiceover, ignoreCase = true) }
+                    .map { it.episodeNumber }.distinct().sortedBy { it.episodeOrder() }
+                    .map { Episode(animeId, it, title = appText(TextRes.string.aninya_episode_offline, it.episodeLabel())) }
+                val ep = episodes.firstOrNull { it.number == number } ?: Episode(animeId, number)
+                publish(anime, episodes, ep, offline, listOf(offline))
+                loadSkipTimes(ep, anime.malId)
+            } else if (quality != null) {
+                fail(appText(TextRes.string.aninya_downloaded_file_unavailable_download_this_episode_again))
                 return@launch
             }
-            val bundle = (detailsRes as AppResult.Success).data
-            builtInStreamsByEpisode = bundle.streamsByEpisode
 
-            val sourceEpisodes: List<Episode>
-            if (normalizedProvider == "aniliberty") {
-                sourceEpisodes = bundle.episodes
+            val anime: Anime
+            val episodes: List<Episode>
+            if (previous?.anime != null) {
+                anime = previous.anime
+                episodes = previous.episodes
             } else {
-                when (val srcRes = catalogRepository.loadProviderSource(bundle.anime, normalizedProvider, voiceover)) {
-                    is AppResult.Error -> {
-                        if (offlineStream != null) {
-                            applyOfflineFallback(fallbackAnime = bundle.anime)
-                            return@launch
-                        } else {
-                            _uiState.update { it.copy(isLoading = false, error = srcRes.error.message) }
+                val details = catalogRepository.loadAnimeDetails(animeId)
+                ensureActive()
+                if (details is AppResult.Error) {
+                    fail(details.error.message)
+                    return@launch
+                }
+                val bundle = (details as AppResult.Success).data
+                anime = bundle.anime
+                builtInStreamsByEpisode = bundle.streamsByEpisode
+                episodes = if (provider == "aniliberty") bundle.episodes else {
+                    when (val source = catalogRepository.loadProviderSource(anime, provider, voice)) {
+                        is AppResult.Error -> {
+                            fail(source.error.message)
                             return@launch
                         }
-                    }
-                    is AppResult.Success -> {
-                        sourceEpisodes = EpisodeMetadataEnricher.enrich(
-                            episodes = srcRes.data.episodes,
-                            builtInByNumber = bundle.episodes.associateBy { it.number },
+                        is AppResult.Success -> EpisodeMetadataEnricher.enrich(
+                            source.data.episodes, bundle.episodes.associateBy { it.number },
                         )
                     }
                 }
             }
-
-            val targetEpisode = sourceEpisodes.firstOrNull { it.number == episodeNumber }
-                ?: sourceEpisodes.firstOrNull()
-            if (targetEpisode == null) {
-                // В авиарежиме для кешированных shiki:* loadAnimeDetails возвращает Success с пустым списком серий —
-                // при наличии скачанной серии всё равно запускаем офлайн-воспроизведение!
-                if (offlineStream != null) {
-                    applyOfflineFallback(fallbackAnime = bundle.anime)
+            ensureActive()
+            val target = episodes.firstOrNull { it.number == number }
+            if (target == null) {
+                fail(appText(TextRes.string.aninya_episode_not_found_at_the_selected_source, number.episodeLabel()))
+                return@launch
+            }
+            if (offline != null) {
+                _uiState.update { it.copy(anime = anime, episodes = episodes, currentEpisode = target) }
+                loadSkipTimes(target, anime.malId)
+            }
+            val result = catalogRepository.loadStreamsForEpisode(anime, provider, number, voice, builtInStreamsByEpisode)
+            ensureActive()
+            val online = (result as? AppResult.Success)?.data.orEmpty()
+            if (offline != null) {
+                _uiState.update { it.copy(availableStreams = listOf(offline) + online) }
+            } else {
+                val selected = online.firstOrNull { it.quality == previous?.activeStream?.quality } ?: online.firstOrNull()
+                if (selected == null) {
+                    fail((result as? AppResult.Error)?.error?.message ?: appText(TextRes.string.aninya_no_streams_available_for_episode, number.episodeLabel()))
                     return@launch
                 }
-                _uiState.update { it.copy(isLoading = false, error = "Серия #$episodeNumber не найдена") }
-                return@launch
+                publish(anime, episodes, target, selected, online)
+                loadSkipTimes(target, anime.malId)
             }
-
-            val onlineStreams = (
-                catalogRepository.loadStreamsForEpisode(
-                    anime = bundle.anime,
-                    providerId = normalizedProvider,
-                    episodeNumber = targetEpisode.number,
-                    voiceover = voiceover,
-                    builtInStreamsCache = builtInStreamsByEpisode,
-                ) as? AppResult.Success
-                )?.data.orEmpty()
-
-            val combinedStreams = buildList {
-                if (offlineStream != null) add(offlineStream)
-                addAll(onlineStreams)
-            }
-            val selected = combinedStreams.firstOrNull()
-            if (selected == null) {
-                _uiState.update { it.copy(isLoading = false, error = "Нет доступных потоков для серии #${targetEpisode.number}") }
-                return@launch
-            }
-
-            val skipEpisode = bundle.episodes.firstOrNull { it.number == targetEpisode.number } ?: targetEpisode
-
-            _uiState.update {
-                it.copy(
-                    isLoading = false,
-                    anime = bundle.anime,
-                    providerId = normalizedProvider,
-                    voiceover = voiceover ?: selected.voiceover,
-                    episodes = sourceEpisodes,
-                    currentEpisode = targetEpisode,
-                    availableStreams = combinedStreams,
-                    activeStream = selected,
-                    resumePositionMs = startMs,
-                    watchedThresholdPercent = prefs.markWatchedThresholdPercent,
-                    preferredAnime4kPreset = prefs.anime4kPreset,
-                    autoSkipOpening = prefs.autoSkipOpening,
-                    autoSkipEnding = prefs.autoSkipEnding,
-                    skipTimes = EpisodeSkipTimes(),
-                )
-            }
-            loadSkipTimes(skipEpisode, bundle.anime.malId)
         }
+    }
+
+    override fun onCleared() {
+        playbackFiles.clear()
     }
 
     fun selectQuality(stream: VideoStream, currentPosMs: Long) {
@@ -290,14 +304,14 @@ class PlayerViewModel @Inject constructor(
     fun playNextEpisode() {
         val st = _uiState.value
         val cur = st.currentEpisode ?: return
-        val next = st.episodes.firstOrNull { it.number > cur.number } ?: return
+        val next = st.adjacent(cur.number, forward = true) ?: return
         switchToEpisode(next)
     }
 
     fun playPreviousEpisode() {
         val st = _uiState.value
         val cur = st.currentEpisode ?: return
-        val prev = st.episodes.lastOrNull { it.number < cur.number } ?: return
+        val prev = st.adjacent(cur.number, forward = false) ?: return
         switchToEpisode(prev)
     }
 
@@ -337,11 +351,14 @@ class PlayerViewModel @Inject constructor(
         val anime = st.anime ?: return
         val epNumber = st.currentEpisode?.number ?: return
         val stream = st.activeStream ?: return
-        if (durationMs <= 0L) return
+        val file = PlaybackFile(anime.id, epNumber, stream)
+        if (durationMs <= 0L || !playbackFiles.isPlaying(file)) return
 
         val ratio = (positionMs * 100L) / durationMs
         val isWatched = ratio >= st.watchedThresholdPercent
-        val shouldTriggerWatched = isWatched && smartDownloadTriggeredForEp != epNumber
+        val repeatAllowed = canStartRepeat
+        if (isWatched) canStartRepeat = false
+        val shouldTriggerWatched = isWatched && epNumber > 0 && smartDownloadTriggeredForEp != epNumber
         if (shouldTriggerWatched) {
             smartDownloadTriggeredForEp = epNumber
         }
@@ -352,44 +369,29 @@ class PlayerViewModel @Inject constructor(
 
         // Используем applicationScope + NonCancellable, чтобы выход из плеера (popBackStack)
         // никогда не обрывал запись последнего прогресса и авто-скробблинг трекеров.
-        applicationScope.launch {
-            withContext(NonCancellable) {
-                catalogRepository.saveEpisodeProgress(
-                    animeId = anime.id,
-                    episodeNumber = epNumber,
-                    positionMs = positionMs,
-                    durationMs = durationMs,
-                    providerId = stream.providerId,
-                    voiceover = stream.voiceover,
-                    watchedThresholdPercent = watchedThreshold,
-                )
-                if (shouldTriggerWatched) {
-                    val existing = libraryDao.getEntry(anime.id)
-                    val nextWatched = maxOf(existing?.watchedEpisodesCount ?: 0, epNumber)
-                    val totalEpisodes = anime.episodesTotal
-                    val nextStatus = when {
-                        totalEpisodes != null && nextWatched >= totalEpisodes -> WatchStatus.COMPLETED
-                        existing == null || existing.status == WatchStatus.PLANNED -> WatchStatus.WATCHING
-                        else -> existing.status
+        val priorSave = saveJob
+        val saving = applicationScope.async {
+            priorSave?.join()
+            try {
+                withContext(NonCancellable) {
+                    multiTrackerSyncCoordinator.recordPlayback(
+                        anime, epNumber, positionMs, durationMs, stream.providerId, stream.voiceover,
+                        watchedThreshold, availableEpisodeNumbers.nextAfter(epNumber), shouldTriggerWatched, repeatAllowed,
+                    )
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                viewModelScope.launch {
+                    if (_uiState.value.activeStream == stream) {
+                        smartDownloadTriggeredForEp = null
+                        _uiState.update { it.copy(error = appText(TextRes.string.save_progress_failed)) }
                     }
-                    val score = existing?.score ?: 0
-                    catalogRepository.updateLibraryEntryDetails(
-                        anime = anime,
-                        status = nextStatus,
-                        score = score,
-                        watchedEpisodes = nextWatched,
-                        preferredProviderId = stream.providerId,
-                        preferredVoiceover = stream.voiceover,
-                    )
-                    multiTrackerSyncCoordinator.enqueueRateUpsertAll(
-                        animeId = anime.id,
-                        shikimoriId = anime.shikimoriId,
-                        malId = anime.malId,
-                        anilistId = anime.anilistId,
-                        status = nextStatus,
-                        episodes = nextWatched,
-                        score = score,
-                    )
+                }
+                return@async false
+            }
+            if (shouldTriggerWatched) {
+                applicationScope.launch {
                     downloadRepository.onEpisodeWatched(
                         anime = anime,
                         watchedEpisodeNumber = epNumber,
@@ -399,53 +401,16 @@ class PlayerViewModel @Inject constructor(
                     )
                 }
             }
+            true
         }
+        saveJob = saving
+        playbackFiles.saving(file, isWatched, saving)
     }
 
     private fun switchToEpisode(target: Episode) {
         val st = _uiState.value
         val anime = st.anime ?: return
-        val preferredQuality = st.activeStream?.quality
-        smartDownloadTriggeredForEp = null
-        lastLoadArgs = LoadArgs(anime.id, target.number, st.providerId, st.voiceover)
-
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, error = null) }
-            val epProgress = episodeProgressDao.getForEpisode(anime.id, target.number)
-            val resumeMs = if (epProgress != null && !epProgress.isWatched) epProgress.positionMs else 0L
-            val offlineStream = downloadRepository.findOfflineEpisodeStream(anime.id, target.number, st.voiceover)
-            val onlineStreams = (
-                catalogRepository.loadStreamsForEpisode(
-                    anime = anime,
-                    providerId = st.providerId,
-                    episodeNumber = target.number,
-                    voiceover = st.voiceover,
-                    builtInStreamsCache = builtInStreamsByEpisode,
-                ) as? AppResult.Success
-                )?.data.orEmpty()
-
-            val streams = buildList {
-                if (offlineStream != null) add(offlineStream)
-                addAll(onlineStreams)
-            }
-            val nextStream = streams.firstOrNull { it.quality == preferredQuality } ?: streams.firstOrNull()
-            if (nextStream == null) {
-                _uiState.update { it.copy(isLoading = false, error = "Нет потоков для серии #${target.number}") }
-                return@launch
-            }
-            loadedKey = "${anime.id}:${target.number}:${st.providerId}:${st.voiceover.orEmpty()}"
-            _uiState.update {
-                it.copy(
-                    isLoading = false,
-                    currentEpisode = target,
-                    availableStreams = streams,
-                    activeStream = nextStream,
-                    resumePositionMs = resumeMs,
-                    skipTimes = EpisodeSkipTimes(),
-                )
-            }
-            loadSkipTimes(target, anime.malId)
-        }
+        resolvePlayback(LoadArgs(anime.id, target.number, st.providerId, st.voiceover), previous = st)
     }
 
     private fun AnimeEntity.toFullAnime(): Anime = Anime(
@@ -484,7 +449,7 @@ class PlayerViewModel @Inject constructor(
                 episodeLengthSec = episodeLengthSec,
             )
             _uiState.update { state ->
-                if (state.currentEpisode?.number == episode.number) {
+                if (state.anime?.id == episode.animeId && state.currentEpisode?.number == episode.number) {
                     state.copy(skipTimes = skipTimes)
                 } else {
                     state

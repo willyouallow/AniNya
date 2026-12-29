@@ -18,9 +18,10 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="aniyomi" android:host="add-repo" />
-                <data android:scheme="tachiyomi" android:host="add-repo" />
-                <data android:scheme="aninya" android:host="add-repo" />
+                <data android:host="add-repo" />
+                <data android:scheme="${aniyomiScheme}" />
+                <data android:scheme="${tachiyomiScheme}" />
+                <data android:scheme="${aninyaScheme}" />
             </intent-filter>
         </activity>
     </application>

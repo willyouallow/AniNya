@@ -1,5 +1,7 @@
 package com.aninya.feature.extensions
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aninya.core.common.AppResult
@@ -102,7 +104,7 @@ class ExtensionsViewModel @Inject constructor(
             statusMessage.value = null
             try {
                 when (val res = extensionManager.addRepo(url)) {
-                    is AppResult.Success -> statusMessage.value = "Репозиторий ${res.data.label} добавлен"
+                    is AppResult.Success -> statusMessage.value = appText(TextRes.string.aninya_repository_added, res.data.label)
                     is AppResult.Error -> statusMessage.value = res.error.message
                 }
             } finally {
@@ -120,7 +122,7 @@ class ExtensionsViewModel @Inject constructor(
     fun trustExtension(ext: InstalledExtension) {
         viewModelScope.launch {
             extensionManager.trustExtension(ext.pkg, ext.signatureSha256)
-            statusMessage.value = "${ext.name} добавлено в доверенные"
+            statusMessage.value = appText(TextRes.string.aninya_is_now_trusted, ext.name)
         }
     }
 
@@ -161,9 +163,9 @@ class ExtensionsViewModel @Inject constructor(
                     is AppResult.Success -> {
                         val launched = extensionManager.triggerInstallApk(res.data)
                         statusMessage.value = if (launched) {
-                            "Открыт установщик для ${ext.name}. После установки нажми «Обновить» и подтверди доверие."
+                            appText(TextRes.string.aninya_installer_opened_for_after_installation_select_refresh, ext.name)
                         } else {
-                            "Не удалось открыть системный установщик APK"
+                            appText(TextRes.string.aninya_could_not_open_the_apk_installer)
                         }
                     }
                     is AppResult.Error -> statusMessage.value = res.error.message
@@ -177,9 +179,9 @@ class ExtensionsViewModel @Inject constructor(
     fun installLocalApk(apkFile: java.io.File) {
         val launched = extensionManager.triggerInstallApk(apkFile)
         statusMessage.value = if (launched) {
-            "Открыт установщик для ${apkFile.name}. После установки вернись в AniNya и нажми «Доверять»."
+            appText(TextRes.string.aninya_installer_opened_for_after_installation_return_to, apkFile.name)
         } else {
-            "Не удалось открыть системный установщик APK"
+            appText(TextRes.string.aninya_could_not_open_the_apk_installer)
         }
     }
 
@@ -192,13 +194,13 @@ class ExtensionsViewModel @Inject constructor(
         if (trimmed.isEmpty()) return
         val current = uiState.value.voiceoverPriority.toMutableList()
         if (current.any { it.equals(trimmed, ignoreCase = true) }) {
-            statusMessage.value = "Студия «$trimmed» уже есть в списке"
+            statusMessage.value = appText(TextRes.string.aninya_is_already_in_your_list, trimmed)
             return
         }
         current.add(0, trimmed)
         viewModelScope.launch {
             settingsRepository.setVoiceoverPriority(current)
-            statusMessage.value = "⭐ «$trimmed» добавлена на 1-е место приоритета"
+            statusMessage.value = appText(TextRes.string.aninya_is_now_first_in_your_priority_list, trimmed)
         }
     }
 

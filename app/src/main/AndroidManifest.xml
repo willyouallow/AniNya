@@ -5,16 +5,21 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+
+    <uses-feature android:name="android.software.leanback" android:required="false" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
     <application
         android:name=".AniNyaApplication"
         android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:enableOnBackInvokedCallback="true"
-        android:icon="@mipmap/ic_launcher"
+        android:icon="@mipmap/ic_aninya"
+        android:banner="@drawable/tv_banner"
+        android:localeConfig="@xml/locales_config"
         android:label="@string/app_name"
-        android:roundIcon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_aninya"
         android:supportsRtl="true"
         android:theme="@style/Theme.AniNya">
 
@@ -40,11 +45,6 @@
                 android:resource="@xml/aninya_file_paths" />
         </provider>
 
-        <service
-            android:name="androidx.work.impl.foreground.SystemForegroundService"
-            android:foregroundServiceType="dataSync"
-            tools:node="merge" />
-
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
@@ -55,8 +55,9 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
-            <intent-filter android:label="Найти аниме по кадру">
+            <intent-filter android:label="@string/aninya_search_by_screenshot">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="image/*" />
@@ -65,18 +66,11 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data
-                    android:host="auth"
-                    android:pathPrefix="/shikimori"
-                    android:scheme="aninya" />
-                <data
-                    android:host="auth"
-                    android:pathPrefix="/anilist"
-                    android:scheme="aninya" />
-                <data
-                    android:host="auth"
-                    android:pathPrefix="/mal"
-                    android:scheme="aninya" />
+                <data android:scheme="${aninyaScheme}" />
+                <data android:host="auth" />
+                <data android:path="/shikimori" />
+                <data android:path="/anilist" />
+                <data android:path="/mal" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -84,7 +78,7 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
                     android:host="watch"
-                    android:scheme="aninya" />
+                    android:scheme="${aninyaScheme}" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -92,7 +86,7 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
                     android:host="download"
-                    android:scheme="aninya" />
+                    android:scheme="${aninyaScheme}" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -100,7 +94,7 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
                     android:host="room"
-                    android:scheme="aninya" />
+                    android:scheme="${aninyaScheme}" />
             </intent-filter>
         </activity>
     </application>

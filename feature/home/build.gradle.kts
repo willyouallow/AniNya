@@ -14,6 +14,8 @@ dependencies {
     implementation(projects.core.designsystem)
     implementation(projects.data.catalog)
 
+    testImplementation(libs.junit4)
+    testImplementation(libs.kotlinx.coroutines.test)
     implementation(libs.coil.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)

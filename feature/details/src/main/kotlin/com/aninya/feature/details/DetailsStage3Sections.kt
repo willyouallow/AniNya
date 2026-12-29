@@ -1,5 +1,6 @@
 package com.aninya.feature.details
 
+import com.aninya.core.common.R as TextRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -64,6 +65,7 @@ internal fun CharactersSeiyuuRail(
     characters: List<AnimeCharacterItem>,
     modifier: Modifier = Modifier,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     if (characters.isEmpty()) return
     var selectedCharacter by remember { mutableStateOf<AnimeCharacterItem?>(null) }
 
@@ -79,7 +81,7 @@ internal fun CharactersSeiyuuRail(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
-            text = "Персонажи и сэйю (${characters.size})",
+            text = uiStrings.getString(TextRes.string.aninya_characters_and_voice_actors, characters.size),
             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
             modifier = Modifier.padding(horizontal = 16.dp),
         )
@@ -116,7 +118,7 @@ internal fun CharactersSeiyuuRail(
                                         .padding(6.dp),
                                 ) {
                                     Text(
-                                        text = "Главный",
+                                        text = uiStrings.getString(TextRes.string.aninya_main_174),
                                         color = MaterialTheme.colorScheme.onPrimary,
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -171,6 +173,7 @@ private fun CharacterDetailDialog(
     character: AnimeCharacterItem,
     onDismiss: () -> Unit,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(24.dp),
@@ -223,7 +226,7 @@ private fun CharacterDetailDialog(
                         }
                     }
                     IconButton(onClick = onDismiss) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Закрыть")
+                        Icon(Icons.Rounded.Close, contentDescription = uiStrings.getString(TextRes.string.aninya_close))
                     }
                 }
 
@@ -259,7 +262,7 @@ private fun CharacterDetailDialog(
                         }
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = "Сэйю (JP)",
+                                text = uiStrings.getString(TextRes.string.aninya_voice_actors_jp),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
                             )
@@ -284,6 +287,7 @@ internal fun AnimeCollectionsDialog(
     onCreateCollection: (name: String, emoji: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     var newName by remember { mutableStateOf("") }
     var selectedEmoji by remember { mutableStateOf("📁") }
 
@@ -307,17 +311,17 @@ internal fun AnimeCollectionsDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "Мои коллекции",
+                        text = uiStrings.getString(TextRes.string.aninya_my_collections),
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     )
                     IconButton(onClick = onDismiss) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Закрыть")
+                        Icon(Icons.Rounded.Close, contentDescription = uiStrings.getString(TextRes.string.aninya_close))
                     }
                 }
 
                 if (collections.isEmpty()) {
                     Text(
-                        text = "Создай свою первую папку: например, «Уютные тайтлы», «Смотреть с другом» или «Топ зимы».",
+                        text = uiStrings.getString(TextRes.string.aninya_create_your_first_folder_such_as_cozy),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -356,7 +360,7 @@ internal fun AnimeCollectionsDialog(
                 HorizontalDivider()
 
                 Text(
-                    text = "Новая коллекция",
+                    text = uiStrings.getString(TextRes.string.aninya_new_collection),
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
                 )
@@ -380,7 +384,7 @@ internal fun AnimeCollectionsDialog(
                     OutlinedTextField(
                         value = newName,
                         onValueChange = { newName = it },
-                        placeholder = { Text("Название папки...") },
+                        placeholder = { Text(uiStrings.getString(TextRes.string.aninya_folder_name)) },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                     )
@@ -393,7 +397,7 @@ internal fun AnimeCollectionsDialog(
                         },
                         enabled = newName.isNotBlank(),
                     ) {
-                        Icon(Icons.Rounded.Add, contentDescription = "Создать")
+                        Icon(Icons.Rounded.Add, contentDescription = uiStrings.getString(TextRes.string.aninya_create))
                     }
                 }
             }

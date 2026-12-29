@@ -1,5 +1,7 @@
 package com.aninya.feature.player
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.model.episodeLabel
 import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.core.Animatable
@@ -67,6 +69,7 @@ internal val QUICK_REACTIONS = listOf("🔥", "😂", "😭", "😱", "❤️", 
 internal fun WatchTogetherDialog(
     context: Context,
     state: WatchTogetherState,
+    initialCode: String? = null,
     animeId: String?,
     animeTitle: String?,
     episodeNumber: Int?,
@@ -80,8 +83,9 @@ internal fun WatchTogetherDialog(
     onSendChat: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     var nickname by remember(state.nickname) { mutableStateOf(state.nickname) }
-    var roomCodeInput by remember { mutableStateOf(state.roomCode.orEmpty()) }
+    var roomCodeInput by remember { mutableStateOf(state.roomCode ?: initialCode.orEmpty()) }
     var chatInput by remember { mutableStateOf("") }
 
     Dialog(onDismissRequest = onDismiss) {
@@ -111,26 +115,26 @@ internal fun WatchTogetherDialog(
                     ) {
                         Icon(Icons.Rounded.Groups, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Text(
-                            text = "Кинотеатр вдвоём",
+                            text = uiStrings.getString(TextRes.string.aninya_watch_together),
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = Color.White,
                         )
                     }
                     IconButton(onClick = onDismiss) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Закрыть", tint = Color.White)
+                        Icon(Icons.Rounded.Close, contentDescription = uiStrings.getString(TextRes.string.aninya_close), tint = Color.White)
                     }
                 }
 
                 if (state.roomCode == null) {
                     Text(
-                        text = "Смотрите аниме синхронно с друзьями в родном 1080p + Anime4K: пауза, перемотка и реакции работают в реальном времени!",
+                        text = uiStrings.getString(TextRes.string.aninya_chat_and_playback_controls_are_encrypted_anyone),
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xBBFFFFFF),
                     )
                     OutlinedTextField(
                         value = nickname,
                         onValueChange = { nickname = it },
-                        label = { Text("Ваш ник") },
+                        label = { Text(uiStrings.getString(TextRes.string.aninya_your_nickname)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -138,7 +142,7 @@ internal fun WatchTogetherDialog(
                         onClick = { onCreateRoom(nickname) },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Создать новую комнату")
+                        Text(uiStrings.getString(TextRes.string.aninya_create_a_room))
                     }
                     HorizontalDivider(color = Color(0x22FFFFFF))
                     Row(
@@ -149,15 +153,15 @@ internal fun WatchTogetherDialog(
                         OutlinedTextField(
                             value = roomCodeInput,
                             onValueChange = { roomCodeInput = it.uppercase() },
-                            placeholder = { Text("Код: NYA-4821") },
+                            placeholder = { Text(uiStrings.getString(TextRes.string.aninya_room_code)) },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
                         FilledTonalButton(
                             onClick = { if (roomCodeInput.isNotBlank()) onJoinRoom(roomCodeInput, nickname) },
-                            enabled = roomCodeInput.isNotBlank(),
+                            enabled = WatchTogetherClient.isValidRoomCode(roomCodeInput),
                         ) {
-                            Text("Войти")
+                            Text(uiStrings.getString(TextRes.string.aninya_sign_in))
                         }
                     }
                 } else {
@@ -177,19 +181,19 @@ internal fun WatchTogetherDialog(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(
-                                    text = "Комната ${state.roomCode}",
+                                    text = uiStrings.getString(TextRes.string.aninya_room, state.roomCode),
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.primary,
                                 )
                                 Text(
-                                    text = if (state.isConnected) "● Онлайн (${state.peerCount})" else "Подключение...",
+                                    text = if (state.isConnected) uiStrings.getString(TextRes.string.aninya_online, state.peerCount) else uiStrings.getString(TextRes.string.aninya_connecting),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = if (state.isConnected) Color(0xFF4ADE80) else Color(0xFFFBBF24),
                                 )
                             }
                             if (state.peers.isNotEmpty()) {
                                 Text(
-                                    text = "Участники: ${state.peers.joinToString(", ")}",
+                                    text = uiStrings.getString(TextRes.string.aninya_participants, state.peers.joinToString(", ")),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color(0xBBFFFFFF),
                                 )
@@ -212,26 +216,26 @@ internal fun WatchTogetherDialog(
                                     voiceover = voiceover,
                                 )
                                 val msg = buildString {
-                                    append("Присоединяйся к просмотру в AniNya!\n")
+                                    append(uiStrings.getString(TextRes.string.aninya_join_me_on_aninya))
                                     if (!animeTitle.isNullOrBlank()) {
                                         append(animeTitle)
-                                        episodeNumber?.let { append(" • Серия $it") }
+                                        episodeNumber?.let { append(uiStrings.getString(TextRes.string.aninya_episode_786, it.episodeLabel())) }
                                         append("\n")
                                     }
-                                    append("Код комнаты: $code\n")
-                                    append("Ссылка: $link")
+                                    append(uiStrings.getString(TextRes.string.aninya_room_code_828, code))
+                                    append(uiStrings.getString(TextRes.string.aninya_link_829, link))
                                 }
                                 val share = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
                                     putExtra(Intent.EXTRA_TEXT, msg)
                                 }
-                                context.startActivity(Intent.createChooser(share, "Пригласить в комнату"))
+                                context.startActivity(Intent.createChooser(share, uiStrings.getString(TextRes.string.aninya_invite_to_room)))
                             },
                             modifier = Modifier.weight(1f),
                         ) {
                             Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Позвать")
+                            Text(uiStrings.getString(TextRes.string.aninya_invite))
                         }
                         FilledTonalButton(
                             onClick = onForceSyncNow,
@@ -239,7 +243,7 @@ internal fun WatchTogetherDialog(
                         ) {
                             Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Синк ко мне")
+                            Text(uiStrings.getString(TextRes.string.aninya_sync_to_me))
                         }
                     }
 
@@ -287,7 +291,7 @@ internal fun WatchTogetherDialog(
                         OutlinedTextField(
                             value = chatInput,
                             onValueChange = { chatInput = it },
-                            placeholder = { Text("Написать в чат...") },
+                            placeholder = { Text(uiStrings.getString(TextRes.string.aninya_message)) },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
@@ -299,7 +303,7 @@ internal fun WatchTogetherDialog(
                                 }
                             },
                         ) {
-                            Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Отправить", tint = MaterialTheme.colorScheme.primary)
+                            Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = uiStrings.getString(TextRes.string.aninya_send), tint = MaterialTheme.colorScheme.primary)
                         }
                     }
 
@@ -310,7 +314,7 @@ internal fun WatchTogetherDialog(
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Выйти из комнаты", color = Color(0xFFF87171))
+                        Text(uiStrings.getString(TextRes.string.aninya_leave_room), color = Color(0xFFF87171))
                     }
                 }
             }

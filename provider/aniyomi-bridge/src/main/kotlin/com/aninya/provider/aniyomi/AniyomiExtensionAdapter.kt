@@ -1,5 +1,7 @@
 package com.aninya.provider.aniyomi
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import com.aninya.core.common.AppError
 import com.aninya.core.common.AppResult
 import com.aninya.core.model.Episode
@@ -22,7 +24,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.Headers
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.roundToInt
+import com.aninya.core.model.episodeKey
+import com.aninya.core.model.episodeOrder
 
 /**
  * Изолированный адаптер: превращает любой загруженный Aniyomi `AnimeCatalogueSource`
@@ -39,7 +42,7 @@ class AniyomiExtensionAdapter(
     override val isBuiltIn: Boolean = false
 
     private data class CachedEpisodes(
-        val episodes: List<SEpisode>,
+        val episodes: List<Pair<Int, SEpisode>>,
         val cachedAtMs: Long,
     )
 
@@ -54,7 +57,7 @@ class AniyomiExtensionAdapter(
             hasOverriddenMethod(source.javaClass, "getHosterList", SEpisode::class.java, kotlin.coroutines.Continuation::class.java)
     }
 
-    override suspend fun search(query: String): AppResult<List<ProviderSearchHit>> = safeCall("поиска") {
+    override suspend fun search(query: String): AppResult<List<ProviderSearchHit>> = safeCall(appText(TextRes.string.aninya_search_845)) {
         val page = source.getSearchAnime(1, query, source.getFilterList())
         page.animes.map { anime ->
             ProviderSearchHit(
@@ -67,8 +70,8 @@ class AniyomiExtensionAdapter(
         }
     }
 
-    override suspend fun getVoiceovers(remoteIdOrUrl: String): AppResult<List<VoiceoverOption>> = safeCall("списка озвучек") {
-        val indexed = indexEpisodes(fetchRawEpisodes(remoteIdOrUrl))
+    override suspend fun getVoiceovers(remoteIdOrUrl: String): AppResult<List<VoiceoverOption>> = safeCall(appText(TextRes.string.aninya_dub_list)) {
+        val indexed = fetchEpisodes(remoteIdOrUrl)
         val grouped = indexed.groupBy { (_, ep) ->
             val rawLabel = ep.scanlator?.takeIf { it.isNotBlank() } ?: source.name
             VoiceoverExtractor.normalizeStudio(rawLabel)
@@ -101,14 +104,13 @@ class AniyomiExtensionAdapter(
         animeId: String,
         remoteIdOrUrl: String,
         voiceover: String?,
-    ): AppResult<List<Episode>> = safeCall("списка серий") {
-        val indexed = indexEpisodes(fetchRawEpisodes(remoteIdOrUrl))
+    ): AppResult<List<Episode>> = safeCall(appText(TextRes.string.aninya_episode_list)) {
+        val indexed = fetchEpisodes(remoteIdOrUrl)
         val filtered = if (!voiceover.isNullOrBlank()) {
-            val matching = indexed.filter { (_, ep) ->
+            indexed.filter { (_, ep) ->
                 val raw = ep.scanlator?.takeIf { it.isNotBlank() } ?: source.name
                 VoiceoverExtractor.normalizeStudio(raw).equals(voiceover, ignoreCase = true)
             }
-            matching.ifEmpty { indexed }
         } else {
             indexed
         }
@@ -123,7 +125,7 @@ class AniyomiExtensionAdapter(
                 )
             }
             .distinctBy { it.number }
-            .sortedBy { it.number }
+            .sortedBy { it.number.episodeOrder() }
     }
 
     @Suppress("DEPRECATION")
@@ -131,33 +133,32 @@ class AniyomiExtensionAdapter(
         remoteIdOrUrl: String,
         episodeNumber: Int,
         voiceover: String?,
-    ): AppResult<List<VideoStream>> = safeCall("видеопотоков") {
-        val indexed = indexEpisodes(fetchRawEpisodes(remoteIdOrUrl))
+    ): AppResult<List<VideoStream>> = safeCall(appText(TextRes.string.aninya_video_streams)) {
+        val indexed = fetchEpisodes(remoteIdOrUrl)
         val matchingEpisodes = indexed
             .filter { (epNum, _) -> epNum == episodeNumber }
             .map { it.second }
 
         val targetEpisode = matchingEpisodes.firstOrNull { ep ->
             voiceover.isNullOrBlank() ||
-                VoiceoverExtractor.normalizeStudio(ep.scanlator ?: source.name).equals(voiceover, ignoreCase = true)
-        } ?: matchingEpisodes.firstOrNull()
-            ?: return@safeCall emptyList()
+                VoiceoverExtractor.normalizeStudio(ep.scanlator?.takeIf { it.isNotBlank() } ?: source.name).equals(voiceover, ignoreCase = true)
+        } ?: return@safeCall emptyList()
 
         // Избегаем лишних HTTP-запросов: сначала вызываем тот API (hosters vs videoList), который реально переопределён.
         val effectiveHosters: List<Hoster> = if (usesHosterList) {
-            val hosters = runCatching { source.getHosterList(targetEpisode) }.getOrDefault(emptyList())
+            val hosters = extensionCall { source.getHosterList(targetEpisode) }.getOrDefault(emptyList())
             if (hosters.isNotEmpty()) {
                 hosters
             } else {
-                val direct = runCatching { source.getVideoList(targetEpisode) }.getOrDefault(emptyList())
+                val direct = extensionCall { source.getVideoList(targetEpisode) }.getOrDefault(emptyList())
                 if (direct.isNotEmpty()) with(Hoster) { direct.toHosterList() } else emptyList()
             }
         } else {
-            val direct = runCatching { source.getVideoList(targetEpisode) }.getOrDefault(emptyList())
+            val direct = extensionCall { source.getVideoList(targetEpisode) }.getOrDefault(emptyList())
             if (direct.isNotEmpty()) {
                 with(Hoster) { direct.toHosterList() }
             } else {
-                runCatching { source.getHosterList(targetEpisode) }.getOrDefault(emptyList())
+                extensionCall { source.getHosterList(targetEpisode) }.getOrDefault(emptyList())
             }
         }
 
@@ -165,14 +166,14 @@ class AniyomiExtensionAdapter(
         val rankedStreams = mutableListOf<Pair<Boolean, VideoStream>>()
 
         for (hoster in effectiveHosters) {
-            val videos = runCatching { source.getVideoList(hoster) }.getOrDefault(emptyList())
+            val videos = extensionCall { source.getVideoList(hoster) }.getOrDefault(emptyList())
             for (video in videos) {
                 var resolved = video
                 val hs = httpSource
                 if (hs != null && (!resolved.initialized || resolved.videoUrl.isBlank())) {
-                    resolved = runCatching { hs.resolveVideo(resolved) }.getOrNull() ?: resolved
+                    resolved = extensionCall { hs.resolveVideo(resolved) }.getOrNull() ?: resolved
                     if (resolved.videoUrl.isBlank() && resolved.url.isNotBlank()) {
-                        val fetchedUrl = runCatching { hs.getVideoUrl(resolved) }.getOrNull()
+                        val fetchedUrl = extensionCall { hs.getVideoUrl(resolved) }.getOrNull()
                         if (!fetchedUrl.isNullOrBlank()) {
                             resolved = resolved.copy(videoUrl = fetchedUrl, initialized = true)
                         }
@@ -181,13 +182,9 @@ class AniyomiExtensionAdapter(
                 val finalUrl = normalizeUrl(resolved.videoUrl) ?: continue
                 val mergedHeaders = mergeHeadersCaseInsensitive(sourceHeaders, headersToCleanMap(resolved.headers))
 
-                val rawLabel = listOfNotNull(
-                    hoster.hosterName.takeIf { it.isNotBlank() && it != Hoster.NO_HOSTER_LIST },
-                    resolved.videoTitle.takeIf { it.isNotBlank() },
-                    targetEpisode.scanlator?.takeIf { it.isNotBlank() },
-                ).joinToString(" • ")
-
-                val detectedStudio = VoiceoverExtractor.normalizeStudio(rawLabel.ifBlank { source.name })
+                val detectedStudio = VoiceoverExtractor.normalizeStudio(
+                    targetEpisode.scanlator?.takeIf { it.isNotBlank() } ?: source.name,
+                )
                 val quality = extractQuality(resolved.videoTitle, resolved.resolution)
 
                 val stream = VideoStream(
@@ -226,7 +223,10 @@ class AniyomiExtensionAdapter(
             .map { it.second }
     }
 
-    private suspend fun fetchRawEpisodes(remoteIdOrUrl: String): List<SEpisode> {
+    private inline fun <T> extensionCall(block: () -> T): Result<T> =
+        runCatching(block).onFailure { if (it is CancellationException) throw it }
+
+    private suspend fun fetchEpisodes(remoteIdOrUrl: String): List<Pair<Int, SEpisode>> {
         val now = System.currentTimeMillis()
         cachedEpisodesByRemote[remoteIdOrUrl]?.let { entry ->
             if (now - entry.cachedAtMs <= EPISODE_CACHE_TTL_MS) {
@@ -236,18 +236,32 @@ class AniyomiExtensionAdapter(
         }
 
         val sAnime = SAnime.create().apply { url = remoteIdOrUrl }
-        var eps = runCatching { source.getEpisodeList(sAnime) }.getOrDefault(emptyList())
-        // Поддержка v16 multi-season расширений (FetchType.Seasons / getSeasonList).
-        if (eps.isEmpty() || sAnime.fetch_type == FetchType.Seasons) {
-            val seasons = runCatching { source.getSeasonList(sAnime) }.getOrDefault(emptyList())
-            if (seasons.isNotEmpty()) {
-                val combined = mutableListOf<SEpisode>()
-                for (season in seasons.take(6)) {
-                    val seasonEps = runCatching { source.getEpisodeList(season) }.getOrDefault(emptyList())
-                    combined += seasonEps
+        val raw = extensionCall { source.getEpisodeList(sAnime) }.getOrDefault(emptyList())
+        val seasons = if (raw.isEmpty() || sAnime.fetch_type == FetchType.Seasons) {
+            extensionCall { source.getSeasonList(sAnime) }.getOrDefault(emptyList())
+        } else emptyList()
+        val eps = if (seasons.isEmpty()) {
+            indexEpisodes(raw)
+        } else {
+            // Do not renumber later seasons when a preceding season fails to load.
+            val ordered = if (seasons.all { it.season_number >= 0 }) seasons.sortedBy { it.season_number } else seasons
+            val combined = mutableListOf<Pair<Int, SEpisode>>()
+            var lastRegular = 0
+            for (season in ordered) {
+                val indexed = indexEpisodes(source.getEpisodeList(season))
+                val first = indexed.firstOrNull { it.first > 0 }?.first
+                val offset = if (first == null || first <= lastRegular) lastRegular else 0
+                for ((number, episode) in indexed) {
+                    val key = when {
+                        number == 0 && lastRegular > 0 -> -lastRegular * 1000
+                        number < 0 -> number - offset * 1000
+                        else -> number + offset
+                    }
+                    combined += key to episode
                 }
-                if (combined.isNotEmpty()) eps = combined
+                lastRegular = maxOf(lastRegular, combined.maxOfOrNull { it.first } ?: 0)
             }
+            combined.ifEmpty { indexEpisodes(raw) }
         }
 
         if (eps.isNotEmpty()) {
@@ -327,7 +341,7 @@ class AniyomiExtensionAdapter(
     private fun hasOverriddenMethod(clazz: Class<*>, methodName: String, vararg params: Class<*>): Boolean {
         return runCatching {
             var current: Class<*>? = clazz
-            while (current != null && current != AnimeHttpSource::class.java && current != Object::class.java) {
+            while (current != null && current != AnimeHttpSource::class.java && current != Any::class.java) {
                 val found = runCatching { current.getDeclaredMethod(methodName, *params) }.isSuccess
                 if (found) return true
                 current = current.superclass
@@ -354,7 +368,7 @@ class AniyomiExtensionAdapter(
             AppResult.Error(
                 AppError.ProviderUnavailable(
                     providerId = id,
-                    message = "Ошибка $operation в расширении ${source.name}: ${err.message ?: err.javaClass.simpleName}",
+                    message = appText(TextRes.string.aninya_error_in_extension, operation, source.name, err.message ?: err.javaClass.simpleName),
                     cause = err,
                 ),
             )
@@ -366,6 +380,10 @@ class AniyomiExtensionAdapter(
         private const val EPISODE_CACHE_TTL_MS = 5 * 60_000L
         private const val MAX_CACHE_ENTRIES = 50
 
+        private val FRACTIONAL_EP_REGEX = Regex(
+            """(?:(?:серия|эпизод|episode|ep\.?|сер\.?|#)\s*|s\d+\s*e)(\d+[.,]\d{1,3})\b""",
+            RegexOption.IGNORE_CASE,
+        )
         private val EXPLICIT_EP_REGEX = Regex(
             """(?:(?:серия|эпизод|episode|ep\.?|сер\.?|#)\s*|s\d+\s*e)(\d+)""",
             RegexOption.IGNORE_CASE,
@@ -386,7 +404,9 @@ class AniyomiExtensionAdapter(
         }
 
         internal fun extractEpisodeNumber(ep: SEpisode, fallback: Int): Int {
-            if (ep.episode_number >= 0f) return ep.episode_number.roundToInt().coerceAtLeast(0)
+            if (ep.episode_number >= 0f) return episodeKey(ep.episode_number.toDouble())
+            FRACTIONAL_EP_REGEX.find(ep.name)?.groupValues?.get(1)?.replace(',', '.')?.toDoubleOrNull()
+                ?.let { return episodeKey(it) }
             val fromName = extractEpisodeNumberFromName(ep.name)
             return (fromName ?: fallback).coerceAtLeast(0)
         }

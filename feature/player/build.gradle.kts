@@ -21,6 +21,8 @@ dependencies {
     implementation(projects.core.database)
     implementation(projects.core.network)
     implementation(libs.okhttp)
+    testImplementation(libs.junit4)
+    testImplementation(libs.kotlinx.coroutines.test)
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

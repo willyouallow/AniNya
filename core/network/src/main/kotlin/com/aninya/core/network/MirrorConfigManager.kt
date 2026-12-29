@@ -1,5 +1,7 @@
 package com.aninya.core.network
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import com.aninya.core.common.AppError
 import com.aninya.core.common.AppResult
 import com.aninya.core.common.IoDispatcher
@@ -43,7 +45,7 @@ class MirrorConfigManager @Inject constructor(
 
     suspend fun refreshFromRemote(remoteUrl: String): AppResult<MirrorConfig> = withContext(ioDispatcher) {
         if (remoteUrl.isBlank()) {
-            return@withContext AppResult.Error(AppError.Network("URL удалённого конфига зеркал не задан"))
+            return@withContext AppResult.Error(AppError.Network(appText(TextRes.string.aninya_no_remote_mirror_configuration_url)))
         }
         try {
             val request = Request.Builder()
@@ -52,18 +54,20 @@ class MirrorConfigManager @Inject constructor(
                 .build()
             okHttpClient.newCall(request).awaitResponse().use { response ->
                 if (!response.isSuccessful) {
-                    return@withContext AppResult.Error(AppError.Network("HTTP ${response.code} при загрузке зеркал"))
+                    return@withContext AppResult.Error(AppError.Network(appText(TextRes.string.aninya_http_while_loading_mirrors, response.code)))
                 }
                 val body = response.body.string()
                 val parsed = json.decodeFromString<MirrorConfig>(body)
                     .copy(remoteConfigUrl = remoteUrl.trim(), updatedAt = System.currentTimeMillis())
-                settingsRepository.setMirrorConfig(parsed)
+                if (!settingsRepository.setMirrorConfig(parsed)) {
+                    return@withContext AppResult.Error(AppError.Unknown(appText(TextRes.string.network_save_failed)))
+                }
                 AppResult.Success(parsed)
             }
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
-            AppResult.Error(AppError.Network(e.message ?: "Ошибка обновления зеркал", e))
+            AppResult.Error(AppError.Network(e.message ?: appText(TextRes.string.aninya_could_not_update_mirrors), e))
         }
     }
 
@@ -75,7 +79,7 @@ class MirrorConfigManager @Inject constructor(
         val targets = buildList {
             add("AniLiberty API" to "${mirrors.anilibertyBaseUrl.trimEnd('/')}/anime/releases/latest?limit=1")
             mirrors.shikimoriMirrors.forEachIndexed { idx, base ->
-                val label = if (idx == 0) "Shikimori (основной)" else "Shikimori (зеркало)"
+                val label = if (idx == 0) appText(TextRes.string.aninya_shikimori_primary) else appText(TextRes.string.aninya_shikimori_mirror)
                 add(label to "${base.trimEnd('/')}/api/animes?limit=1")
             }
             add("AniList GraphQL" to mirrors.anilistGraphQlUrl)
@@ -107,7 +111,7 @@ class MirrorConfigManager @Inject constructor(
                     if (!accepted) {
                         err = when (resp.code) {
                             403 -> "HTTP 403 (WAF/Cloudflare)"
-                            451 -> "HTTP 451 (блокировка)"
+                            451 -> appText(TextRes.string.aninya_http_451_unavailable)
                             else -> "HTTP ${resp.code}"
                         }
                     }

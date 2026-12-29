@@ -1,5 +1,8 @@
 package com.aninya.feature.player
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
+import com.aninya.core.model.episodeLabel
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
@@ -48,15 +51,17 @@ import java.io.File
 import java.io.FileOutputStream
 
 enum class SleepTimerOption(
-    val label: String,
+    private val labelRes: Int,
     val minutes: Int?,
 ) {
-    OFF("Выкл", null),
-    END_OF_EPISODE("После серии", null),
-    MIN_15("15 мин", 15),
-    MIN_30("30 мин", 30),
-    MIN_45("45 мин", 45),
-    MIN_60("60 мин", 60),
+    OFF(TextRes.string.aninya_off, null),
+    END_OF_EPISODE(TextRes.string.aninya_after_this_episode, null),
+    MIN_15(TextRes.string.aninya_15_min, 15),
+    MIN_30(TextRes.string.aninya_30_min, 30),
+    MIN_45(TextRes.string.aninya_45_min, 45),
+    MIN_60(TextRes.string.aninya_60_min, 60);
+
+    val label: String get() = appText(labelRes)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -67,6 +72,7 @@ internal fun SleepTimerDialog(
     onSelect: (SleepTimerOption) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(24.dp),
@@ -89,23 +95,23 @@ internal fun SleepTimerDialog(
                     ) {
                         Icon(Icons.Rounded.Bedtime, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Text(
-                            text = "Таймер сна",
+                            text = uiStrings.getString(TextRes.string.aninya_sleep_timer),
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = Color.White,
                         )
                     }
                     IconButton(onClick = onDismiss) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Закрыть", tint = Color.White)
+                        Icon(Icons.Rounded.Close, contentDescription = uiStrings.getString(TextRes.string.aninya_close), tint = Color.White)
                     }
                 }
 
                 if (selected != SleepTimerOption.OFF) {
                     val statusText = when {
-                        selected == SleepTimerOption.END_OF_EPISODE -> "Поставит на паузу в конце текущей серии"
+                        selected == SleepTimerOption.END_OF_EPISODE -> uiStrings.getString(TextRes.string.aninya_pause_when_the_current_episode_ends)
                         remainingSec != null -> {
                             val m = remainingSec / 60
                             val s = remainingSec % 60
-                            "Осталось: %02d:%02d".format(m, s)
+                            uiStrings.getString(TextRes.string.aninya_remaining_02d_02d).format(m, s)
                         }
                         else -> ""
                     }
@@ -144,6 +150,7 @@ internal fun ScreenshotCaptureDialog(
     onCaptureWithSubtitles: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(24.dp),
@@ -166,18 +173,18 @@ internal fun ScreenshotCaptureDialog(
                     ) {
                         Icon(Icons.Rounded.CameraAlt, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Text(
-                            text = "Скриншот кадра (libmpv)",
+                            text = uiStrings.getString(TextRes.string.aninya_frame_capture_libmpv),
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = Color.White,
                         )
                     }
                     IconButton(onClick = onDismiss) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Закрыть", tint = Color.White)
+                        Icon(Icons.Rounded.Close, contentDescription = uiStrings.getString(TextRes.string.aninya_close), tint = Color.White)
                     }
                 }
 
                 Text(
-                    text = "Делает чистый кадр исходного видео без кнопок и интерфейса — сохраняется в Pictures/AniNya.",
+                    text = uiStrings.getString(TextRes.string.aninya_save_a_video_frame_without_player_controls),
                     style = MaterialTheme.typography.bodySmall,
                     color = Color(0xBBFFFFFF),
                 )
@@ -191,7 +198,7 @@ internal fun ScreenshotCaptureDialog(
                 ) {
                     Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Чистый кадр (на обои)")
+                    Text(uiStrings.getString(TextRes.string.aninya_frame_without_subtitles))
                 }
                 FilledTonalButton(
                     onClick = {
@@ -202,7 +209,7 @@ internal fun ScreenshotCaptureDialog(
                 ) {
                     Icon(Icons.Rounded.Subtitles, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Кадр с субтитрами (цитата / мем)")
+                    Text(uiStrings.getString(TextRes.string.aninya_frame_with_subtitles))
                 }
             }
         }
@@ -216,6 +223,7 @@ internal fun PlayerEpisodesDialog(
     onSelectEpisode: (Episode) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(24.dp),
@@ -235,12 +243,12 @@ internal fun PlayerEpisodesDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "Выбор серии (${episodes.size})",
+                        text = uiStrings.getString(TextRes.string.aninya_choose_episode, episodes.size),
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = Color.White,
                     )
                     IconButton(onClick = onDismiss) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Закрыть", tint = Color.White)
+                        Icon(Icons.Rounded.Close, contentDescription = uiStrings.getString(TextRes.string.aninya_close), tint = Color.White)
                     }
                 }
 
@@ -261,7 +269,7 @@ internal fun PlayerEpisodesDialog(
                             color = if (isCurrent) MaterialTheme.colorScheme.primary else Color(0x28FFFFFF),
                         ) {
                             Text(
-                                text = ep.number.toString(),
+                                text = ep.number.episodeLabel(),
                                 color = if (isCurrent) MaterialTheme.colorScheme.onPrimary else Color.White,
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                                 modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp),

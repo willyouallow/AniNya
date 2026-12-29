@@ -1,9 +1,15 @@
 package com.aninya.data.skip
 
-enum class SkipSegmentType(val labelRu: String, val skipActionRu: String) {
-    OPENING("Опенинг", "Пропустить опенинг"),
-    ENDING("Эндинг", "Пропустить эндинг"),
-    RECAP("Рекап", "Пропустить рекап"),
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
+enum class SkipSegmentType(private val labelRuRes: Int, private val skipActionRuRes: Int) {
+    OPENING(TextRes.string.aninya_opening, TextRes.string.aninya_skip_opening),
+    ENDING(TextRes.string.aninya_ending, TextRes.string.aninya_skip_ending),
+    RECAP(TextRes.string.aninya_recap, TextRes.string.aninya_skip_recap);
+
+    val labelRu: String get() = appText(labelRuRes)
+
+    val skipActionRu: String get() = appText(skipActionRuRes)
 }
 
 enum class SkipSource(val displayName: String) {

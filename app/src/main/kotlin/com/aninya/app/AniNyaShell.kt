@@ -1,5 +1,7 @@
 package com.aninya.app
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -94,6 +96,7 @@ private data class PlayerRoute(
     val providerId: String = "aniliberty",
     val voiceover: String? = null,
     val roomCode: String? = null,
+    val offlineQuality: String? = null,
 )
 
 @Serializable
@@ -124,13 +127,15 @@ private data class TraceSearchRoute(val initialImageUri: String? = null)
 private data object MoodSwiperRoute
 
 private enum class TopDestination(
-    val label: String,
+    private val labelRes: Int,
     val icon: ImageVector,
 ) {
-    HOME("Главная", Icons.Rounded.Home),
-    CATALOG("Каталог", Icons.Rounded.Explore),
-    LIBRARY("Списки", Icons.Rounded.Bookmark),
-    MORE("Ещё", Icons.Rounded.Menu),
+    HOME(TextRes.string.aninya_home, Icons.Rounded.Home),
+    CATALOG(TextRes.string.aninya_catalog, Icons.Rounded.Explore),
+    LIBRARY(TextRes.string.aninya_library, Icons.Rounded.Bookmark),
+    MORE(TextRes.string.aninya_more, Icons.Rounded.Menu);
+
+    val label: String get() = appText(labelRes)
 }
 
 @Composable
@@ -306,6 +311,7 @@ fun AniNyaShell(
                 providerId = route.providerId,
                 voiceover = route.voiceover,
                 initialRoomCode = route.roomCode,
+                offlineQuality = route.offlineQuality,
                 onBack = { navController.popBackStack() },
                 isInPictureInPicture = isInPictureInPicture,
                 onRegisterUserLeaveHint = onRegisterUserLeaveHint,
@@ -343,8 +349,8 @@ fun AniNyaShell(
         composable<DownloadsRoute> {
             DownloadsScreen(
                 onBack = { navController.popBackStack() },
-                onPlayOffline = { id, ep, providerId, voiceover ->
-                    navController.navigate(PlayerRoute(id, ep, providerId, voiceover))
+                onPlayOffline = { id, ep, providerId, voiceover, quality ->
+                    navController.navigate(PlayerRoute(id, ep, providerId, voiceover, offlineQuality = quality))
                 },
             )
         }
@@ -410,6 +416,7 @@ private fun MainTabsScaffold(
     onOpenNetworkSettings: () -> Unit,
     onOpenAboutUpdates: () -> Unit,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     var currentTab by rememberSaveable { mutableStateOf(TopDestination.HOME) }
     var searchFocusRequestId by rememberSaveable { mutableIntStateOf(0) }
     var openScheduleRequestId by rememberSaveable { mutableIntStateOf(0) }
@@ -463,7 +470,7 @@ private fun MainTabsScaffold(
                             },
                             modifier = Modifier.size(38.dp),
                         ) {
-                            Icon(Icons.Rounded.Search, contentDescription = "Быстрый поиск")
+                            Icon(Icons.Rounded.Search, contentDescription = uiStrings.getString(TextRes.string.aninya_quick_search))
                         }
                     }
                     NetworkShieldBadge(
@@ -536,6 +543,7 @@ private fun MoreHubTab(
     onOpenNetworkSettings: () -> Unit,
     onOpenAboutUpdates: () -> Unit,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     val profile = state.profileSummary
     val prefs = state.userPreferences
 
@@ -570,7 +578,7 @@ private fun MoreHubTab(
                         if (!avatarUrl.isNullOrBlank()) {
                             AsyncImage(
                                 model = avatarUrl,
-                                contentDescription = displayName ?: "Профиль",
+                                contentDescription = displayName ?: uiStrings.getString(TextRes.string.aninya_profile),
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),
                             )
@@ -587,15 +595,15 @@ private fun MoreHubTab(
                         verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         Text(
-                            text = profile.displayName ?: "Профиль и статистика",
+                            text = profile.displayName ?: uiStrings.getString(TextRes.string.aninya_profile_and_statistics),
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         )
                         val hours = (profile.totalEpisodes * 24L) / 60L
                         Text(
                             text = if (profile.totalTitles > 0) {
-                                "${profile.totalTitles} тайтлов · ${profile.totalEpisodes} сер. · ~$hours ч. · Паспорт и история"
+                                uiStrings.getString(TextRes.string.aninya_titles_episodes_h_passport_and_history, profile.totalTitles, profile.totalEpisodes, hours)
                             } else {
-                                "Статистика, аниме-паспорт и история просмотров"
+                                uiStrings.getString(TextRes.string.aninya_statistics_anime_passport_and_watch_history)
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -610,31 +618,33 @@ private fun MoreHubTab(
             }
         }
 
+        item(key = "local_profiles") { LocalProfilePicker() }
+
         item(key = "group_content") {
             SettingsGroupCard {
                 SettingsRowItem(
                     icon = Icons.Rounded.DownloadDone,
-                    title = "Загрузки и уведомления",
-                    subtitle = "Офлайн-серии, автозагрузка следующих серий и пуши по студии",
+                    title = uiStrings.getString(TextRes.string.aninya_downloads_and_notifications),
+                    subtitle = uiStrings.getString(TextRes.string.aninya_offline_episodes_smart_downloads_and_studio_notifications),
                     onClick = onOpenDownloads,
                 )
                 SettingsRowItem(
                     icon = Icons.Rounded.CloudSync,
-                    title = "Трекеры, импорт и бекапы",
+                    title = uiStrings.getString(TextRes.string.aninya_trackers_imports_and_backups),
                     subtitle = if (profile.connectedTrackersSummary != null) {
-                        "${profile.connectedTrackersSummary} · Anixart и WebDAV"
+                        uiStrings.getString(TextRes.string.aninya_anixart_and_webdav, profile.connectedTrackersSummary)
                     } else {
-                        "Вход в Shikimori / AniList / MAL в 2 клика, импорт и бекапы"
+                        uiStrings.getString(TextRes.string.aninya_connect_shikimori_anilist_or_mal_import_lists)
                     },
                     onClick = onOpenSyncBackup,
                 )
                 SettingsRowItem(
                     icon = Icons.Rounded.Extension,
-                    title = if (BuildConfig.HAS_EXTENSIONS) "Расширения и озвучки" else "Приоритет студий озвучки",
+                    title = if (BuildConfig.HAS_EXTENSIONS) uiStrings.getString(TextRes.string.aninya_extensions_and_dubs) else uiStrings.getString(TextRes.string.aninya_preferred_studios),
                     subtitle = if (BuildConfig.HAS_EXTENSIONS) {
-                        "Репозитории Aniyomi (index.min.json) и приоритет студий"
+                        uiStrings.getString(TextRes.string.aninya_aniyomi_repositories_index_min_json_and_studio)
                     } else {
-                        "Настройка приоритета любимых студий озвучки"
+                        uiStrings.getString(TextRes.string.aninya_choose_your_preferred_dubbing_studios)
                     },
                     onClick = onOpenExtensions,
                 )
@@ -645,19 +655,19 @@ private fun MoreHubTab(
             SettingsGroupCard {
                 SettingsRowItem(
                     icon = Icons.Rounded.Palette,
-                    title = "Оформление и плеер",
-                    subtitle = "OLED-тема, цвета постера, Anime4K (${prefs.anime4kPreset.badge}), автопропуск OP/ED",
+                    title = uiStrings.getString(TextRes.string.aninya_appearance_and_player),
+                    subtitle = uiStrings.getString(TextRes.string.aninya_oled_theme_poster_colors_anime4k_automatic_intro, prefs.anime4kPreset.badge),
                     onClick = onOpenAppearancePlayer,
                 )
                 SettingsRowItem(
                     icon = Icons.Rounded.Shield,
-                    title = "Сеть и обход блокировок",
-                    subtitle = "Текущий режим: $shieldLabel · DoH, прокси и проверка зеркал",
+                    title = uiStrings.getString(TextRes.string.aninya_network_settings),
+                    subtitle = uiStrings.getString(TextRes.string.aninya_current_mode_doh_proxy_and_mirror_checks, shieldLabel),
                     onClick = onOpenNetworkSettings,
                 )
                 SettingsRowItem(
                     icon = Icons.Rounded.Info,
-                    title = "Обновления и о приложении",
+                    title = uiStrings.getString(TextRes.string.aninya_updates_and_about),
                     subtitle = "AniNya v${BuildConfig.VERSION_NAME} (${if (BuildConfig.HAS_EXTENSIONS) "full" else "store"}) · GPL-3.0",
                     onClick = onOpenAboutUpdates,
                 )

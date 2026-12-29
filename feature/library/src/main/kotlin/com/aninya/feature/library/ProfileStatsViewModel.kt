@@ -1,9 +1,10 @@
 package com.aninya.feature.library
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aninya.core.common.AppResult
-import com.aninya.core.database.dao.AnimeDao
 import com.aninya.core.database.dao.EpisodeProgressDao
 import com.aninya.core.database.dao.LibraryDao
 import com.aninya.core.model.WatchStatus
@@ -15,6 +16,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -41,7 +46,7 @@ data class WatchHistoryItemUi(
 
 data class ProfileStatsUiState(
     val account: ShikimoriAccount? = null,
-    val displayName: String = "Локальный профиль",
+    val displayName: String = appText(TextRes.string.aninya_local_profile),
     val avatarUrl: String? = null,
     val connectedTrackersLabel: String? = null,
     val hasAnyConnectedTracker: Boolean = false,
@@ -52,19 +57,19 @@ data class ProfileStatsUiState(
     val totalTitles: Int = 0,
     val totalEpisodesWatched: Int = 0,
     val estimatedMinutesWatched: Long = 0L,
+    val repeats: Int = 0,
     val averageScore: Float? = null,
     val scoredCount: Int = 0,
     val countsByStatus: Map<WatchStatus, Int> = emptyMap(),
     val topGenres: List<GenreStatUi> = emptyList(),
     val topPosters: List<PassportPosterItem> = emptyList(),
-    val archetype: ViewerArchetype = ViewerArchetype("🌸", "Путешественник AniNya", "История просмотров только начинается"),
+    val archetype: ViewerArchetype = ViewerArchetype("🌸", appText(TextRes.string.aninya_aninya_explorer), appText(TextRes.string.aninya_your_watch_history_is_just_beginning)),
     val watchHistory: List<WatchHistoryItemUi> = emptyList(),
 )
 
 @HiltViewModel
 class ProfileStatsViewModel @Inject constructor(
     private val libraryDao: LibraryDao,
-    private val animeDao: AnimeDao,
     private val episodeProgressDao: EpisodeProgressDao,
     private val shikimoriSyncRepository: ShikimoriSyncRepository,
     private val multiTrackerSyncCoordinator: MultiTrackerSyncCoordinator,
@@ -86,7 +91,7 @@ class ProfileStatsViewModel @Inject constructor(
             if (al != null) add("AniList")
             if (mal != null) add("MAL")
         }
-        val name = shiki?.nickname ?: al?.username ?: mal?.username ?: "Локальный профиль"
+        val name = shiki?.nickname ?: al?.username ?: mal?.username ?: appText(TextRes.string.aninya_local_profile)
         val avatar = shiki?.avatarUrl ?: al?.avatarUrl ?: mal?.avatarUrl
         TrackerIdentity(
             shiki = shiki,
@@ -107,43 +112,33 @@ class ProfileStatsViewModel @Inject constructor(
         AccountMeta(identity, pending, syncing, generating, msg)
     }
 
-    val uiState: StateFlow<ProfileStatsUiState> = combine(
-        libraryDao.observeAll(),
-        episodeProgressDao.observeWatchHistory(limit = 40),
-        accountFlow,
-    ) { entries, historyRows, accMeta ->
+    private val librarySummary = libraryDao.observeLibraryStats().distinctUntilChanged().map { entries ->
         val countsByStatus = WatchStatus.entries.associateWith { st ->
             entries.count { it.status == st }
         }
-        val totalEpisodes = entries.sumOf { it.watchedEpisodesCount.coerceAtLeast(0) }
         val scored = entries.filter { it.score > 0 }
         val avgScore = if (scored.isNotEmpty()) {
             scored.map { it.score }.average().toFloat()
         } else null
 
-        val animeById = entries.map { it.animeId }
-            .distinct()
-            .chunked(400)
-            .flatMap { animeDao.getByIds(it) }
-            .associateBy { it.id }
-
         val genreFreq = LinkedHashMap<String, Int>()
         val posterCandidates = mutableListOf<Triple<Int, Long, PassportPosterItem>>()
         for (entry in entries) {
-            val cached = animeById[entry.animeId] ?: continue
-            val genres = runCatching { json.decodeFromString<List<String>>(cached.genresJson) }.getOrDefault(emptyList())
-            for (g in genres) {
+            val rawGenres = entry.genresJson ?: continue
+            val genres = runCatching { json.decodeFromString<List<String>>(rawGenres) }.getOrDefault(emptyList())
+            for (g in genres.distinct()) {
                 if (g.isNotBlank()) {
                     genreFreq[g] = (genreFreq[g] ?: 0) + 1
                 }
             }
-            if (!cached.posterUrl.isNullOrBlank()) {
+            val poster = entry.posterUrl
+            if (!poster.isNullOrBlank()) {
                 posterCandidates += Triple(
                     entry.score,
                     entry.updatedAt,
                     PassportPosterItem(
-                        title = cached.titleRu,
-                        posterUrl = cached.posterUrl,
+                        title = entry.titleRu ?: continue,
+                        posterUrl = poster,
                         score = entry.score,
                     ),
                 )
@@ -161,14 +156,11 @@ class ProfileStatsViewModel @Inject constructor(
             .take(3)
             .map { it.third }
 
-        val archetype = AnimePassportGenerator.computeArchetype(
-            totalEpisodes = totalEpisodes,
-            averageScore = avgScore,
-            topGenre = topGenres.firstOrNull()?.genre,
-            countsByStatus = countsByStatus,
-        )
+        LibrarySummary(entries.size, avgScore, scored.size, countsByStatus, topGenres, topPosters)
+    }.flowOn(Dispatchers.Default)
 
-        val history = historyRows.map { row ->
+    private val recentHistory = episodeProgressDao.observeWatchHistory(limit = 40).map { historyRows ->
+        historyRows.map { row ->
             WatchHistoryItemUi(
                 animeId = row.anime.id,
                 titleRu = row.anime.titleRu,
@@ -182,7 +174,21 @@ class ProfileStatsViewModel @Inject constructor(
                 watchedAt = row.progress.watchedAt,
             )
         }
+    }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
+    val uiState: StateFlow<ProfileStatsUiState> = combine(
+        librarySummary,
+        recentHistory,
+        accountFlow,
+        episodeProgressDao.observeViewingTotals().distinctUntilChanged(),
+    ) { summary, history, accMeta, totals ->
+        val totalEpisodes = totals.episodes.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+        val archetype = AnimePassportGenerator.computeArchetype(
+            totalEpisodes = totalEpisodes,
+            averageScore = summary.averageScore,
+            topGenre = summary.topGenres.firstOrNull()?.genre,
+            countsByStatus = summary.countsByStatus,
+        )
         ProfileStatsUiState(
             account = accMeta.identity.shiki,
             displayName = accMeta.identity.displayName,
@@ -193,14 +199,15 @@ class ProfileStatsViewModel @Inject constructor(
             isSyncing = accMeta.syncing,
             isGeneratingPassport = accMeta.generating,
             statusMessage = accMeta.message,
-            totalTitles = entries.size,
+            totalTitles = summary.titles,
             totalEpisodesWatched = totalEpisodes,
-            estimatedMinutesWatched = totalEpisodes * 24L,
-            averageScore = avgScore,
-            scoredCount = scored.size,
-            countsByStatus = countsByStatus,
-            topGenres = topGenres,
-            topPosters = topPosters,
+            estimatedMinutesWatched = totals.minutes,
+            repeats = totals.repeats.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
+            averageScore = summary.averageScore,
+            scoredCount = summary.scored,
+            countsByStatus = summary.countsByStatus,
+            topGenres = summary.topGenres,
+            topPosters = summary.topPosters,
             archetype = archetype,
             watchHistory = history,
         )
@@ -218,7 +225,7 @@ class ProfileStatsViewModel @Inject constructor(
             try {
                 val results = multiTrackerSyncCoordinator.syncAllConnected()
                 statusMessage.value = if (results.isEmpty()) {
-                    "Нет подключённых трекеров"
+                    appText(TextRes.string.aninya_no_trackers_connected)
                 } else {
                     results.joinToString(" · ")
                 }
@@ -236,7 +243,7 @@ class ProfileStatsViewModel @Inject constructor(
             statusMessage.value = null
             try {
                 val uri = animePassportGenerator.generateShareablePng(
-                    nickname = snapshot.displayName.takeIf { snapshot.hasAnyConnectedTracker } ?: "AniNya Отаку",
+                    nickname = snapshot.displayName.takeIf { snapshot.hasAnyConnectedTracker } ?: appText(TextRes.string.aninya_aninya_fan),
                     avatarUrl = snapshot.avatarUrl,
                     totalTitles = snapshot.totalTitles,
                     totalEpisodes = snapshot.totalEpisodesWatched,
@@ -248,7 +255,7 @@ class ProfileStatsViewModel @Inject constructor(
                 )
                 onReady(uri)
             } catch (e: Exception) {
-                statusMessage.value = "Не удалось создать карточку: ${e.message}"
+                statusMessage.value = appText(TextRes.string.aninya_could_not_create_card, e.message)
             } finally {
                 isGeneratingPassport.value = false
             }
@@ -258,9 +265,18 @@ class ProfileStatsViewModel @Inject constructor(
     fun clearWatchHistory() {
         viewModelScope.launch {
             episodeProgressDao.clearHistory()
-            statusMessage.value = "История просмотров очищена"
+            statusMessage.value = appText(TextRes.string.aninya_watch_history_cleared)
         }
     }
+
+    private data class LibrarySummary(
+        val titles: Int,
+        val averageScore: Float?,
+        val scored: Int,
+        val countsByStatus: Map<WatchStatus, Int>,
+        val topGenres: List<GenreStatUi>,
+        val topPosters: List<PassportPosterItem>,
+    )
 
     private data class TrackerIdentity(
         val shiki: ShikimoriAccount?,

@@ -1,10 +1,21 @@
 package com.aninya.app
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aninya.app.updater.AppUpdateInfo
 import com.aninya.app.updater.AppUpdater
 import com.aninya.core.common.AppResult
+import com.aninya.core.common.LocalProfile
+import com.aninya.core.common.LocalProfiles
+import com.aninya.core.common.IoDispatcher
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.distinctUntilChanged
+import javax.inject.Provider
 import com.aninya.core.database.dao.LibraryDao
 import com.aninya.core.datastore.SettingsRepository
 import com.aninya.core.model.Anime4kPreset
@@ -42,7 +53,7 @@ data class ProfileSummaryUi(
     val connectedTrackersSummary: String? = null,
     val connectedTrackersCount: Int = 0,
     val totalTitles: Int = 0,
-    val totalEpisodes: Int = 0,
+    val totalEpisodes: Long = 0L,
 )
 
 data class AppShellUiState(
@@ -69,9 +80,12 @@ class AppShellViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val mirrorConfigManager: MirrorConfigManager,
     private val appUpdater: AppUpdater,
-    private val shikimoriSyncRepository: ShikimoriSyncRepository,
-    private val multiTrackerSyncCoordinator: MultiTrackerSyncCoordinator,
+    private val shikimoriSyncRepository: Provider<ShikimoriSyncRepository>,
+    private val multiTrackerSyncCoordinator: Provider<MultiTrackerSyncCoordinator>,
     private val libraryDao: LibraryDao,
+    private val profiles: LocalProfiles,
+    private val profile: LocalProfile,
+    @IoDispatcher io: CoroutineDispatcher,
 ) : ViewModel() {
 
     private val probingState = MutableStateFlow(false)
@@ -79,12 +93,20 @@ class AppShellViewModel @Inject constructor(
     private val updateState = MutableStateFlow(UpdateUiState(isSupported = appUpdater.isSupported))
     private val forceOnboarding = MutableStateFlow(false)
 
-    private val profileSummaryFlow = combine(
-        shikimoriSyncRepository.account,
-        multiTrackerSyncCoordinator.aniListAccount,
-        multiTrackerSyncCoordinator.malAccount,
-        libraryDao.observeAll(),
-    ) { shiki, al, mal, entries ->
+    // Account constructors read Android Keystore. Resolve them off the main thread.
+    private val profileSummaryFlow = flow {
+        val (shikimori, trackers) = checkNotNull(profiles.forProfile(profile.id) {
+            shikimoriSyncRepository.get() to multiTrackerSyncCoordinator.get()
+        })
+        emitAll(observeSummary(shikimori, trackers))
+    }.flowOn(io)
+
+    private fun observeSummary(shikimori: ShikimoriSyncRepository, trackers: MultiTrackerSyncCoordinator) = combine(
+        shikimori.account,
+        trackers.aniListAccount,
+        trackers.malAccount,
+        libraryDao.observeTotals().distinctUntilChanged(),
+    ) { shiki, al, mal, totals ->
         val connected = buildList {
             if (shiki != null) add("Shikimori (${shiki.nickname})")
             if (al != null) add("AniList (${al.username})")
@@ -96,8 +118,8 @@ class AppShellViewModel @Inject constructor(
             avatarUrl = shiki?.avatarUrl ?: al?.avatarUrl ?: mal?.avatarUrl,
             connectedTrackersSummary = connected.takeIf { it.isNotEmpty() }?.joinToString(", "),
             connectedTrackersCount = connected.size,
-            totalTitles = entries.size,
-            totalEpisodes = entries.sumOf { it.watchedEpisodesCount.coerceAtLeast(0) },
+            totalTitles = totals.titles,
+            totalEpisodes = totals.episodes,
         )
     }
 
@@ -143,17 +165,19 @@ class AppShellViewModel @Inject constructor(
         forceOnboarding.value = true
     }
 
-    fun selectDoh(provider: DohProvider, customUrl: String = "") {
+    private val networkErrors = kotlinx.coroutines.flow.MutableSharedFlow<Unit>()
+    val networkSaveErrors: kotlinx.coroutines.flow.Flow<Unit> = networkErrors
+
+    private fun saveNetwork(change: suspend () -> Boolean) {
         viewModelScope.launch {
-            settingsRepository.setDohProvider(provider, customUrl)
+            if (!change()) networkErrors.emit(Unit)
         }
     }
 
-    fun saveProxy(config: ProxyConfig) {
-        viewModelScope.launch {
-            settingsRepository.setProxyConfig(config)
-        }
-    }
+    fun selectDoh(provider: DohProvider, customUrl: String = "") =
+        saveNetwork { settingsRepository.setDohProvider(provider, customUrl) }
+
+    fun saveProxy(config: ProxyConfig) = saveNetwork { settingsRepository.setProxyConfig(config) }
 
     fun toggleOled(enabled: Boolean) {
         viewModelScope.launch {
@@ -205,7 +229,7 @@ class AppShellViewModel @Inject constructor(
 
         if (repo.isBlank()) {
             updateState.value = updateState.value.copy(
-                statusMessage = "Укажите GitHub-репозиторий (owner/repo) для проверки релизов",
+                statusMessage = appText(TextRes.string.aninya_enter_a_github_repository_owner_repo_to),
             )
             return
         }
@@ -214,7 +238,7 @@ class AppShellViewModel @Inject constructor(
             settingsRepository.setGithubUpdateRepo(repo)
             updateState.value = updateState.value.copy(
                 isChecking = true,
-                statusMessage = "Проверяем релизы $repo...",
+                statusMessage = appText(TextRes.string.aninya_checking_releases_in, repo),
             )
             when (val res = appUpdater.checkForUpdate(repo, BuildConfig.VERSION_NAME)) {
                 is AppResult.Success -> {
@@ -223,9 +247,9 @@ class AppShellViewModel @Inject constructor(
                         isChecking = false,
                         availableUpdate = info,
                         statusMessage = if (info == null) {
-                            "Установлена актуальная версия (${BuildConfig.VERSION_NAME})"
+                            appText(TextRes.string.aninya_you_have_the_latest_version, BuildConfig.VERSION_NAME)
                         } else {
-                            "Доступна версия ${info.versionTag} (${info.apkName})"
+                            appText(TextRes.string.aninya_version_is_available, info.versionTag, info.apkName)
                         },
                     )
                 }
@@ -247,7 +271,7 @@ class AppShellViewModel @Inject constructor(
             updateState.value = updateState.value.copy(
                 isDownloading = true,
                 downloadProgress = 0f,
-                statusMessage = "Скачивание ${update.apkName}...",
+                statusMessage = appText(TextRes.string.aninya_downloading, update.apkName),
             )
             val result = appUpdater.downloadAndInstall(update) { done, total ->
                 val progress = if (total > 0L) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
@@ -257,7 +281,7 @@ class AppShellViewModel @Inject constructor(
                 is AppResult.Success -> updateState.value.copy(
                     isDownloading = false,
                     downloadProgress = 1f,
-                    statusMessage = "SHA-256 проверен — открыт системный установщик",
+                    statusMessage = appText(TextRes.string.aninya_sha_256_verified_system_installer_opened),
                 )
                 is AppResult.Error -> updateState.value.copy(
                     isDownloading = false,

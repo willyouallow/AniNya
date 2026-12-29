@@ -1,5 +1,7 @@
 package com.aninya.app
 
+import android.content.res.Configuration
+import com.aninya.core.common.R as TextRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,16 +13,20 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -38,10 +44,18 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -61,9 +75,20 @@ fun OnboardingScreen(
     onOpenTrackersAfterFinish: () -> Unit,
     onFinish: () -> Unit,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     val pagerState = rememberPagerState(pageCount = { 3 })
     val scope = rememberCoroutineScope()
     val prefs = state.userPreferences
+    val nextButton = remember { FocusRequester() }
+    val onTelevision = LocalConfiguration.current.uiMode and Configuration.UI_MODE_TYPE_MASK ==
+        Configuration.UI_MODE_TYPE_TELEVISION
+    val inputMode = LocalInputModeManager.current
+    LaunchedEffect(onTelevision) {
+        if (onTelevision) {
+            inputMode.requestInputMode(InputMode.Keyboard)
+            nextButton.requestFocus()
+        }
+    }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -71,6 +96,8 @@ fun OnboardingScreen(
     ) {
         Column(
             modifier = Modifier
+                .wrapContentWidth()
+                .widthIn(max = 720.dp)
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
@@ -82,9 +109,9 @@ fun OnboardingScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                AniNyaBrandLogo()
+                AniNyaBrandLogo(modifier = Modifier.weight(1f, fill = false))
                 TextButton(onClick = onFinish) {
-                    Text("Пропустить")
+                    Text(uiStrings.getString(TextRes.string.aninya_skip))
                 }
             }
 
@@ -120,12 +147,12 @@ fun OnboardingScreen(
                                 )
                             }
                             Text(
-                                text = "Добро пожаловать в AniNya",
+                                text = uiStrings.getString(TextRes.string.aninya_welcome_to_aninya),
                                 style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
                                 textAlign = TextAlign.Center,
                             )
                             Text(
-                                text = "Плеер libmpv + шейдеры Anime4K v4, база из 25 000+ тайтлов, поиск по скриншоту и кинотеатр вдвоём.",
+                                text = uiStrings.getString(TextRes.string.aninya_watch_with_libmpv_and_anime4k_v4_browse),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
@@ -140,36 +167,44 @@ fun OnboardingScreen(
                                     verticalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
                                     Row(
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier.fillMaxWidth().toggleable(
+                                            value = prefs.oledDarkMode,
+                                            role = Role.Switch,
+                                            onValueChange = onToggleOled,
+                                        ),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text("OLED-чёрная тема", style = MaterialTheme.typography.titleSmall)
+                                            Text(uiStrings.getString(TextRes.string.aninya_oled_black_theme), style = MaterialTheme.typography.titleSmall)
                                             Text(
-                                                "Истинный чёрный фон #000000",
+                                                uiStrings.getString(TextRes.string.aninya_true_black_background_000000),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                         }
-                                        Switch(checked = prefs.oledDarkMode, onCheckedChange = onToggleOled)
+                                        Switch(checked = prefs.oledDarkMode, onCheckedChange = null)
                                     }
                                     Row(
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier.fillMaxWidth().toggleable(
+                                            value = prefs.dynamicPosterTheme,
+                                            role = Role.Switch,
+                                            onValueChange = onToggleDynamicPoster,
+                                        ),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text("Динамический цвет от постера", style = MaterialTheme.typography.titleSmall)
+                                            Text(uiStrings.getString(TextRes.string.aninya_use_poster_colors), style = MaterialTheme.typography.titleSmall)
                                             Text(
-                                                "Подстраивает акценты под каждое аниме",
+                                                uiStrings.getString(TextRes.string.aninya_match_accent_colors_to_each_anime),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                         }
-                                        Switch(checked = prefs.dynamicPosterTheme, onCheckedChange = onToggleDynamicPoster)
+                                        Switch(checked = prefs.dynamicPosterTheme, onCheckedChange = null)
                                     }
-                                    Text("Пресет Anime4K по умолчанию", style = MaterialTheme.typography.labelLarge)
+                                    Text(uiStrings.getString(TextRes.string.aninya_default_anime4k_preset), style = MaterialTheme.typography.labelLarge)
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Anime4kPreset.entries.forEach { preset ->
                                             FilterChip(
@@ -209,12 +244,12 @@ fun OnboardingScreen(
                                 )
                             }
                             Text(
-                                text = "Синхронизация в 2 клика",
+                                text = uiStrings.getString(TextRes.string.aninya_connect_your_trackers),
                                 style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
                                 textAlign = TextAlign.Center,
                             )
                             Text(
-                                text = "Подключи Shikimori, AniList или MyAnimeList — AniNya автоматически подтянет все списки и будет отмечать просмотренные серии сама.",
+                                text = uiStrings.getString(TextRes.string.aninya_connect_shikimori_anilist_or_myanimelist_to_import),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
@@ -228,15 +263,15 @@ fun OnboardingScreen(
                                     modifier = Modifier.padding(16.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    Text("• Shikimori — списки, оценки, живые комментарии", style = MaterialTheme.typography.bodySmall)
-                                    Text("• AniList & MyAnimeList — единая очередь синка", style = MaterialTheme.typography.bodySmall)
-                                    Text("• Импорт из Anixart JSON и MAL XML + WebDAV бекапы", style = MaterialTheme.typography.bodySmall)
+                                    Text(uiStrings.getString(TextRes.string.aninya_shikimori_lists_ratings_and_live_comments), style = MaterialTheme.typography.bodySmall)
+                                    Text(uiStrings.getString(TextRes.string.aninya_anilist_and_myanimelist_shared_sync_queue), style = MaterialTheme.typography.bodySmall)
+                                    Text(uiStrings.getString(TextRes.string.aninya_anixart_json_mal_xml_imports_and_webdav), style = MaterialTheme.typography.bodySmall)
                                     Spacer(Modifier.height(4.dp))
                                     FilledTonalButton(
                                         onClick = onOpenTrackersAfterFinish,
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
-                                        Text("Подключить трекеры сейчас")
+                                        Text(uiStrings.getString(TextRes.string.aninya_connect_trackers_now))
                                     }
                                 }
                             }
@@ -268,12 +303,12 @@ fun OnboardingScreen(
                                 )
                             }
                             Text(
-                                text = "Сеть без ограничений",
+                                text = uiStrings.getString(TextRes.string.aninya_network),
                                 style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
                                 textAlign = TextAlign.Center,
                             )
                             Text(
-                                text = "Встроенный DNS-over-HTTPS и автоматический перебор зеркал помогают каталогу и постерам открываться стабильно.",
+                                text = uiStrings.getString(TextRes.string.aninya_built_in_dns_over_https_and_automatic),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
@@ -287,7 +322,7 @@ fun OnboardingScreen(
                                     modifier = Modifier.padding(16.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    Text("Выберите DNS-over-HTTPS:", style = MaterialTheme.typography.titleSmall)
+                                    Text(uiStrings.getString(TextRes.string.aninya_choose_a_dns_over_https_provider), style = MaterialTheme.typography.titleSmall)
                                     FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -306,7 +341,7 @@ fun OnboardingScreen(
                                         }
                                     }
                                     Text(
-                                        text = "SOCKS5 / HTTP прокси со Split-Routing всегда можно настроить в Ещё → Сеть.",
+                                        text = uiStrings.getString(TextRes.string.aninya_set_up_a_socks5_or_http_proxy),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -347,11 +382,12 @@ fun OnboardingScreen(
                     },
                     shape = RoundedCornerShape(999.dp),
                     modifier = Modifier
+                        .focusRequester(nextButton)
                         .fillMaxWidth()
-                        .height(52.dp),
+                        .heightIn(min = 52.dp),
                 ) {
                     Text(
-                        text = if (pagerState.currentPage < 2) "Далее" else "Начать просмотр!",
+                        text = if (pagerState.currentPage < 2) uiStrings.getString(TextRes.string.aninya_next) else uiStrings.getString(TextRes.string.aninya_start_watching),
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     )
                 }

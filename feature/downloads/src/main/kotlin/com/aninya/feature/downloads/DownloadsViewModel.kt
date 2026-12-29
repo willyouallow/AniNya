@@ -1,5 +1,7 @@
 package com.aninya.feature.downloads
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aninya.core.common.AppResult
@@ -50,7 +52,7 @@ class DownloadsViewModel @Inject constructor(
 
     fun pause(item: DownloadEntryUi) {
         viewModelScope.launch {
-            downloadRepository.pauseDownload(item.animeId, item.episodeNumber, item.voiceover)
+            downloadRepository.pauseDownload(item)
         }
     }
 
@@ -62,6 +64,7 @@ class DownloadsViewModel @Inject constructor(
                 episodeNumber = item.episodeNumber,
                 providerId = item.providerId,
                 voiceover = item.voiceover,
+                quality = item.quality,
             )
             if (res is AppResult.Error) {
                 statusMessage.value = res.error.message
@@ -71,7 +74,7 @@ class DownloadsViewModel @Inject constructor(
 
     fun delete(item: DownloadEntryUi) {
         viewModelScope.launch {
-            downloadRepository.deleteDownload(item.animeId, item.episodeNumber, item.voiceover)
+            downloadRepository.deleteDownload(item)
         }
     }
 
@@ -94,6 +97,6 @@ class DownloadsViewModel @Inject constructor(
 
     fun checkNewEpisodesNow() {
         smartNotifyScheduler.checkNowOnce()
-        statusMessage.value = "Фоновая проверка новых серий (по любимым студиям) запущена"
+        statusMessage.value = appText(TextRes.string.aninya_checking_for_new_episodes_from_your_preferred)
     }
 }

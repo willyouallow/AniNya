@@ -1,5 +1,8 @@
 package com.aninya.feature.downloads
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
+import com.aninya.core.model.episodeLabel
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -61,6 +64,12 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.aninya.data.download.AniNyaNotificationHelper
+import android.provider.Settings
+import android.content.Intent
 import coil3.compose.AsyncImage
 import com.aninya.core.designsystem.theme.AniNyaTokens
 import com.aninya.core.model.DownloadStatus
@@ -71,37 +80,50 @@ import java.util.Locale
 @Composable
 fun DownloadsScreen(
     onBack: () -> Unit,
-    onPlayOffline: (animeId: String, episodeNumber: Int, providerId: String, voiceover: String) -> Unit,
+    onPlayOffline: (animeId: String, episodeNumber: Int, providerId: String, voiceover: String, quality: String) -> Unit,
     viewModel: DownloadsViewModel = hiltViewModel(),
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     val context = LocalContext.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val prefs = state.preferences
     var pendingDeleteItem by remember { mutableStateOf<DownloadEntryUi?>(null) }
-    var notifPermissionGranted by remember {
-        mutableStateOf(
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED,
-        )
+    var notificationsAvailable by remember(context) {
+        mutableStateOf(AniNyaNotificationHelper.canPostEpisodes(context))
     }
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        notifPermissionGranted = granted
+    var requested by rememberSaveable { mutableStateOf(false) }
+    fun refreshNotifications() {
+        val enabled = AniNyaNotificationHelper.canPostEpisodes(context)
+        val restored = !notificationsAvailable && enabled
+        notificationsAvailable = enabled
+        if (restored && prefs.notificationsEnabled) viewModel.checkNewEpisodesNow()
     }
 
-    fun ensureNotificationPermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notifPermissionGranted) {
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { refreshNotifications() }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { refreshNotifications() }
+
+    fun ensureNotificationPermission(openSettings: Boolean = false) {
+        if (notificationsAvailable) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !requested &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requested = true
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else if (openSettings) {
+            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            runCatching { context.startActivity(intent) }
         }
     }
 
     pendingDeleteItem?.let { target ->
         AlertDialog(
             onDismissRequest = { pendingDeleteItem = null },
-            title = { Text("Удалить загрузку?") },
+            title = { Text(uiStrings.getString(TextRes.string.aninya_delete_download)) },
             text = {
-                Text("Серия ${target.episodeNumber} («${target.animeTitle}», ${target.voiceover}) будет удалена с устройства.")
+                Text(uiStrings.getString(TextRes.string.aninya_episode_of_will_be_removed_from_this, target.episodeNumber.episodeLabel(), target.animeTitle, target.voiceover))
             },
             confirmButton = {
                 Button(
@@ -110,12 +132,12 @@ fun DownloadsScreen(
                         pendingDeleteItem = null
                     },
                 ) {
-                    Text("Удалить")
+                    Text(uiStrings.getString(TextRes.string.aninya_remove))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { pendingDeleteItem = null }) {
-                    Text("Отмена")
+                    Text(uiStrings.getString(TextRes.string.aninya_cancel))
                 }
             },
         )
@@ -138,10 +160,10 @@ fun DownloadsScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Назад")
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = uiStrings.getString(TextRes.string.aninya_back))
                 }
                 Text(
-                    text = "Загрузки и Уведомления",
+                    text = uiStrings.getString(TextRes.string.aninya_downloads_and_notifications_479),
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                 )
             }
@@ -151,7 +173,7 @@ fun DownloadsScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notifPermissionGranted) {
+                if (!notificationsAvailable) {
                     item(key = "notif_perm_banner") {
                         Card(
                             shape = RoundedCornerShape(16.dp),
@@ -165,16 +187,16 @@ fun DownloadsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Text(
-                                    text = "Разрешите уведомления, чтобы видеть прогресс загрузок и пуши о новых сериях.",
+                                    text = uiStrings.getString(TextRes.string.aninya_allow_notifications_to_see_download_progress_and),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                                     modifier = Modifier.weight(1f),
                                 )
                                 Button(
-                                    onClick = { ensureNotificationPermission() },
+                                    onClick = { ensureNotificationPermission(openSettings = true) },
                                     shape = RoundedCornerShape(999.dp),
                                 ) {
-                                    Text("Разрешить")
+                                    Text(uiStrings.getString(TextRes.string.aninya_allow))
                                 }
                             }
                         }
@@ -202,7 +224,7 @@ fun DownloadsScreen(
                 // Список загрузок
                 item(key = "hdr_downloads") {
                     Text(
-                        text = "Офлайн-серии (${state.downloads.size})",
+                        text = uiStrings.getString(TextRes.string.aninya_offline_episodes, state.downloads.size),
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                     )
                 }
@@ -214,7 +236,7 @@ fun DownloadsScreen(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
                         ) {
                             Text(
-                                text = "Скачанных серий пока нет. Открой карточку любого аниме и нажми на иконку загрузки рядом с нужной серией — она сохранится локально для просмотра в авиарежиме.",
+                                text = uiStrings.getString(TextRes.string.aninya_no_downloads_yet_open_a_title_and),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(16.dp),
@@ -224,11 +246,11 @@ fun DownloadsScreen(
                 } else {
                     items(
                         state.downloads,
-                        key = { "${it.animeId}:${it.episodeNumber}:${it.voiceover}" },
+                        key = { "${it.animeId}:${it.episodeNumber}:${it.providerId}:${it.voiceover}:${it.quality}" },
                     ) { item ->
                         DownloadRowCard(
                             item = item,
-                            onPlay = { onPlayOffline(item.animeId, item.episodeNumber, item.providerId, item.voiceover) },
+                            onPlay = { onPlayOffline(item.animeId, item.episodeNumber, item.providerId, item.voiceover, item.quality) },
                             onPause = { viewModel.pause(item) },
                             onResume = {
                                 ensureNotificationPermission()
@@ -251,11 +273,11 @@ fun DownloadsScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                text = "Smart Auto-Download",
+                                text = uiStrings.getString(TextRes.string.smart_downloads_title),
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                             )
                             Text(
-                                text = "Держать заранее скачанными следующие серии после просмотра:",
+                                text = uiStrings.getString(TextRes.string.aninya_keep_the_following_number_of_episodes_downloaded),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -274,7 +296,7 @@ fun DownloadsScreen(
                                                 autoDeleteWatched = prefs.autoDeleteWatchedDownloads,
                                             )
                                         },
-                                        label = { Text(if (count == 0) "Выкл" else "$count сер.") },
+                                        label = { Text(if (count == 0) uiStrings.getString(TextRes.string.aninya_off) else uiStrings.getString(TextRes.string.aninya_ep, count)) },
                                     )
                                 }
                             }
@@ -283,7 +305,7 @@ fun DownloadsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Text("Только по Wi-Fi", style = MaterialTheme.typography.bodyMedium)
+                                Text(uiStrings.getString(TextRes.string.aninya_wi_fi_only), style = MaterialTheme.typography.bodyMedium)
                                 Switch(
                                     checked = prefs.autoDownloadWifiOnly,
                                     onCheckedChange = { wifi ->
@@ -300,7 +322,7 @@ fun DownloadsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Text("Автоудалять просмотренные (≥${prefs.markWatchedThresholdPercent}%)", style = MaterialTheme.typography.bodyMedium)
+                                Text(uiStrings.getString(TextRes.string.aninya_automatically_delete_watched_episodes, prefs.markWatchedThresholdPercent), style = MaterialTheme.typography.bodyMedium)
                                 Switch(
                                     checked = prefs.autoDeleteWatchedDownloads,
                                     onCheckedChange = { del ->
@@ -333,11 +355,11 @@ fun DownloadsScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Умные уведомления «по моей студии»",
+                                        text = uiStrings.getString(TextRes.string.aninya_studio_notifications),
                                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                     )
                                     Text(
-                                        text = "Пуш приходит только когда серия вышла именно в выбранной студии озвучки.",
+                                        text = uiStrings.getString(TextRes.string.aninya_get_notified_when_an_episode_is_available),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -352,7 +374,7 @@ fun DownloadsScreen(
                             }
 
                             if (prefs.notificationsEnabled) {
-                                Text("Интервал проверки", style = MaterialTheme.typography.labelLarge)
+                                Text(uiStrings.getString(TextRes.string.aninya_check_interval), style = MaterialTheme.typography.labelLarge)
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -361,20 +383,20 @@ fun DownloadsScreen(
                                         FilterChip(
                                             selected = prefs.notifyIntervalHours == hrs,
                                             onClick = { viewModel.updateSmartNotify(true, hrs) },
-                                            label = { Text("Раз в $hrs ч") },
+                                            label = { Text(uiStrings.getString(TextRes.string.aninya_every_h, hrs)) },
                                         )
                                     }
                                 }
                                 Button(
                                     onClick = {
-                                        ensureNotificationPermission()
-                                        viewModel.checkNewEpisodesNow()
+                                        if (notificationsAvailable) viewModel.checkNewEpisodesNow()
+                                        else ensureNotificationPermission(openSettings = true)
                                     },
                                     shape = RoundedCornerShape(999.dp),
                                 ) {
                                     Icon(Icons.Rounded.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.size(6.dp))
-                                    Text("Проверить новые серии сейчас")
+                                    Text(uiStrings.getString(TextRes.string.aninya_check_for_new_episodes_now))
                                 }
                             }
                         }
@@ -393,13 +415,14 @@ private fun DownloadRowCard(
     onResume: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     val statusLabel = when (item.status) {
-        DownloadStatus.QUEUED -> "В очереди"
-        DownloadStatus.DOWNLOADING -> "Загрузка ${(item.progress * 100).toInt()}%"
-        DownloadStatus.MUXING -> "Сборка офлайн-файла…"
-        DownloadStatus.COMPLETED -> "Готово офлайн • ${formatBytes(item.totalBytes)}"
-        DownloadStatus.PAUSED -> "Пауза ${(item.progress * 100).toInt()}%"
-        DownloadStatus.FAILED -> "Ошибка загрузки"
+        DownloadStatus.QUEUED -> uiStrings.getString(TextRes.string.aninya_queued)
+        DownloadStatus.DOWNLOADING -> uiStrings.getString(TextRes.string.aninya_downloading_493, (item.progress * 100).toInt())
+        DownloadStatus.MUXING -> uiStrings.getString(TextRes.string.aninya_preparing_offline_file)
+        DownloadStatus.COMPLETED -> uiStrings.getString(TextRes.string.aninya_available_offline, formatBytes(item.totalBytes))
+        DownloadStatus.PAUSED -> uiStrings.getString(TextRes.string.aninya_paused_at, (item.progress * 100).toInt())
+        DownloadStatus.FAILED -> uiStrings.getString(TextRes.string.aninya_loading_failed)
     }
     val statusColor = when (item.status) {
         DownloadStatus.COMPLETED -> AniNyaTokens.SuccessGreen
@@ -437,7 +460,7 @@ private fun DownloadRowCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "Серия ${item.episodeNumber} • ${item.voiceover} • ${item.quality}",
+                        text = uiStrings.getString(TextRes.string.aninya_episode_496, item.episodeNumber.episodeLabel(), item.voiceover, item.quality),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -451,23 +474,23 @@ private fun DownloadRowCard(
                     when (item.status) {
                         DownloadStatus.COMPLETED -> {
                             IconButton(onClick = onPlay) {
-                                Icon(Icons.Rounded.PlayArrow, contentDescription = "Смотреть офлайн", tint = MaterialTheme.colorScheme.primary)
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = uiStrings.getString(TextRes.string.aninya_watch_offline), tint = MaterialTheme.colorScheme.primary)
                             }
                         }
                         DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED -> {
                             IconButton(onClick = onPause) {
-                                Icon(Icons.Rounded.Pause, contentDescription = "Пауза")
+                                Icon(Icons.Rounded.Pause, contentDescription = uiStrings.getString(TextRes.string.aninya_pause))
                             }
                         }
                         DownloadStatus.PAUSED, DownloadStatus.FAILED -> {
                             IconButton(onClick = onResume) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = "Повторить", tint = MaterialTheme.colorScheme.primary)
+                                Icon(Icons.Rounded.Refresh, contentDescription = uiStrings.getString(TextRes.string.aninya_retry), tint = MaterialTheme.colorScheme.primary)
                             }
                         }
                         DownloadStatus.MUXING -> Unit
                     }
                     IconButton(onClick = onDelete) {
-                        Icon(Icons.Rounded.Delete, contentDescription = "Удалить", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(Icons.Rounded.Delete, contentDescription = uiStrings.getString(TextRes.string.aninya_remove), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -485,11 +508,11 @@ private fun DownloadRowCard(
 }
 
 private fun formatBytes(bytes: Long): String {
-    if (bytes <= 0L) return "0 МБ"
+    if (bytes <= 0L) return appText(TextRes.string.aninya_0_mb)
     val mb = bytes / (1024.0 * 1024.0)
     return if (mb >= 1024.0) {
-        String.format(Locale.US, "%.2f ГБ", mb / 1024.0)
+        String.format(Locale.US, appText(TextRes.string.aninya_2f_gb), mb / 1024.0)
     } else {
-        String.format(Locale.US, "%.1f МБ", mb)
+        String.format(Locale.US, appText(TextRes.string.aninya_1f_mb), mb)
     }
 }

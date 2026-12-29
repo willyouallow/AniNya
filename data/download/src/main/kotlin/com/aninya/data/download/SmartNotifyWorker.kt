@@ -1,9 +1,9 @@
 package com.aninya.data.download
 
+import com.aninya.core.common.LocalProfile
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.util.Log
 import androidx.hilt.work.HiltWorker
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -19,6 +19,7 @@ import com.aninya.core.database.dao.AnimeDao
 import com.aninya.core.database.dao.LibraryDao
 import com.aninya.core.datastore.SettingsRepository
 import com.aninya.core.model.Anime
+import com.aninya.core.model.episodeOrder
 import com.aninya.core.model.AnimeStatus
 import com.aninya.data.catalog.CatalogRepository
 import com.aninya.provider.api.ExtensionManager
@@ -32,7 +33,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
-import javax.inject.Singleton
 
 /**
  * Умный фоновый воркер уведомлений «строго по моей студии»:
@@ -44,6 +44,8 @@ import javax.inject.Singleton
 class SmartNotifyWorker @AssistedInject constructor(
     @Assisted appContext: Context,
     @Assisted workerParams: WorkerParameters,
+    private val profile: LocalProfile,
+    private val profiles: com.aninya.core.common.LocalProfiles,
     private val libraryDao: LibraryDao,
     private val animeDao: AnimeDao,
     private val catalogRepository: CatalogRepository,
@@ -53,8 +55,11 @@ class SmartNotifyWorker @AssistedInject constructor(
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        if (profile !== profiles.active.value) return@withContext Result.success()
         val prefs = settingsRepository.userPreferences.first()
-        if (!prefs.notificationsEnabled) return@withContext Result.success()
+        if (!prefs.notificationsEnabled || !AniNyaNotificationHelper.canPostEpisodes(applicationContext)) {
+            return@withContext Result.success()
+        }
 
         val candidates = libraryDao.getNotificationCandidates()
         if (candidates.isEmpty()) return@withContext Result.success()
@@ -64,9 +69,11 @@ class SmartNotifyWorker @AssistedInject constructor(
             runCatching { extensionManager.refreshInstalled() }
         }
 
-        val animeById = animeDao.getByIds(candidates.map { it.animeId }.distinct()).associateBy { it.id }
+        val animeById = candidates.map { it.animeId }.distinct().chunked(500)
+            .flatMap { animeDao.getByIds(it) }.associateBy { it.id }
 
         for (entry in candidates) {
+            if (profile !== profiles.active.value) return@withContext Result.success()
             val cached = animeById[entry.animeId] ?: continue
             if (cached.status != AnimeStatus.ONGOING && cached.status != AnimeStatus.UNKNOWN) continue
 
@@ -101,8 +108,8 @@ class SmartNotifyWorker @AssistedInject constructor(
             val matchingVoiceover = bundle.voiceovers.firstOrNull {
                 it.studioName.equals(preferredStudio, ignoreCase = true)
             }
-            val studioEpCount = matchingVoiceover?.episodesCount?.takeIf { it > 0 }
-            val baseline = maxOf(entry.lastNotifiedEpisode, entry.watchedEpisodesCount)
+            val studioEpCount = matchingVoiceover?.episodesCount
+            val baseline = maxOf(entry.lastNotifiedEpisode, entry.watchedEpisodesCount, compareBy { it.episodeOrder() })
             val newEp = findNewStudioEpisode(
                 availableEpisodeNumbers = bundle.episodes.map { it.number },
                 availableStudios = bundle.voiceovers.map { it.studioName },
@@ -112,15 +119,18 @@ class SmartNotifyWorker @AssistedInject constructor(
             ) ?: continue
 
             // При первом чеке только что добавленного онгоинга (baseline == 0) запоминаем текущую серию без спама.
-            if (baseline == 0 && newEp > 1) {
-                libraryDao.updateLastNotifiedEpisode(entry.animeId, newEp)
+            if (baseline == 0 && newEp.episodeOrder() > 1.episodeOrder()) {
+                libraryDao.updateLastNotifiedEpisode(entry.animeId, newEp, entry.lastNotifiedEpisode, entry.updatedAt)
                 continue
             }
 
-            libraryDao.updateLastNotifiedEpisode(entry.animeId, newEp)
             val posterBitmap = anime.posterUrl?.let { fetchPosterBitmap(it) }
 
-            AniNyaNotificationHelper.postNewEpisodeNotification(
+            if (profile !== profiles.active.value) return@withContext Result.success()
+            val current = libraryDao.getEntry(entry.animeId) ?: continue
+            if (current != entry || !settingsRepository.userPreferences.first().notificationsEnabled) continue
+            val posted = AniNyaNotificationHelper.postNewEpisodeNotification(
+                profileId = profile.id,
                 context = applicationContext,
                 animeId = anime.id,
                 animeTitle = anime.titleRu,
@@ -129,7 +139,8 @@ class SmartNotifyWorker @AssistedInject constructor(
                 voiceover = preferredStudio,
                 posterBitmap = posterBitmap,
             )
-            Log.d(TAG, "Notified new episode #$newEp ($preferredStudio) for ${anime.titleRu}")
+            if (!posted) continue
+            libraryDao.updateLastNotifiedEpisode(entry.animeId, newEp, entry.lastNotifiedEpisode, entry.updatedAt)
         }
         Result.success()
     }
@@ -143,8 +154,6 @@ class SmartNotifyWorker @AssistedInject constructor(
     }.getOrNull()
 
     companion object {
-        private const val TAG = "AniNyaSmartNotify"
-
         /**
          * Определяет, вышла ли новая серия строго в выбранной студии пользователя.
          */
@@ -157,19 +166,16 @@ class SmartNotifyWorker @AssistedInject constructor(
         ): Int? {
             val studioPresent = availableStudios.any { it.equals(preferredStudio, ignoreCase = true) }
             if (!studioPresent) return null
-            val maxEp = availableEpisodeNumbers.maxOrNull() ?: return null
-            val effectiveStudioMax = if (studioEpisodeCount != null && studioEpisodeCount > 0) {
-                minOf(maxEp, studioEpisodeCount)
-            } else {
-                maxEp
-            }
-            return if (effectiveStudioMax > lastNotifiedEpisode) effectiveStudioMax else null
+            val maxEp = availableEpisodeNumbers.maxByOrNull { it.episodeOrder() } ?: return null
+            // A count is not an episode number. The provider has already filtered by studio.
+            if (studioEpisodeCount == 0) return null
+            return maxEp.takeIf { it.episodeOrder() > lastNotifiedEpisode.episodeOrder() }
         }
     }
 }
 
-@Singleton
 class SmartNotifyScheduler @Inject constructor(
+    private val profile: LocalProfile,
     @ApplicationContext private val context: Context,
 ) {
     private val workManager: WorkManager
@@ -177,7 +183,7 @@ class SmartNotifyScheduler @Inject constructor(
 
     fun syncSchedule(enabled: Boolean, intervalHours: Int) {
         if (!enabled) {
-            workManager.cancelUniqueWork(PERIODIC_WORK_NAME)
+            workManager.cancelUniqueWork(profile.scopedName(PERIODIC_WORK_NAME))
             return
         }
         val safeHours = intervalHours.coerceIn(1, 12).toLong()
@@ -185,10 +191,11 @@ class SmartNotifyScheduler @Inject constructor(
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
         val request = PeriodicWorkRequestBuilder<SmartNotifyWorker>(safeHours, TimeUnit.HOURS)
+            .setInputData(androidx.work.workDataOf(LocalProfile.WORK_KEY to profile.id))
             .setConstraints(constraints)
             .build()
         workManager.enqueueUniquePeriodicWork(
-            PERIODIC_WORK_NAME,
+            profile.scopedName(PERIODIC_WORK_NAME),
             ExistingPeriodicWorkPolicy.UPDATE,
             request,
         )
@@ -199,9 +206,10 @@ class SmartNotifyScheduler @Inject constructor(
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
         val request = OneTimeWorkRequestBuilder<SmartNotifyWorker>()
+            .setInputData(androidx.work.workDataOf(LocalProfile.WORK_KEY to profile.id))
             .setConstraints(constraints)
             .build()
-        workManager.enqueueUniqueWork(ONE_TIME_WORK_NAME, ExistingWorkPolicy.REPLACE, request)
+        workManager.enqueueUniqueWork(profile.scopedName(ONE_TIME_WORK_NAME), ExistingWorkPolicy.REPLACE, request)
     }
 
     companion object {

@@ -34,6 +34,9 @@ data class EpisodeProgress(
     val lastProviderId: String? = null,
     val lastVoiceover: String? = null,
     val watchedAt: Long = 0L,
+    val nextEpisodeNumber: Int? = null,
+    val rewatching: Boolean = false,
+    val repeatCount: Int = 0,
 ) {
     val progressFraction: Float
         get() = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f

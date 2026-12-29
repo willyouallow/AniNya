@@ -1,0 +1,7 @@
+<resources>
+    <string name="aninya_wide_aspect_ratio" translatable="false">16:9</string>
+    <string name="aninya_aniliberty" translatable="false">AniLiberty</string>
+    <string name="aninya_cloudflare" translatable="false">Cloudflare (1.1.1.1)</string>
+    <string name="aninya_quad9" translatable="false">Quad9 (9.9.9.9)</string>
+    <string name="aninya_adguard" translatable="false">AdGuard DNS</string>
+</resources>

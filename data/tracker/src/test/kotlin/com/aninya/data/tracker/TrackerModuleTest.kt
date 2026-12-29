@@ -6,6 +6,7 @@ import com.aninya.core.model.UserPreferences
 import com.aninya.core.model.WatchStatus
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -231,5 +232,73 @@ class TrackerModuleTest {
         val withUtc = ShikimoriSyncRepository.parseIsoTimestampMs("2026-04-10T15:30:00Z")
         assertTrue(withOffset > 0L)
         assertEquals(withUtc, withOffset)
+    }
+
+    @Test
+    fun `backup never imports trust repositories or update source`() {
+        val prefs = UserPreferences(
+            trustedExtensionSignatures = mapOf("pkg" to "signature"),
+            extensionRepoUrls = listOf("https://example.org"),
+            githubUpdateRepo = "owner/project",
+            oledDarkMode = false,
+        )
+        val legacy = json.encodeToString(AniNyaBackupSnapshot(userPreferences = prefs))
+        val decoded = BackupManager.decodeGzip(json, legacy.toByteArray())
+        assertEquals(UserPreferences(oledDarkMode = false), decoded.userPreferences)
+        val local = UserPreferences(githubUpdateRepo = "mine/app")
+        assertEquals(local.copy(oledDarkMode = false), BackupManager.portablePreferences(decoded.userPreferences, local))
+        val exported = BackupManager.encodeGzip(json, AniNyaBackupSnapshot(userPreferences = prefs))
+        val exportedText = java.util.zip.GZIPInputStream(exported.inputStream()).bufferedReader().use { it.readText() }
+        assertTrue("owner/project" !in exportedText && "signature" !in exportedText && "example.org" !in exportedText)
+    }
+
+    @Test
+    fun `backup checks expanded size and schema before restore`() {
+        val large = AniNyaBackupSnapshot(appVersion = "a".repeat(16000))
+        val bytes = BackupManager.encodeGzip(json, large)
+        assertTrue(bytes.size < 1024)
+        assertTrue(runCatching { BackupManager.readBackup(json, bytes.inputStream(), 1024) }.isFailure)
+        val future = BackupManager.encodeGzip(json, AniNyaBackupSnapshot(schemaVersion = 999))
+        assertTrue(runCatching { BackupManager.decodeGzip(json, future) }.isFailure)
+    }
+
+    @Test
+    fun `oauth state must match and be fresh`() {
+        val state = "s".repeat(43)
+        assertTrue(OAuthSessions.matches("1000:$state", state, 1200))
+        assertTrue(!OAuthSessions.matches("1000:$state", "z".repeat(43), 1200))
+        assertTrue(!OAuthSessions.matches("1000:$state", state, 601001))
+        assertTrue(!OAuthSessions.matches("1000:$state", state, 999))
+    }
+
+    @Test
+    fun webDavRestrictsDestinationsAndRedactsSecrets() {
+        val config = WebDavConfig("https://example.org/folder/", "user", "private-password")
+        assertTrue(config.isConfigured)
+        assertTrue(!config.toString().contains("private-password"))
+        for (invalid in listOf("http://host/", "https://u:p@host/", "https://", "https://host/?token=key", "https://host/#x")) {
+            assertTrue(!config.copy(baseUrl = invalid).isConfigured)
+        }
+    }
+
+    @Test
+    fun rejectUnversionedOrTruncatedBackupAndUnsafePaths() {
+        assertTrue(runCatching { BackupManager.decodeGzip(json, "{}".toByteArray()) }.isFailure)
+        val data = BackupManager.encodeGzip(json, AniNyaBackupSnapshot())
+        assertTrue(runCatching { BackupManager.decodeGzip(json, data.copyOf(data.size - 4)) }.isFailure)
+        assertTrue(BackupManager.isBackupFilename(BackupManager.DEFAULT_BACKUP_FILENAME))
+        assertTrue(BackupManager.isBackupFilename("aninya-automatic_00112233-0000-0000-0000-001122334455.anibackup.json.gz"))
+        for (value in listOf("../", "%2e%2e/", "https://example.test/", "?")) {
+            assertFalse(BackupManager.isBackupFilename(value + BackupManager.DEFAULT_BACKUP_FILENAME))
+        }
+    }
+
+    @Test
+    fun accountEndpointsCannotBeReplacedByCatalogueConfiguration() {
+        val configured = listOf(
+            "https://shikimori.one/", "https://example.test", "https://shikimori.io.example.test",
+            "http://shikimori.io", "https://shikimori.io@example.test", "https://shikimori.io",
+        )
+        assertEquals(listOf("https://shikimori.one", "https://shikimori.io"), ShikimoriClient.accountMirrors(configured))
     }
 }

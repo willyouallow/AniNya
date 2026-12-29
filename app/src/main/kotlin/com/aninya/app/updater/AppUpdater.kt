@@ -39,6 +39,10 @@ interface AppUpdater {
  * Вынесена отдельно для 100% покрытия unit-тестами без Android-зависимостей.
  */
 object ReleaseUpdateLogic {
+    internal fun acceptsPackage(
+        installedId: String, installedSigners: Set<String>, candidateId: String, candidateSigners: Set<String>,
+    ): Boolean = installedId == candidateId && installedSigners.isNotEmpty() && installedSigners == candidateSigners
+
 
     private val REPO_SLUG_REGEX = Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
     private val HEX_64_REGEX = Regex("(?i)\\b([a-f0-9]{64})\\b")

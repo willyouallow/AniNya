@@ -1,5 +1,8 @@
 package com.aninya.feature.details
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
+import com.aninya.core.model.episodeLabel
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -75,12 +78,12 @@ import java.time.Instant
 import java.time.OffsetDateTime
 import java.util.Locale
 
-private val STATUS_LABELS = mapOf(
-    WatchStatus.WATCHING to "Смотрю",
-    WatchStatus.PLANNED to "В планах",
-    WatchStatus.COMPLETED to "Просмотрено",
-    WatchStatus.ON_HOLD to "Отложено",
-    WatchStatus.DROPPED to "Брошено",
+private val STATUS_LABELS get() = mapOf(
+    WatchStatus.WATCHING to appText(TextRes.string.aninya_watching),
+    WatchStatus.PLANNED to appText(TextRes.string.aninya_plan_to_watch_391),
+    WatchStatus.COMPLETED to appText(TextRes.string.aninya_completed),
+    WatchStatus.ON_HOLD to appText(TextRes.string.aninya_on_hold),
+    WatchStatus.DROPPED to appText(TextRes.string.aninya_dropped),
 )
 
 internal fun formatNextEpisodeCountdown(iso: String?): String? {
@@ -94,9 +97,9 @@ internal fun formatNextEpisodeCountdown(iso: String?): String? {
     val hours = diff.toHours() % 24
     val mins = diff.toMinutes() % 60
     return when {
-        days > 0 -> "Следующая серия через $days дн. $hours ч."
-        hours > 0 -> "Следующая серия через $hours ч. $mins мин."
-        else -> "Следующая серия через $mins мин."
+        days > 0 -> appText(TextRes.string.aninya_next_episode_in_d_h, days, hours)
+        hours > 0 -> appText(TextRes.string.aninya_next_episode_in_h_min, hours, mins)
+        else -> appText(TextRes.string.aninya_next_episode_in_min, mins)
     }
 }
 
@@ -118,7 +121,7 @@ internal fun shareAnime(context: Context, anime: Anime) {
         putExtra(Intent.EXTRA_TEXT, text)
     }
     runCatching {
-        context.startActivity(Intent.createChooser(intent, "Поделиться аниме"))
+        context.startActivity(Intent.createChooser(intent, appText(TextRes.string.aninya_share_anime)))
     }
 }
 
@@ -131,6 +134,7 @@ internal fun LibraryRatingQuickBar(
     onOpenRatingDialog: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -179,7 +183,7 @@ internal fun LibraryRatingQuickBar(
                         text = if (entry != null) {
                             STATUS_LABELS[entry.status] ?: entry.status.name
                         } else {
-                            "Добавить в список и оценить"
+                            uiStrings.getString(TextRes.string.aninya_add_to_library_and_rate)
                         },
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                     )
@@ -187,9 +191,9 @@ internal fun LibraryRatingQuickBar(
                     val epCount = entry?.watchedEpisodesCount ?: 0
                     Text(
                         text = if (entry != null) {
-                            "Просмотрено серий: $epCount$epTotal"
+                            uiStrings.getString(TextRes.string.aninya_episodes_watched, epCount, epTotal)
                         } else {
-                            "Синхронизируется с трекерами"
+                            uiStrings.getString(TextRes.string.aninya_synced_with_trackers)
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -212,7 +216,7 @@ internal fun LibraryRatingQuickBar(
                             modifier = Modifier.size(16.dp),
                         )
                         Text(
-                            text = if ((entry?.score ?: 0) > 0) "${entry!!.score}/10" else "Оценить",
+                            text = if ((entry?.score ?: 0) > 0) "${entry!!.score}/10" else uiStrings.getString(TextRes.string.aninya_rate),
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                         )
                     }
@@ -232,6 +236,7 @@ internal fun RatingAndProgressDialog(
     onRemove: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     var selectedStatus by remember(initialEntry) {
         mutableStateOf(initialEntry?.status ?: WatchStatus.WATCHING)
     }
@@ -256,11 +261,11 @@ internal fun RatingAndProgressDialog(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Text(
-                    text = "Список, оценка и прогресс",
+                    text = uiStrings.getString(TextRes.string.aninya_list_rating_and_progress),
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                 )
 
-                Text("Статус", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                Text(uiStrings.getString(TextRes.string.aninya_status), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -280,7 +285,7 @@ internal fun RatingAndProgressDialog(
                 }
 
                 Text(
-                    text = if (selectedScore > 0) "Ваша оценка: ★ $selectedScore / 10" else "Ваша оценка: без оценки",
+                    text = if (selectedScore > 0) uiStrings.getString(TextRes.string.aninya_your_rating_10, selectedScore) else uiStrings.getString(TextRes.string.aninya_not_rated_yet),
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
                 )
@@ -302,12 +307,12 @@ internal fun RatingAndProgressDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("Просмотрено серий", style = MaterialTheme.typography.labelLarge)
+                    Text(uiStrings.getString(TextRes.string.aninya_episodes_watched_406), style = MaterialTheme.typography.labelLarge)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(
                             onClick = { watchedEpisodes = (watchedEpisodes - 1).coerceAtLeast(0) },
                         ) {
-                            Icon(Icons.Rounded.Remove, contentDescription = "Уменьшить")
+                            Icon(Icons.Rounded.Remove, contentDescription = uiStrings.getString(TextRes.string.aninya_decrease))
                         }
                         Text(
                             text = if (anime.episodesTotal != null) "$watchedEpisodes / ${anime.episodesTotal}" else "$watchedEpisodes",
@@ -316,7 +321,7 @@ internal fun RatingAndProgressDialog(
                         IconButton(
                             onClick = { watchedEpisodes = (watchedEpisodes + 1).coerceAtMost(maxEp) },
                         ) {
-                            Icon(Icons.Rounded.Add, contentDescription = "Увеличить")
+                            Icon(Icons.Rounded.Add, contentDescription = uiStrings.getString(TextRes.string.aninya_increase))
                         }
                     }
                 }
@@ -330,18 +335,18 @@ internal fun RatingAndProgressDialog(
                             onClick = onRemove,
                             shape = RoundedCornerShape(999.dp),
                         ) {
-                            Text("Удалить", color = AniNyaTokens.ErrorRed)
+                            Text(uiStrings.getString(TextRes.string.aninya_remove), color = AniNyaTokens.ErrorRed)
                         }
                     }
                     Spacer(Modifier.weight(1f))
                     OutlinedButton(onClick = onDismiss, shape = RoundedCornerShape(999.dp)) {
-                        Text("Отмена")
+                        Text(uiStrings.getString(TextRes.string.aninya_cancel))
                     }
                     Button(
                         onClick = { onSave(selectedStatus, selectedScore, watchedEpisodes) },
                         shape = RoundedCornerShape(999.dp),
                     ) {
-                        Text("Сохранить")
+                        Text(uiStrings.getString(TextRes.string.aninya_save))
                     }
                 }
             }
@@ -362,6 +367,7 @@ internal fun EpisodesToolbar(
     onDownloadAll: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -374,7 +380,7 @@ internal fun EpisodesToolbar(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = "Серий: $totalCount",
+                text = uiStrings.getString(TextRes.string.aninya_episodes, totalCount),
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -383,7 +389,7 @@ internal fun EpisodesToolbar(
                 shape = RoundedCornerShape(999.dp),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
             ) {
-                Text("Скачать все", style = MaterialTheme.typography.labelMedium)
+                Text(uiStrings.getString(TextRes.string.aninya_download_all), style = MaterialTheme.typography.labelMedium)
             }
         }
         FlowRow(
@@ -394,7 +400,7 @@ internal fun EpisodesToolbar(
                 selected = isDescending,
                 onClick = onToggleSort,
                 leadingIcon = { Icon(Icons.Rounded.SwapVert, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                label = { Text(if (isDescending) "С конца" else "С 1-й") },
+                label = { Text(if (isDescending) uiStrings.getString(TextRes.string.aninya_newest_first) else uiStrings.getString(TextRes.string.aninya_oldest_first)) },
             )
             FilterChip(
                 selected = isGridMode,
@@ -406,12 +412,12 @@ internal fun EpisodesToolbar(
                         modifier = Modifier.size(16.dp),
                     )
                 },
-                label = { Text(if (isGridMode) "Список" else "Сетка") },
+                label = { Text(if (isGridMode) uiStrings.getString(TextRes.string.aninya_list) else uiStrings.getString(TextRes.string.aninya_grid)) },
             )
             FilterChip(
                 selected = antiSpoilerMode,
                 onClick = onToggleAntiSpoiler,
-                label = { Text(if (antiSpoilerMode) "🛡️ Анти-спойлер вкл" else "🛡️ Анти-спойлер") },
+                label = { Text(if (antiSpoilerMode) uiStrings.getString(TextRes.string.aninya_spoiler_protection_on) else uiStrings.getString(TextRes.string.aninya_spoiler_protection_416)) },
             )
         }
     }
@@ -420,6 +426,7 @@ internal fun EpisodesToolbar(
 @Composable
 internal fun CompactEpisodesGridRow(
     rowEpisodes: List<Episode>,
+    columns: Int = 5,
     progressByEpisode: Map<Int, EpisodeProgress>,
     onWatchEpisode: (Int) -> Unit,
     modifier: Modifier = Modifier,
@@ -448,7 +455,7 @@ internal fun CompactEpisodesGridRow(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text(
-                        text = ep.number.toString(),
+                        text = ep.number.episodeLabel(),
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = if (watched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                         textAlign = TextAlign.Center,
@@ -467,7 +474,7 @@ internal fun CompactEpisodesGridRow(
                 }
             }
         }
-        repeat((5 - rowEpisodes.size).coerceAtLeast(0)) {
+        repeat((columns - rowEpisodes.size).coerceAtLeast(0)) {
             Spacer(Modifier.weight(1f))
         }
     }
@@ -504,6 +511,7 @@ internal fun RichOverviewSection(
     onOpenAnime: (String) -> Unit,
     onOpenTrailer: (String) -> Unit,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -512,9 +520,9 @@ internal fun RichOverviewSection(
     ) {
         // Студия, длительность, возрастной рейтинг
         val facts = buildList {
-            if (extras.studios.isNotEmpty()) add("Студия: ${extras.studios.joinToString(", ")}")
-            extras.episodeDurationMin?.let { add("$it мин/сер.") }
-            extras.ageRating?.let { add("Рейтинг: $it") }
+            if (extras.studios.isNotEmpty()) add(uiStrings.getString(TextRes.string.aninya_studio, extras.studios.joinToString(", ")))
+            extras.episodeDurationMin?.let { add(uiStrings.getString(TextRes.string.aninya_min_per_episode, it)) }
+            extras.ageRating?.let { add(uiStrings.getString(TextRes.string.aninya_rating, it)) }
         }
         if (facts.isNotEmpty()) {
             FlowRow(
@@ -564,7 +572,7 @@ internal fun RichOverviewSection(
         }
 
         Text(
-            text = anime.description?.ifBlank { "Описание отсутствует." } ?: "Описание отсутствует.",
+            text = anime.description?.ifBlank { uiStrings.getString(TextRes.string.aninya_no_description_available) } ?: uiStrings.getString(TextRes.string.aninya_no_description_available),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 16.dp),
@@ -574,7 +582,7 @@ internal fun RichOverviewSection(
         if (extras.trailers.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Трейлеры",
+                    text = uiStrings.getString(TextRes.string.aninya_trailers),
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
@@ -600,7 +608,7 @@ internal fun RichOverviewSection(
         if (extras.related.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Хронология и связанные",
+                    text = uiStrings.getString(TextRes.string.aninya_chronology_and_related_titles),
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
@@ -623,7 +631,7 @@ internal fun RichOverviewSection(
         if (extras.similar.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Похожие аниме",
+                    text = uiStrings.getString(TextRes.string.aninya_similar_anime),
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )

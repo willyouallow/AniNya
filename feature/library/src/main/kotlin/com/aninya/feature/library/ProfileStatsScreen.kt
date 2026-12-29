@@ -1,5 +1,8 @@
 package com.aninya.feature.library
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
+import com.aninya.core.model.episodeLabel
 import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -45,6 +48,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material3.AlertDialog
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,12 +68,12 @@ import com.aninya.core.designsystem.theme.AniNyaTokens
 import com.aninya.core.model.WatchStatus
 import java.util.Locale
 
-private val PROFILE_STATUS_META = listOf(
-    Triple(WatchStatus.WATCHING, "Смотрю", Color(0xFF7C6CFF)),
-    Triple(WatchStatus.COMPLETED, "Просмотрено", Color(0xFF34D399)),
-    Triple(WatchStatus.PLANNED, "В планах", Color(0xFF38BDF8)),
-    Triple(WatchStatus.ON_HOLD, "Отложено", Color(0xFFFBBF24)),
-    Triple(WatchStatus.DROPPED, "Брошено", Color(0xFFF87171)),
+private val PROFILE_STATUS_META get() = listOf(
+    Triple(WatchStatus.WATCHING, appText(TextRes.string.aninya_watching), Color(0xFF7C6CFF)),
+    Triple(WatchStatus.COMPLETED, appText(TextRes.string.aninya_completed), Color(0xFF34D399)),
+    Triple(WatchStatus.PLANNED, appText(TextRes.string.aninya_plan_to_watch_391), Color(0xFF38BDF8)),
+    Triple(WatchStatus.ON_HOLD, appText(TextRes.string.aninya_on_hold), Color(0xFFFBBF24)),
+    Triple(WatchStatus.DROPPED, appText(TextRes.string.aninya_dropped), Color(0xFFF87171)),
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -78,8 +85,21 @@ fun ProfileStatsScreen(
     onWatchHistoryItem: (animeId: String, episodeNumber: Int, providerId: String, voiceover: String?) -> Unit,
     viewModel: ProfileStatsViewModel = hiltViewModel(),
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    var confirmClear by rememberSaveable { mutableStateOf(false) }
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text(uiStrings.getString(TextRes.string.aninya_clear_watch_history)) },
+            text = { Text(uiStrings.getString(TextRes.string.aninya_playback_positions_and_watched_episodes_will_be)) },
+            confirmButton = {
+                TextButton(onClick = { confirmClear = false; viewModel.clearWatchHistory() }) { Text(uiStrings.getString(TextRes.string.aninya_clear)) }
+            },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text(uiStrings.getString(TextRes.string.aninya_cancel)) } },
+        )
+    }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -98,10 +118,10 @@ fun ProfileStatsScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Назад")
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = uiStrings.getString(TextRes.string.aninya_back))
                 }
                 Text(
-                    text = "Профиль и статистика",
+                    text = uiStrings.getString(TextRes.string.aninya_profile_and_statistics),
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                 )
             }
@@ -167,7 +187,7 @@ fun ProfileStatsScreen(
                                     Text(
                                         text = if (state.connectedTrackersLabel != null) {
                                             state.connectedTrackersLabel +
-                                                if (state.pendingSyncCount > 0) " · в очереди: ${state.pendingSyncCount}" else ""
+                                                if (state.pendingSyncCount > 0) uiStrings.getString(TextRes.string.aninya_queued_618, state.pendingSyncCount) else ""
                                         } else {
                                             state.archetype.subtitle
                                         },
@@ -190,7 +210,7 @@ fun ProfileStatsScreen(
                                     } else {
                                         Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text(if (state.hasAnyConnectedTracker) "Синк" else "Войти")
+                                        Text(if (state.hasAnyConnectedTracker) uiStrings.getString(TextRes.string.aninya_sync_619) else uiStrings.getString(TextRes.string.aninya_sign_in))
                                     }
                                 }
                             }
@@ -203,11 +223,11 @@ fun ProfileStatsScreen(
                                             putExtra(Intent.EXTRA_STREAM, uri)
                                             putExtra(
                                                 Intent.EXTRA_TEXT,
-                                                "Мой Аниме-паспорт в AniNya: ${state.archetype.emoji} ${state.archetype.title} (${state.totalEpisodesWatched} серий)",
+                                                uiStrings.getString(TextRes.string.aninya_my_aninya_anime_passport_episodes, state.archetype.emoji, state.archetype.title, state.totalEpisodesWatched),
                                             )
                                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                         }
-                                        context.startActivity(Intent.createChooser(share, "Поделиться Аниме-паспортом"))
+                                        context.startActivity(Intent.createChooser(share, uiStrings.getString(TextRes.string.aninya_share_anime_passport)))
                                     }
                                 },
                                 enabled = !state.isGeneratingPassport,
@@ -217,11 +237,11 @@ fun ProfileStatsScreen(
                                 if (state.isGeneratingPassport) {
                                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                                     Spacer(Modifier.width(8.dp))
-                                    Text("Рисуем карточку 9:16...")
+                                    Text(uiStrings.getString(TextRes.string.aninya_creating_9_16_card))
                                 } else {
                                     Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(8.dp))
-                                    Text("Поделиться Аниме-паспортом (9:16)")
+                                    Text(uiStrings.getString(TextRes.string.aninya_share_anime_passport_9_16))
                                     Spacer(Modifier.width(6.dp))
                                     Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                                 }
@@ -253,29 +273,29 @@ fun ProfileStatsScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             StatKpiTile(
-                                title = "Всего в списках",
+                                title = uiStrings.getString(TextRes.string.aninya_total_in_library),
                                 value = state.totalTitles.toString(),
-                                subtitle = "тайтлов",
+                                subtitle = uiStrings.getString(TextRes.string.aninya_titles),
                                 modifier = Modifier.weight(1f),
                             )
                             StatKpiTile(
-                                title = "Просмотрено",
+                                title = uiStrings.getString(TextRes.string.aninya_completed),
                                 value = state.totalEpisodesWatched.toString(),
-                                subtitle = "серий",
+                                subtitle = if (state.repeats > 0) uiStrings.getString(TextRes.string.aninya_including_rewatches, state.repeats) else uiStrings.getString(TextRes.string.aninya_episodes_628),
                                 modifier = Modifier.weight(1f),
                             )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             StatKpiTile(
-                                title = "Время просмотра",
+                                title = uiStrings.getString(TextRes.string.aninya_watch_time),
                                 value = formatWatchDuration(state.estimatedMinutesWatched),
-                                subtitle = "~24 мин/серия",
+                                subtitle = uiStrings.getString(TextRes.string.aninya_estimated_from_episode_duration),
                                 modifier = Modifier.weight(1f),
                             )
                             StatKpiTile(
-                                title = "Средняя оценка",
+                                title = uiStrings.getString(TextRes.string.aninya_average_rating),
                                 value = state.averageScore?.let { String.format(Locale.US, "★ %.2f", it) } ?: "—",
-                                subtitle = if (state.scoredCount > 0) "оценено: ${state.scoredCount}" else "нет оценок",
+                                subtitle = if (state.scoredCount > 0) uiStrings.getString(TextRes.string.aninya_rated, state.scoredCount) else uiStrings.getString(TextRes.string.aninya_no_ratings),
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -294,7 +314,7 @@ fun ProfileStatsScreen(
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 Text(
-                                    text = "Распределение по спискам",
+                                    text = uiStrings.getString(TextRes.string.aninya_library_breakdown),
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                 )
                                 Row(
@@ -357,7 +377,7 @@ fun ProfileStatsScreen(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Text(
-                                    text = "Любимые жанры",
+                                    text = uiStrings.getString(TextRes.string.aninya_favorite_genres),
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                 )
                                 state.topGenres.forEach { g ->
@@ -397,14 +417,14 @@ fun ProfileStatsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = "История просмотров",
+                            text = uiStrings.getString(TextRes.string.aninya_watch_history),
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         )
                         if (state.watchHistory.isNotEmpty()) {
-                            TextButton(onClick = viewModel::clearWatchHistory) {
+                            TextButton(onClick = { confirmClear = true }) {
                                 Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Очистить")
+                                Text(uiStrings.getString(TextRes.string.aninya_clear))
                             }
                         }
                     }
@@ -413,7 +433,7 @@ fun ProfileStatsScreen(
                 if (state.watchHistory.isEmpty()) {
                     item(key = "history_empty") {
                         Text(
-                            text = "Здесь будут отображаться все недавно открытые серии.",
+                            text = uiStrings.getString(TextRes.string.aninya_recently_opened_episodes_will_appear_here),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -450,8 +470,8 @@ fun ProfileStatsScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 val sub = buildList {
-                                    add("${item.episodeNumber} серия")
-                                    if (item.isWatched) add("просмотрено")
+                                    add(uiStrings.getString(TextRes.string.aninya_episode_444, item.episodeNumber.episodeLabel()))
+                                    if (item.isWatched) add(uiStrings.getString(TextRes.string.aninya_completed_247))
                                     else if (item.durationMs > 0L) add("${formatClock(item.positionMs)} / ${formatClock(item.durationMs)}")
                                     item.voiceover?.takeIf { it.isNotBlank() }?.let { add(it) }
                                 }.joinToString(" • ")
@@ -480,7 +500,7 @@ fun ProfileStatsScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.PlayArrow,
-                                    contentDescription = "Смотреть",
+                                    contentDescription = uiStrings.getString(TextRes.string.aninya_watch),
                                     tint = MaterialTheme.colorScheme.primary,
                                 )
                             }
@@ -529,14 +549,14 @@ private fun StatKpiTile(
 }
 
 private fun formatWatchDuration(totalMinutes: Long): String {
-    if (totalMinutes <= 0L) return "0 ч."
+    if (totalMinutes <= 0L) return appText(TextRes.string.aninya_0_h)
     val totalHours = totalMinutes / 60L
     val days = totalHours / 24L
     val remHours = totalHours % 24L
     return when {
-        days > 0L -> "$days дн. $remHours ч."
-        totalHours > 0L -> "$totalHours ч."
-        else -> "$totalMinutes мин."
+        days > 0L -> appText(TextRes.string.aninya_d_h, days, remHours)
+        totalHours > 0L -> appText(TextRes.string.aninya_h_638, totalHours)
+        else -> appText(TextRes.string.aninya_min_639, totalMinutes)
     }
 }
 
@@ -550,10 +570,10 @@ private fun formatClock(ms: Long): String {
 private fun formatRelativeAgo(timestampMs: Long): String {
     val diffSec = ((System.currentTimeMillis() - timestampMs) / 1000L).coerceAtLeast(0L)
     return when {
-        diffSec < 60L -> "только что"
-        diffSec < 3600L -> "${diffSec / 60L} мин. назад"
-        diffSec < 86_400L -> "${diffSec / 3600L} ч. назад"
-        diffSec < 172_800L -> "вчера"
-        else -> "${diffSec / 86_400L} дн. назад"
+        diffSec < 60L -> appText(TextRes.string.aninya_just_now)
+        diffSec < 3600L -> appText(TextRes.string.aninya_min_ago, diffSec / 60L)
+        diffSec < 86_400L -> appText(TextRes.string.aninya_h_ago, diffSec / 3600L)
+        diffSec < 172_800L -> appText(TextRes.string.aninya_yesterday)
+        else -> appText(TextRes.string.aninya_days_ago, diffSec / 86_400L)
     }
 }

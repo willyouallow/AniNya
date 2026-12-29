@@ -1,5 +1,6 @@
 package com.aninya.feature.library
 
+import com.aninya.core.common.R as TextRes
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -51,7 +52,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -67,49 +71,49 @@ fun SyncAndBackupScreen(
     onConsumeTrackerAuth: () -> Unit = {},
     viewModel: SyncAndBackupViewModel = hiltViewModel(),
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     val context = LocalContext.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
     var clientId by rememberSaveable(state.clientId) { mutableStateOf(state.clientId) }
-    var clientSecret by rememberSaveable(state.clientSecret) { mutableStateOf(state.clientSecret) }
-    var authCode by rememberSaveable { mutableStateOf("") }
+    val clientSecret = remember(state.clientSecret) { TextFieldState(state.clientSecret) }
+    val authCode = remember { TextFieldState() }
     var useOob by rememberSaveable { mutableStateOf(false) }
     var showAdvancedOAuth by rememberSaveable(state.hasBuiltInOAuth) { mutableStateOf(!state.hasBuiltInOAuth) }
 
     var aniListClientId by rememberSaveable(state.aniListClientId) { mutableStateOf(state.aniListClientId) }
-    var aniListTokenInput by rememberSaveable { mutableStateOf("") }
+    val aniListTokenInput = remember { TextFieldState() }
     var showAniListManual by rememberSaveable { mutableStateOf(false) }
 
     var malClientId by rememberSaveable(state.malClientId) { mutableStateOf(state.malClientId) }
-    var malCodeInput by rememberSaveable { mutableStateOf("") }
+    val malCodeInput = remember { TextFieldState() }
     var showMalManual by rememberSaveable { mutableStateOf(false) }
 
     var webDavUrl by rememberSaveable(state.webDavConfig.baseUrl) { mutableStateOf(state.webDavConfig.baseUrl) }
     var webDavUser by rememberSaveable(state.webDavConfig.username) { mutableStateOf(state.webDavConfig.username) }
-    var webDavPass by rememberSaveable(state.webDavConfig.password) { mutableStateOf(state.webDavConfig.password) }
+    val webDavPass = remember(state.webDavConfig.password) { TextFieldState(state.webDavConfig.password) }
     var syncImportedToShikimori by remember { mutableStateOf(true) }
     var pendingLocalRestoreUri by remember { mutableStateOf<Uri?>(null) }
     var pendingWebDavRestore by remember { mutableStateOf(false) }
+    var restoreAutomatic by remember { mutableStateOf(false) }
 
     // Автоматически подхватываем OAuth-ответы из диплинков aninya://auth/{shikimori|anilist|mal}
     LaunchedEffect(pendingTrackerAuth) {
         pendingTrackerAuth?.let { pending ->
             when (pending.tracker) {
                 "shikimori" -> {
-                    authCode = pending.codeOrToken
                     viewModel.exchangeCode(
                         code = pending.codeOrToken,
-                        clientId = clientId,
-                        clientSecret = clientSecret,
+                        clientId = pending.clientId,
+                        clientSecret = pending.clientSecret,
                         useOob = false,
                     )
                 }
                 "anilist" -> {
-                    viewModel.completeAniListLogin(pending.codeOrToken)
+                    viewModel.completeAniListLogin(pending.codeOrToken, pending.clientId)
                 }
                 "mal" -> {
-                    malCodeInput = pending.codeOrToken
-                    viewModel.completeMalLogin(pending.codeOrToken, malClientId)
+                    viewModel.completeMalLogin(pending.codeOrToken, pending.clientId)
                 }
             }
             onConsumeTrackerAuth()
@@ -139,9 +143,9 @@ fun SyncAndBackupScreen(
     pendingLocalRestoreUri?.let { uri ->
         AlertDialog(
             onDismissRequest = { pendingLocalRestoreUri = null },
-            title = { Text("Восстановить из бекапа?") },
+            title = { Text(uiStrings.getString(TextRes.string.aninya_restore_backup)) },
             text = {
-                Text("Записи библиотеки, прогресс, коллекции и настройки будут объединены и перезаписаны данными из выбранного файла.")
+                Text(uiStrings.getString(TextRes.string.aninya_library_entries_progress_collections_and_settings_will))
             },
             confirmButton = {
                 Button(
@@ -150,37 +154,52 @@ fun SyncAndBackupScreen(
                         viewModel.importBackupFromUri(context, uri)
                     },
                 ) {
-                    Text("Восстановить")
+                    Text(uiStrings.getString(TextRes.string.aninya_restore))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { pendingLocalRestoreUri = null }) {
-                    Text("Отмена")
+                    Text(uiStrings.getString(TextRes.string.aninya_cancel))
                 }
             },
         )
     }
 
     if (pendingWebDavRestore) {
+        var filename by remember(restoreAutomatic) { mutableStateOf(viewModel.backupFilename(restoreAutomatic)) }
+        val validFilename = BackupManager.isBackupFilename(filename)
         AlertDialog(
             onDismissRequest = { pendingWebDavRestore = false },
-            title = { Text("Восстановить из WebDAV?") },
+            title = { Text(if (restoreAutomatic) uiStrings.getString(TextRes.string.aninya_restore_daily_backup) else uiStrings.getString(TextRes.string.aninya_restore_from_webdav)) },
             text = {
-                Text("Текущая библиотека, прогресс, коллекции и настройки будут перезаписаны облачной копией с WebDAV-сервера.")
+                Column {
+                    Text(uiStrings.getString(TextRes.string.aninya_the_webdav_backup_will_replace_matching_library))
+                    OutlinedTextField(
+                        value = filename,
+                        onValueChange = { filename = it.trim() },
+                        label = { Text(uiStrings.getString(TextRes.string.backup_filename)) },
+                        singleLine = true,
+                        isError = !validFilename,
+                        supportingText = {
+                            if (!validFilename) Text(uiStrings.getString(TextRes.string.invalid_backup_filename))
+                        },
+                    )
+                }
             },
             confirmButton = {
                 Button(
+                    enabled = validFilename,
                     onClick = {
                         pendingWebDavRestore = false
-                        viewModel.downloadWebDav(WebDavConfig(webDavUrl, webDavUser, webDavPass))
+                        viewModel.downloadWebDav(WebDavConfig(webDavUrl, webDavUser, webDavPass.text.toString()), restoreAutomatic, filename)
                     },
                 ) {
-                    Text("Скачать и восстановить")
+                    Text(uiStrings.getString(TextRes.string.aninya_download_and_restore))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { pendingWebDavRestore = false }) {
-                    Text("Отмена")
+                    Text(uiStrings.getString(TextRes.string.aninya_cancel))
                 }
             },
         )
@@ -204,10 +223,10 @@ fun SyncAndBackupScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Назад")
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = uiStrings.getString(TextRes.string.aninya_back))
                 }
                 Text(
-                    text = "Трекеры, Импорт и Бекапы",
+                    text = uiStrings.getString(TextRes.string.aninya_trackers_imports_and_backups_656),
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                 )
             }
@@ -217,6 +236,19 @@ fun SyncAndBackupScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
+                if (state.failedSyncCount > 0) {
+                    item {
+                        Text(uiStrings.getString(TextRes.string.aninya_failed_to_send_changes_check_the_connection, state.failedSyncCount))
+                    }
+                }
+                if (state.legacySyncCount > 0 && state.connectedTrackersCount > 0) {
+                    item {
+                        Text(uiStrings.getString(TextRes.string.aninya_changes_from_an_older_version_have_no, state.legacySyncCount))
+                        OutlinedButton(onClick = viewModel::claimLegacyQueue) {
+                            Text(uiStrings.getString(TextRes.string.aninya_link_to_connected_accounts_and_send))
+                        }
+                    }
+                }
                 state.statusMessage?.let { msg ->
                     item(key = "status_msg") {
                         Card(
@@ -253,7 +285,7 @@ fun SyncAndBackupScreen(
                                 Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
                             }
                             Spacer(Modifier.size(8.dp))
-                            Text("Синхронизировать все трекеры (${state.connectedTrackersCount})")
+                            Text(uiStrings.getString(TextRes.string.aninya_sync_all_trackers, state.connectedTrackersCount))
                         }
                     }
                 }
@@ -269,18 +301,18 @@ fun SyncAndBackupScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                text = "Shikimori (OAuth 2.0 · 2-Way Sync)",
+                                text = uiStrings.getString(TextRes.string.tracker_two_way, "Shikimori"),
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                             )
                             val acc = state.account
                             if (acc != null) {
                                 Text(
-                                    text = "Подключён: ${acc.nickname} (ID ${acc.userId})",
+                                    text = uiStrings.getString(TextRes.string.aninya_connected_as_id, acc.nickname, acc.userId),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = AniNyaTokens.SuccessGreen,
                                 )
                                 Text(
-                                    text = "В офлайн-очереди sync_queue: ${state.pendingSyncCount}",
+                                    text = uiStrings.getString(TextRes.string.aninya_queued_offline, state.pendingSyncCount),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -292,40 +324,40 @@ fun SyncAndBackupScreen(
                                     ) {
                                         Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.size(6.dp))
-                                        Text("Синхронизировать")
+                                        Text(uiStrings.getString(TextRes.string.aninya_sync))
                                     }
                                     OutlinedButton(
                                         onClick = viewModel::logoutShikimori,
                                         shape = RoundedCornerShape(999.dp),
                                     ) {
-                                        Text("Выйти")
+                                        Text(uiStrings.getString(TextRes.string.aninya_sign_out))
                                     }
                                 }
                             } else {
                                 Text(
                                     text = if (state.hasBuiltInOAuth) {
-                                        "Вход в 2 клика — подтверди доступ в браузере, и AniNya сама синхронизирует списки."
+                                        uiStrings.getString(TextRes.string.aninya_confirm_access_in_your_browser_and_aninya)
                                     } else {
-                                        "Укажите Client ID и Client Secret вашего OAuth-приложения Shikimori."
+                                        uiStrings.getString(TextRes.string.aninya_enter_the_client_id_and_client_secret)
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
 
                                 Button(
-                                    onClick = { viewModel.openShikimoriOAuth(context, clientId, useOob) },
+                                    onClick = { viewModel.openShikimoriOAuth(context, clientId, clientSecret.text.toString(), useOob) },
                                     enabled = (state.hasBuiltInOAuth || clientId.isNotBlank()) && !state.isBusy,
                                     shape = RoundedCornerShape(999.dp),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Text("Войти через Shikimori")
+                                    Text(uiStrings.getString(TextRes.string.aninya_sign_in_with_shikimori))
                                 }
 
                                 if (state.hasBuiltInOAuth) {
                                     TextButton(onClick = { showAdvancedOAuth = !showAdvancedOAuth }) {
                                         Text(
-                                            if (showAdvancedOAuth) "Скрыть ручные настройки OAuth"
-                                            else "Ручной код (OOB) или свои OAuth-ключи",
+                                            if (showAdvancedOAuth) uiStrings.getString(TextRes.string.aninya_hide_manual_oauth_settings)
+                                            else uiStrings.getString(TextRes.string.aninya_manual_code_oob_or_custom_oauth_keys),
                                         )
                                     }
                                 }
@@ -334,16 +366,14 @@ fun SyncAndBackupScreen(
                                     OutlinedTextField(
                                         value = clientId,
                                         onValueChange = { clientId = it },
-                                        label = { Text("OAuth Client ID") },
+                                        label = { Text(uiStrings.getString(TextRes.string.oauth_client_id)) },
                                         singleLine = true,
                                         modifier = Modifier.fillMaxWidth(),
                                     )
-                                    OutlinedTextField(
-                                        value = clientSecret,
-                                        onValueChange = { clientSecret = it },
-                                        label = { Text("OAuth Client Secret") },
-                                        visualTransformation = PasswordVisualTransformation(),
-                                        singleLine = true,
+                                    OutlinedSecureTextField(
+                                        state = clientSecret,
+                                        textObfuscationMode = TextObfuscationMode.Hidden,
+                                        label = { Text(uiStrings.getString(TextRes.string.oauth_client_secret)) },
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                     Row(
@@ -351,24 +381,26 @@ fun SyncAndBackupScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
-                                        Text("Режим ручного кода (OOB)", style = MaterialTheme.typography.bodySmall)
+                                        Text(uiStrings.getString(TextRes.string.aninya_manual_code_mode_oob), style = MaterialTheme.typography.bodySmall)
                                         Switch(checked = useOob, onCheckedChange = { useOob = it })
                                     }
-                                    OutlinedTextField(
-                                        value = authCode,
-                                        onValueChange = { authCode = it },
-                                        label = { Text("Код авторизации (если входили по OOB)") },
-                                        singleLine = true,
+                                    OutlinedSecureTextField(
+                                        state = authCode,
+                                        textObfuscationMode = TextObfuscationMode.Hidden,
+                                        label = { Text(uiStrings.getString(TextRes.string.aninya_authorization_code_oob_only)) },
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                     OutlinedButton(
-                                        onClick = { viewModel.exchangeCode(authCode, clientId, clientSecret, useOob) },
-                                        enabled = authCode.isNotBlank() &&
-                                            (state.hasBuiltInOAuth || (clientId.isNotBlank() && clientSecret.isNotBlank())) &&
+                                        onClick = {
+                                            viewModel.exchangeCode(authCode.text.toString(), clientId, clientSecret.text.toString(), useOob)
+                                            authCode.clearText()
+                                        },
+                                        enabled = authCode.text.isNotBlank() &&
+                                            (state.hasBuiltInOAuth || (clientId.isNotBlank() && clientSecret.text.isNotBlank())) &&
                                             !state.isBusy,
                                         shape = RoundedCornerShape(999.dp),
                                     ) {
-                                        Text("Завершить вход по коду")
+                                        Text(uiStrings.getString(TextRes.string.aninya_sign_in_with_code))
                                     }
                                 }
                             }
@@ -387,13 +419,13 @@ fun SyncAndBackupScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                text = "AniList (OAuth 2.0 · GraphQL 2-Way Sync)",
+                                text = uiStrings.getString(TextRes.string.tracker_two_way, "AniList"),
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                             )
                             val acc = state.aniListAccount
                             if (acc != null) {
                                 Text(
-                                    text = "Подключён: ${acc.username} (ID ${acc.userId})",
+                                    text = uiStrings.getString(TextRes.string.aninya_connected_as_id, acc.username, acc.userId),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = AniNyaTokens.SuccessGreen,
                                 )
@@ -405,18 +437,18 @@ fun SyncAndBackupScreen(
                                     ) {
                                         Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.size(6.dp))
-                                        Text("Синхронизировать")
+                                        Text(uiStrings.getString(TextRes.string.aninya_sync))
                                     }
                                     OutlinedButton(
                                         onClick = viewModel::logoutAniList,
                                         shape = RoundedCornerShape(999.dp),
                                     ) {
-                                        Text("Выйти")
+                                        Text(uiStrings.getString(TextRes.string.aninya_sign_out))
                                     }
                                 }
                             } else {
                                 Text(
-                                    text = "AniList не требует Client Secret: укажи Client ID с Redirect URL aninya://auth/anilist (создаётся на anilist.co/settings/developer) или вставь токен.",
+                                    text = uiStrings.getString(TextRes.string.aninya_anilist_needs_no_client_secret_enter_a),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -424,7 +456,7 @@ fun SyncAndBackupScreen(
                                     OutlinedTextField(
                                         value = aniListClientId,
                                         onValueChange = { aniListClientId = it },
-                                        label = { Text("AniList Client ID") },
+                                        label = { Text(uiStrings.getString(TextRes.string.anilist_client_id)) },
                                         singleLine = true,
                                         modifier = Modifier.fillMaxWidth(),
                                     )
@@ -435,25 +467,27 @@ fun SyncAndBackupScreen(
                                     shape = RoundedCornerShape(999.dp),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Text("Войти через AniList")
+                                    Text(uiStrings.getString(TextRes.string.aninya_sign_in_with_anilist))
                                 }
                                 TextButton(onClick = { showAniListManual = !showAniListManual }) {
-                                    Text(if (showAniListManual) "Скрыть ручной ввод токена" else "Ввести access_token вручную")
+                                    Text(if (showAniListManual) uiStrings.getString(TextRes.string.aninya_hide_manual_token_input) else uiStrings.getString(TextRes.string.aninya_enter_access_token_manually))
                                 }
                                 if (showAniListManual) {
-                                    OutlinedTextField(
-                                        value = aniListTokenInput,
-                                        onValueChange = { aniListTokenInput = it },
-                                        label = { Text("Access token или URL с #access_token=...") },
-                                        singleLine = true,
+                                    OutlinedSecureTextField(
+                                        state = aniListTokenInput,
+                                        textObfuscationMode = TextObfuscationMode.Hidden,
+                                        label = { Text(uiStrings.getString(TextRes.string.aninya_access_token_or_url_with_access_token)) },
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                     OutlinedButton(
-                                        onClick = { viewModel.completeAniListLogin(aniListTokenInput) },
-                                        enabled = aniListTokenInput.isNotBlank() && !state.isBusy,
+                                        onClick = {
+                                            viewModel.completeAniListLogin(aniListTokenInput.text.toString(), aniListClientId)
+                                            aniListTokenInput.clearText()
+                                        },
+                                        enabled = aniListTokenInput.text.isNotBlank() && !state.isBusy,
                                         shape = RoundedCornerShape(999.dp),
                                     ) {
-                                        Text("Войти по токену")
+                                        Text(uiStrings.getString(TextRes.string.aninya_sign_in_with_token))
                                     }
                                 }
                             }
@@ -472,13 +506,13 @@ fun SyncAndBackupScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                text = "MyAnimeList (OAuth 2.0 PKCE · API v2)",
+                                text = uiStrings.getString(TextRes.string.tracker_two_way, "MyAnimeList"),
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                             )
                             val acc = state.malAccount
                             if (acc != null) {
                                 Text(
-                                    text = "Подключён: ${acc.username} (ID ${acc.userId})",
+                                    text = uiStrings.getString(TextRes.string.aninya_connected_as_id, acc.username, acc.userId),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = AniNyaTokens.SuccessGreen,
                                 )
@@ -490,18 +524,18 @@ fun SyncAndBackupScreen(
                                     ) {
                                         Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.size(6.dp))
-                                        Text("Синхронизировать")
+                                        Text(uiStrings.getString(TextRes.string.aninya_sync))
                                     }
                                     OutlinedButton(
                                         onClick = viewModel::logoutMal,
                                         shape = RoundedCornerShape(999.dp),
                                     ) {
-                                        Text("Выйти")
+                                        Text(uiStrings.getString(TextRes.string.aninya_sign_out))
                                     }
                                 }
                             } else {
                                 Text(
-                                    text = "Используется безопасный OAuth 2.0 PKCE (без Client Secret). Redirect URL в myanimelist.net/apiconfig: aninya://auth/mal.",
+                                    text = uiStrings.getString(TextRes.string.aninya_uses_oauth_2_0_pkce_without_a),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -509,7 +543,7 @@ fun SyncAndBackupScreen(
                                     OutlinedTextField(
                                         value = malClientId,
                                         onValueChange = { malClientId = it },
-                                        label = { Text("MyAnimeList Client ID") },
+                                        label = { Text(uiStrings.getString(TextRes.string.mal_client_id)) },
                                         singleLine = true,
                                         modifier = Modifier.fillMaxWidth(),
                                     )
@@ -520,25 +554,27 @@ fun SyncAndBackupScreen(
                                     shape = RoundedCornerShape(999.dp),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Text("Войти через MyAnimeList")
+                                    Text(uiStrings.getString(TextRes.string.aninya_sign_in_with_myanimelist))
                                 }
                                 TextButton(onClick = { showMalManual = !showMalManual }) {
-                                    Text(if (showMalManual) "Скрыть ручной ввод кода" else "Ввести код авторизации вручную")
+                                    Text(if (showMalManual) uiStrings.getString(TextRes.string.aninya_hide_manual_code_input) else uiStrings.getString(TextRes.string.aninya_enter_authorization_code_manually))
                                 }
                                 if (showMalManual) {
-                                    OutlinedTextField(
-                                        value = malCodeInput,
-                                        onValueChange = { malCodeInput = it },
-                                        label = { Text("MAL authorization code") },
-                                        singleLine = true,
+                                    OutlinedSecureTextField(
+                                        state = malCodeInput,
+                                        textObfuscationMode = TextObfuscationMode.Hidden,
+                                        label = { Text(uiStrings.getString(TextRes.string.mal_auth_code)) },
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                     OutlinedButton(
-                                        onClick = { viewModel.completeMalLogin(malCodeInput, malClientId) },
-                                        enabled = malCodeInput.isNotBlank() && !state.isBusy,
+                                        onClick = {
+                                            viewModel.completeMalLogin(malCodeInput.text.toString(), malClientId)
+                                            malCodeInput.clearText()
+                                        },
+                                        enabled = malCodeInput.text.isNotBlank() && !state.isBusy,
                                         shape = RoundedCornerShape(999.dp),
                                     ) {
-                                        Text("Завершить вход MAL")
+                                        Text(uiStrings.getString(TextRes.string.aninya_finish_mal_sign_in))
                                     }
                                 }
                             }
@@ -557,11 +593,11 @@ fun SyncAndBackupScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                text = "Экспорт и импорт MAL XML",
+                                text = uiStrings.getString(TextRes.string.aninya_export_and_import_mal_xml),
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                             )
                             Text(
-                                text = "Стандартный файл myanimelist.xml (.xml / .xml.gz) — подходит для переноса списков в MyAnimeList, AniList, Shikimori, Kitsu и Simkl.",
+                                text = uiStrings.getString(TextRes.string.aninya_standard_myanimelist_xml_files_xml_xml_gz),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -573,14 +609,14 @@ fun SyncAndBackupScreen(
                                 ) {
                                     Icon(Icons.Rounded.Code, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.size(6.dp))
-                                    Text("Экспорт XML")
+                                    Text(uiStrings.getString(TextRes.string.aninya_export_xml))
                                 }
                                 OutlinedButton(
                                     onClick = { malXmlLoadPicker.launch(arrayOf("text/xml", "application/xml", "application/gzip", "*/*")) },
                                     enabled = !state.isBusy,
                                     shape = RoundedCornerShape(999.dp),
                                 ) {
-                                    Text("Импорт XML")
+                                    Text(uiStrings.getString(TextRes.string.aninya_import_xml))
                                 }
                             }
                         }
@@ -598,11 +634,11 @@ fun SyncAndBackupScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                text = "Импорт списков из Anixart (JSON)",
+                                text = uiStrings.getString(TextRes.string.aninya_import_anixart_lists_json),
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                             )
                             Text(
-                                text = "Поддерживаются выгрузки Anixart (по статусам и формат anixart-to-shikimori). Перед сохранением покажем превью совпадений.",
+                                text = uiStrings.getString(TextRes.string.aninya_supports_anixart_exports_grouped_by_status_and),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -618,8 +654,8 @@ fun SyncAndBackupScreen(
                             val preview = state.anixartPreview
                             if (preview != null) {
                                 Text(
-                                    text = "Готово к импорту: найдено ${preview.matched.size} из ${preview.totalParsed}" +
-                                        if (preview.unmatched.isNotEmpty()) " (не найдено: ${preview.unmatched.size})" else "",
+                                    text = uiStrings.getString(TextRes.string.aninya_ready_to_import_of_matched, preview.matched.size, preview.totalParsed) +
+                                        if (preview.unmatched.isNotEmpty()) uiStrings.getString(TextRes.string.aninya_unmatched, preview.unmatched.size) else "",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = AniNyaTokens.SuccessGreen,
                                 )
@@ -629,7 +665,7 @@ fun SyncAndBackupScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
-                                        Text("Также отправить в Shikimori", style = MaterialTheme.typography.bodySmall)
+                                        Text(uiStrings.getString(TextRes.string.aninya_also_send_to_shikimori), style = MaterialTheme.typography.bodySmall)
                                         Switch(
                                             checked = syncImportedToShikimori,
                                             onCheckedChange = { syncImportedToShikimori = it },
@@ -642,13 +678,13 @@ fun SyncAndBackupScreen(
                                         enabled = preview.matched.isNotEmpty() && !state.isBusy,
                                         shape = RoundedCornerShape(999.dp),
                                     ) {
-                                        Text("Импортировать (${preview.matched.size})")
+                                        Text(uiStrings.getString(TextRes.string.aninya_import, preview.matched.size))
                                     }
                                     OutlinedButton(
                                         onClick = viewModel::dismissAnixartPreview,
                                         shape = RoundedCornerShape(999.dp),
                                     ) {
-                                        Text("Отмена")
+                                        Text(uiStrings.getString(TextRes.string.aninya_cancel))
                                     }
                                 }
                             } else {
@@ -659,7 +695,7 @@ fun SyncAndBackupScreen(
                                 ) {
                                     Icon(Icons.Rounded.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.size(6.dp))
-                                    Text("Выбрать JSON-файл Anixart")
+                                    Text(uiStrings.getString(TextRes.string.aninya_select_anixart_json_file))
                                 }
                             }
                         }
@@ -677,11 +713,11 @@ fun SyncAndBackupScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                text = "Бекап и восстановление (.anibackup.json.gz)",
+                                text = uiStrings.getString(TextRes.string.aninya_backup_and_restore_anibackup_json_gz),
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                             )
                             Text(
-                                text = "Сохраняет библиотеку, прогресс серий, привязки источников и настройки в сжатый GZIP-снимок.",
+                                text = uiStrings.getString(TextRes.string.aninya_save_your_library_episode_progress_source_links),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -693,26 +729,26 @@ fun SyncAndBackupScreen(
                                 ) {
                                     Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.size(6.dp))
-                                    Text("Экспорт")
+                                    Text(uiStrings.getString(TextRes.string.aninya_export))
                                 }
                                 OutlinedButton(
                                     onClick = { backupLoadPicker.launch(arrayOf("*/*")) },
                                     enabled = !state.isBusy,
                                     shape = RoundedCornerShape(999.dp),
                                 ) {
-                                    Text("Импорт файла")
+                                    Text(uiStrings.getString(TextRes.string.aninya_import_file))
                                 }
                             }
 
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = "Облако WebDAV (Яндекс.Диск / Nextcloud)",
+                                text = uiStrings.getString(TextRes.string.aninya_webdav_storage_yandex_disk_nextcloud),
                                 style = MaterialTheme.typography.labelLarge,
                             )
                             OutlinedTextField(
                                 value = webDavUrl,
                                 onValueChange = { webDavUrl = it },
-                                label = { Text("WebDAV URL папки (https://webdav.yandex.ru/AniNya)") },
+                                label = { Text(uiStrings.getString(TextRes.string.aninya_webdav_folder_url_https_webdav_yandex_ru)) },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -720,38 +756,77 @@ fun SyncAndBackupScreen(
                                 OutlinedTextField(
                                     value = webDavUser,
                                     onValueChange = { webDavUser = it },
-                                    label = { Text("Логин") },
+                                    label = { Text(uiStrings.getString(TextRes.string.aninya_username)) },
                                     singleLine = true,
                                     modifier = Modifier.weight(1f),
                                 )
-                                OutlinedTextField(
-                                    value = webDavPass,
-                                    onValueChange = { webDavPass = it },
-                                    label = { Text("Пароль приложения") },
-                                    visualTransformation = PasswordVisualTransformation(),
-                                    singleLine = true,
+                                OutlinedSecureTextField(
+                                    state = webDavPass,
+                                    textObfuscationMode = TextObfuscationMode.Hidden,
+                                    label = { Text(uiStrings.getString(TextRes.string.aninya_app_password)) },
                                     modifier = Modifier.weight(1f),
                                 )
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
-                                    onClick = { viewModel.uploadWebDav(WebDavConfig(webDavUrl, webDavUser, webDavPass)) },
+                                    onClick = { viewModel.uploadWebDav(WebDavConfig(webDavUrl, webDavUser, webDavPass.text.toString())) },
                                     enabled = webDavUrl.isNotBlank() && !state.isBusy,
                                     shape = RoundedCornerShape(999.dp),
                                 ) {
                                     Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.size(6.dp))
-                                    Text("Загрузить")
+                                    Text(uiStrings.getString(TextRes.string.aninya_upload))
                                 }
                                 OutlinedButton(
-                                    onClick = { pendingWebDavRestore = true },
+                                    onClick = { restoreAutomatic = false; pendingWebDavRestore = true },
                                     enabled = webDavUrl.isNotBlank() && !state.isBusy,
                                     shape = RoundedCornerShape(999.dp),
                                 ) {
                                     Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.size(6.dp))
-                                    Text("Скачать")
+                                    Text(uiStrings.getString(TextRes.string.aninya_download))
                                 }
+                            }
+                            Text(
+                                uiStrings.getString(TextRes.string.profile_backup_files,
+                                    viewModel.backupFilename(false), viewModel.backupFilename(true)),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            val destination = WebDavConfig(webDavUrl, webDavUser, webDavPass.text.toString())
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(uiStrings.getString(TextRes.string.aninya_daily_webdav_backup))
+                                    Text(
+                                        state.scheduledDestination?.let { uiStrings.getString(TextRes.string.aninya_automatic_backup_folder, it) }
+                                            ?: uiStrings.getString(TextRes.string.aninya_runs_on_an_unmetered_network_when_the),
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                Switch(
+                                    checked = state.scheduledDestination != null,
+                                    enabled = !state.isBusy,
+                                    onCheckedChange = { enabled ->
+                                        viewModel.setScheduledBackup(if (enabled) destination else null)
+                                    },
+                                )
+                            }
+                            state.lastBackupAttempt?.let { attempt ->
+                                val message = if (attempt.successful) TextRes.string.backup_last_success
+                                    else TextRes.string.backup_last_failure
+                                val timestamp = java.text.DateFormat.getDateTimeInstance(
+                                    java.text.DateFormat.SHORT, java.text.DateFormat.SHORT,
+                                ).format(java.util.Date(attempt.timestamp))
+                                Text(
+                                    uiStrings.getString(message, timestamp),
+                                    color = if (attempt.successful) MaterialTheme.colorScheme.onSurfaceVariant
+                                        else MaterialTheme.colorScheme.error,
+                                )
+                            }
+                            TextButton(
+                                enabled = !state.isBusy && destination.isConfigured,
+                                onClick = { restoreAutomatic = true; pendingWebDavRestore = true },
+                            ) {
+                                Text(uiStrings.getString(TextRes.string.aninya_restore_daily_backup_from_this_folder))
                             }
                         }
                     }

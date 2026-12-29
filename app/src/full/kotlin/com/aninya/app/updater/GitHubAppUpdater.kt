@@ -1,9 +1,15 @@
 package com.aninya.app.updater
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import kotlinx.coroutines.ensureActive
 import androidx.core.content.FileProvider
+import androidx.core.net.toUri
 import com.aninya.core.common.AppError
 import com.aninya.core.common.AppResult
 import com.aninya.core.common.IoDispatcher
@@ -59,7 +65,7 @@ class GitHubAppUpdater @Inject constructor(
     ): AppResult<AppUpdateInfo?> = withContext(ioDispatcher) {
         val slug = ReleaseUpdateLogic.normalizeRepoSlug(repoSlug)
             ?: return@withContext AppResult.Error(
-                AppError.Unknown("Укажите репозиторий GitHub в формате owner/repo"),
+                AppError.Unknown(appText(TextRes.string.aninya_enter_a_github_repository_in_owner_repo)),
             )
 
         runCatching {
@@ -72,12 +78,12 @@ class GitHubAppUpdater @Inject constructor(
             val body = okHttpClient.newCall(request).execute().use { resp ->
                 if (resp.code == 404) {
                     return@withContext AppResult.Error(
-                        AppError.Network("Релизы в репозитории $slug ещё не опубликованы"),
+                        AppError.Network(appText(TextRes.string.aninya_no_releases_have_been_published_in_yet, slug)),
                     )
                 }
                 if (!resp.isSuccessful) {
                     return@withContext AppResult.Error(
-                        AppError.Network("GitHub API вернул HTTP ${resp.code}"),
+                        AppError.Network(appText(TextRes.string.aninya_github_api_returned_http, resp.code)),
                     )
                 }
                 resp.body.string()
@@ -97,7 +103,7 @@ class GitHubAppUpdater @Inject constructor(
                 supportedAbis = Build.SUPPORTED_ABIS.toList(),
                 preferFullFlavor = true,
             ) ?: return@withContext AppResult.Error(
-                AppError.Unknown("В релизе ${release.tagName} нет подходящего APK для ${Build.SUPPORTED_ABIS.firstOrNull().orEmpty()}"),
+                AppError.Unknown(appText(TextRes.string.aninya_release_has_no_apk_for, release.tagName, Build.SUPPORTED_ABIS.firstOrNull().orEmpty())),
             )
 
             // Пытаемся подтянуть SHA256SUMS.txt, если он прикреплён к релизу, иначе ищем SHA-256 в описании
@@ -123,7 +129,7 @@ class GitHubAppUpdater @Inject constructor(
             )
         }.fold(
             onSuccess = { AppResult.Success(it) },
-            onFailure = { e -> AppResult.Error(AppError.Network("Ошибка проверки обновлений: ${e.message}", e)) },
+            onFailure = { e -> AppResult.Error(AppError.Network(appText(TextRes.string.aninya_could_not_check_for_updates, e.message), e)) },
         )
     }
 
@@ -131,16 +137,19 @@ class GitHubAppUpdater @Inject constructor(
         update: AppUpdateInfo,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): AppResult<Unit> = withContext(ioDispatcher) {
+        if (update.expectedSha256.isNullOrBlank()) {
+            return@withContext AppResult.Error(AppError.Unknown(appText(TextRes.string.aninya_the_release_has_no_sha_256_checksum)))
+        }
         val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
         val safeName = update.apkName.replace(Regex("[^A-Za-z0-9._-]"), "_")
         val targetFile = File(updatesDir, safeName)
-        val tmpFile = File(updatesDir, "$safeName.part")
+        val tmpFile = File(updatesDir, "${java.util.UUID.randomUUID()}.apk")
 
         runCatching {
             val request = Request.Builder().url(update.apkDownloadUrl).build()
             val actualSha256 = okHttpClient.newCall(request).execute().use { resp ->
                 if (!resp.isSuccessful) {
-                    error("Не удалось скачать APK: HTTP ${resp.code}")
+                    error(appText(TextRes.string.aninya_could_not_download_the_apk_http, resp.code))
                 }
                 val body = resp.body
                 val total = body.contentLength().takeIf { it > 0L } ?: update.apkSizeBytes
@@ -151,8 +160,12 @@ class GitHubAppUpdater @Inject constructor(
                 body.byteStream().use { input ->
                     FileOutputStream(tmpFile).use { out ->
                         while (true) {
+                            ensureActive()
                             val read = input.read(buffer)
                             if (read <= 0) break
+                            require(update.apkSizeBytes <= 0 || downloaded + read <= update.apkSizeBytes) {
+                                appText(TextRes.string.invalid_apk)
+                            }
                             out.write(buffer, 0, read)
                             digest.update(buffer, 0, read)
                             downloaded += read
@@ -163,30 +176,25 @@ class GitHubAppUpdater @Inject constructor(
                 digest.digest().joinToString("") { "%02x".format(it) }
             }
 
-            if (update.expectedSha256.isNullOrBlank()) {
-                tmpFile.delete()
-                error("В релизе отсутствует контрольная сумма SHA-256 (SHA256SUMS.txt) — установка заблокирована для безопасности.")
-            }
             if (!actualSha256.equals(update.expectedSha256, ignoreCase = true)) {
                 tmpFile.delete()
-                error("Контрольная сумма SHA-256 не совпала! Установка заблокирована.")
+                error(appText(TextRes.string.aninya_sha_256_checksum_mismatch_installation_was_blocked))
             }
 
-            if (targetFile.exists()) targetFile.delete()
-            if (!tmpFile.renameTo(targetFile)) {
-                tmpFile.copyTo(targetFile, overwrite = true)
-                tmpFile.delete()
-            }
+            require(matchesInstalledPackage(tmpFile)) { appText(TextRes.string.invalid_apk) }
+            ensureActive()
+            java.nio.file.Files.move(
+                tmpFile.toPath(), targetFile.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            )
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                !context.packageManager.canRequestPackageInstalls()
-            ) {
+            if (!context.packageManager.canRequestPackageInstalls()) {
                 val settingsIntent = Intent(
                     android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    android.net.Uri.parse("package:${context.packageName}"),
+                    "package:${context.packageName}".toUri(),
                 ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 runCatching { context.startActivity(settingsIntent) }
-                error("Разрешите установку приложений из этого источника в открывшихся настройках и нажмите «Установить» ещё раз.")
+                error(appText(TextRes.string.aninya_allow_installation_from_this_source_in_settings))
             }
 
             val uri = FileProvider.getUriForFile(
@@ -203,8 +211,28 @@ class GitHubAppUpdater @Inject constructor(
             onSuccess = { AppResult.Success(Unit) },
             onFailure = { e ->
                 tmpFile.delete()
-                AppResult.Error(AppError.Unknown(e.message ?: "Ошибка установки обновления", e))
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                AppResult.Error(AppError.Unknown(e.message ?: appText(TextRes.string.aninya_could_not_install_the_update), e))
             },
+        )
+    }
+
+    @Suppress("DEPRECATION")
+    private fun matchesInstalledPackage(apk: File): Boolean {
+        val pm = context.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else PackageManager.GET_SIGNATURES
+        val current = pm.getPackageInfo(context.packageName, flags)
+        val candidate = pm.getPackageArchiveInfo(apk.absolutePath, flags) ?: return false
+        fun PackageInfo.signers(): Set<String> {
+            val certs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                signingInfo?.apkContentsSigners
+            } else signatures
+            return certs.orEmpty().map { it.toCharsString() }.toSet()
+        }
+        return ReleaseUpdateLogic.acceptsPackage(
+            context.packageName, current.signers(), candidate.packageName, candidate.signers(),
         )
     }
 

@@ -1,5 +1,7 @@
 package com.aninya.data.catalog
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import com.aninya.core.common.AppError
 import com.aninya.core.common.AppResult
 import com.aninya.core.common.IoDispatcher
@@ -213,7 +215,7 @@ class ShikimoriCatalogClient @Inject constructor(
             is AppResult.Error -> res
             is AppResult.Success -> {
                 val found = res.data.firstOrNull()
-                    ?: return@withContext AppResult.Error(AppError.Unknown("Аниме Shikimori #$shikimoriId не найдено"))
+                    ?: return@withContext AppResult.Error(AppError.Unknown(appText(TextRes.string.aninya_shikimori_anime_not_found, shikimoriId)))
                 AppResult.Success(found)
             }
         }
@@ -264,7 +266,7 @@ class ShikimoriCatalogClient @Inject constructor(
                         return@withContext runCatching {
                             AppResult.Success(parseSimilarAnimes(json, body, base).take(limit))
                         }.getOrElse { e ->
-                            AppResult.Error(AppError.Parsing("Ошибка разбора похожих аниме: ${e.message}", e))
+                            AppResult.Error(AppError.Parsing(appText(TextRes.string.aninya_could_not_parse_similar_titles, e.message), e))
                         }
                     }
                     lastError = AppError.Network("Shikimori similar HTTP ${resp.code}")
@@ -273,7 +275,7 @@ class ShikimoriCatalogClient @Inject constructor(
                 lastError = AppError.BlockedOrMirrorRequired(base, cause = t)
             }
         }
-        AppResult.Error(lastError ?: AppError.Network("Не удалось загрузить похожие аниме"))
+        AppResult.Error(lastError ?: AppError.Network(appText(TextRes.string.aninya_could_not_load_similar_titles)))
     }
 
     private suspend fun <T> executeGraphQl(
@@ -285,7 +287,7 @@ class ShikimoriCatalogClient @Inject constructor(
             val parsed = json.decodeFromString<ShikiGraphQlResponse>(raw.data)
             AppResult.Success(parse(parsed))
         }.getOrElse { e ->
-            AppResult.Error(AppError.Parsing("Ошибка разбора Shikimori GraphQL: ${e.message}", e))
+            AppResult.Error(AppError.Parsing(appText(TextRes.string.aninya_could_not_parse_shikimori_graphql_response, e.message), e))
         }
     }
 
@@ -309,7 +311,7 @@ class ShikimoriCatalogClient @Inject constructor(
                     when {
                         resp.isSuccessful -> return AppResult.Success(body)
                         resp.code == 429 -> {
-                            lastError = AppError.Network("Shikimori временно ограничил частоту запросов (HTTP 429)")
+                            lastError = AppError.Network(appText(TextRes.string.aninya_shikimori_rate_limit_reached_http_429))
                         }
                         resp.code == 451 || resp.code >= 500 -> {
                             lastError = AppError.BlockedOrMirrorRequired(base)
@@ -322,12 +324,12 @@ class ShikimoriCatalogClient @Inject constructor(
             } catch (t: Throwable) {
                 lastError = AppError.BlockedOrMirrorRequired(
                     host = base,
-                    message = "Не удалось подключиться к $base (${t.javaClass.simpleName})",
+                    message = appText(TextRes.string.aninya_could_not_connect_to, base, t.javaClass.simpleName),
                     cause = t,
                 )
             }
         }
-        return AppResult.Error(lastError ?: AppError.Network("Все зеркала Shikimori недоступны"))
+        return AppResult.Error(lastError ?: AppError.Network(appText(TextRes.string.aninya_all_shikimori_mirrors_are_unavailable)))
     }
 
     companion object {
@@ -429,21 +431,21 @@ class ShikimoriCatalogClient @Inject constructor(
                 }
                 .distinctBy { it.url }
                 .take(4)
-                .map { AnimeTrailer(name = it.name?.takeIf { n -> n.isNotBlank() } ?: "Трейлер", url = it.url) }
+                .map { AnimeTrailer(name = it.name?.takeIf { n -> n.isNotBlank() } ?: appText(TextRes.string.aninya_trailer), url = it.url) }
 
             val related = dto.related.mapNotNull { rel ->
                 val relAnime = rel.anime?.toDomainAnime() ?: return@mapNotNull null
                 val label = rel.relationText?.takeIf { it.isNotBlank() }
                     ?: when (rel.relationKind?.lowercase()) {
-                        "sequel" -> "Продолжение"
-                        "prequel" -> "Предыстория"
-                        "side_story" -> "Побочная история"
-                        "spin_off" -> "Спин-офф"
-                        "alternative_version" -> "Альт. версия"
-                        "alternative_setting" -> "Альт. сеттинг"
-                        "summary" -> "Рекап"
-                        "parent_story" -> "Основная история"
-                        else -> "Связанное"
+                        "sequel" -> appText(TextRes.string.aninya_sequel)
+                        "prequel" -> appText(TextRes.string.aninya_prequel)
+                        "side_story" -> appText(TextRes.string.aninya_side_story)
+                        "spin_off" -> appText(TextRes.string.aninya_spin_off)
+                        "alternative_version" -> appText(TextRes.string.aninya_alternative_version)
+                        "alternative_setting" -> appText(TextRes.string.aninya_alternative_setting)
+                        "summary" -> appText(TextRes.string.aninya_recap)
+                        "parent_story" -> appText(TextRes.string.aninya_main_story)
+                        else -> appText(TextRes.string.aninya_related)
                     }
                 RelatedAnimeItem(relationLabel = label, anime = relAnime)
             }.distinctBy { it.anime.id }
@@ -454,7 +456,7 @@ class ShikimoriCatalogClient @Inject constructor(
                     if (ch.id.isBlank()) return@mapNotNull null
                     val isMain = role.rolesEn.any { it.equals("Main", ignoreCase = true) } ||
                         role.rolesRu.any { it.equals("Main", ignoreCase = true) || it.contains("Главн", ignoreCase = true) }
-                    val roleRu = if (isMain) "Главный" else "Второстепенный"
+                    val roleRu = if (isMain) appText(TextRes.string.aninya_main_174) else appText(TextRes.string.aninya_supporting)
                     val nameRu = ch.russian?.takeIf { it.isNotBlank() } ?: ch.name.ifBlank { return@mapNotNull null }
                     val img = ch.poster?.mainUrl?.takeIf { it.isNotBlank() } ?: ch.poster?.originalUrl?.takeIf { it.isNotBlank() }
                     AnimeCharacterItem(
@@ -503,8 +505,8 @@ class ShikimoriCatalogClient @Inject constructor(
                     Anime(
                         id = "shiki:${dto.id}",
                         shikimoriId = dto.id,
-                        malId = dto.id,
-                        titleRu = dto.russian?.takeIf { it.isNotBlank() } ?: dto.name.ifBlank { "Аниме #${dto.id}" },
+                        malId = null,
+                        titleRu = dto.russian?.takeIf { it.isNotBlank() } ?: dto.name.ifBlank { appText(TextRes.string.aninya_anime, dto.id) },
                         titleRomaji = dto.name.takeIf { it.isNotBlank() },
                         posterUrl = posterUrl,
                         episodesTotal = dto.episodes?.takeIf { it > 0 },
@@ -531,10 +533,10 @@ class ShikimoriCatalogClient @Inject constructor(
 
         private fun ShikiGraphQlAnimeDto.toDomainAnime(): Anime? {
             val shikiId = id.toLongOrNull() ?: return null
-            val mal = malId?.toLongOrNull() ?: shikiId
+            val mal = malId?.toLongOrNull()?.takeIf { it > 0L }
             val titleRuClean = russian?.takeIf { it.isNotBlank() }
                 ?: english?.takeIf { it.isNotBlank() }
-                ?: name.ifBlank { "Аниме #$shikiId" }
+                ?: name.ifBlank { appText(TextRes.string.aninya_anime, shikiId) }
             val posterUrl = poster?.originalUrl?.takeIf { it.isNotBlank() }
                 ?: poster?.mainUrl?.takeIf { it.isNotBlank() }
             return Anime(

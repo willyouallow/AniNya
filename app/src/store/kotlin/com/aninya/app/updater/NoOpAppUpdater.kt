@@ -1,5 +1,7 @@
 package com.aninya.app.updater
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import com.aninya.core.common.AppError
 import com.aninya.core.common.AppResult
 import javax.inject.Inject
@@ -22,6 +24,6 @@ class NoOpAppUpdater @Inject constructor() : AppUpdater {
         update: AppUpdateInfo,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): AppResult<Unit> = AppResult.Error(
-        AppError.Unknown("В Store-версии обновления управляются магазином приложений"),
+        AppError.Unknown(appText(TextRes.string.aninya_the_app_store_manages_updates_for_this)),
     )
 }

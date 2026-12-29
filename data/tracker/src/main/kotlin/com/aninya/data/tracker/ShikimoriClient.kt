@@ -1,5 +1,7 @@
 package com.aninya.data.tracker
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import com.aninya.core.common.AppError
 import com.aninya.core.common.AppResult
 import com.aninya.core.common.IoDispatcher
@@ -19,21 +21,21 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URLEncoder
 import javax.inject.Inject
-import javax.inject.Singleton
 
 /**
  * REST-клиент Shikimori API v1/v2 с автоматическим перебором зеркал (`.one`/`.io`/`.rip`),
  * OAuth 2.0 (шифрование токенов в Android Keystore AES-256-GCM) и загрузкой комментариев.
  */
-@Singleton
 class ShikimoriClient @Inject constructor(
-    private val okHttpClient: OkHttpClient,
+    okHttpClient: OkHttpClient,
     private val mirrorConfigManager: MirrorConfigManager,
     private val secureTokenStore: SecureTokenStore,
     private val oauthConfig: ShikimoriOAuthConfig,
     private val json: Json,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
+    private val okHttpClient = okHttpClient.newBuilder().followRedirects(false).followSslRedirects(false).build()
+
     val hasBuiltInCredentials: Boolean
         get() = oauthConfig.isConfigured
 
@@ -54,19 +56,6 @@ class ShikimoriClient @Inject constructor(
         }
     }
 
-    fun saveClientCredentials(clientId: String, clientSecret: String) {
-        val cleanId = clientId.trim()
-        val cleanSecret = clientSecret.trim()
-        // Не дублируем встроенные ключи в пользовательское хранилище, если они совпадают с дефолтными
-        if (cleanId == oauthConfig.defaultClientId.trim() && cleanSecret == oauthConfig.defaultClientSecret.trim()) {
-            secureTokenStore.removeSecret(KEY_CLIENT_ID)
-            secureTokenStore.removeSecret(KEY_CLIENT_SECRET)
-        } else {
-            secureTokenStore.putSecret(KEY_CLIENT_ID, cleanId)
-            secureTokenStore.putSecret(KEY_CLIENT_SECRET, cleanSecret)
-        }
-    }
-
     suspend fun buildAuthorizeUrl(
         clientId: String,
         redirectUri: String = DEFAULT_REDIRECT_URI,
@@ -74,7 +63,7 @@ class ShikimoriClient @Inject constructor(
         val base = getMirrors().first().trimEnd('/')
         val encodedRedirect = URLEncoder.encode(redirectUri, "UTF-8")
         val encodedScope = URLEncoder.encode("user_rates comments", "UTF-8")
-        return "$base/oauth/authorize?client_id=${clientId.trim()}&redirect_uri=$encodedRedirect&response_type=code&scope=$encodedScope"
+        return "$base/oauth/authorize?client_id=${URLEncoder.encode(clientId.trim(), "UTF-8")}&redirect_uri=$encodedRedirect&response_type=code&scope=$encodedScope"
     }
 
     suspend fun exchangeAuthorizationCode(
@@ -84,9 +73,8 @@ class ShikimoriClient @Inject constructor(
         redirectUri: String = DEFAULT_REDIRECT_URI,
     ): AppResult<ShikimoriAccount> = withContext(ioDispatcher) {
         if (code.isBlank() || clientId.isBlank() || clientSecret.isBlank()) {
-            return@withContext AppResult.Error(AppError.Unauthorized("Укажите Client ID, Client Secret и код авторизации"))
+            return@withContext AppResult.Error(AppError.Unauthorized(appText(TextRes.string.aninya_enter_client_id_client_secret_and_authorization)))
         }
-        saveClientCredentials(clientId, clientSecret)
 
         val form = FormBody.Builder()
             .add("grant_type", "authorization_code")
@@ -107,19 +95,18 @@ class ShikimoriClient @Inject constructor(
             is AppResult.Error -> tokenRes
             is AppResult.Success -> {
                 val dto = runCatching { json.decodeFromString<ShikimoriTokenDto>(tokenRes.data) }.getOrNull()
-                    ?: return@withContext AppResult.Error(AppError.Parsing("Некорректный ответ OAuth от Shikimori"))
+                    ?: return@withContext AppResult.Error(AppError.Parsing(appText(TextRes.string.aninya_invalid_shikimori_oauth_response)))
                 if (dto.accessToken.isBlank()) {
-                    return@withContext AppResult.Error(AppError.Unauthorized("Shikimori не вернул access_token"))
+                    return@withContext AppResult.Error(AppError.Unauthorized(appText(TextRes.string.aninya_shikimori_returned_no_access_token)))
                 }
-                saveTokens(dto)
-                fetchAndSaveWhoAmI()
+                fetchAndSaveWhoAmI(dto, clientId, clientSecret)
             }
         }
     }
 
-    fun logout() {
-        listOf(KEY_ACCESS_TOKEN, KEY_REFRESH_TOKEN, KEY_EXPIRES_AT, KEY_USER_ID, KEY_NICKNAME, KEY_AVATAR)
-            .forEach { secureTokenStore.removeSecret(it) }
+    fun logout(): Boolean {
+        val keys = listOf(KEY_ACCESS_TOKEN, KEY_REFRESH_TOKEN, KEY_EXPIRES_AT, KEY_USER_ID, KEY_NICKNAME, KEY_AVATAR)
+        return secureTokenStore.putSecrets(keys.associateWith { null } + OAuthSessions.cleared("shikimori"))
     }
 
     internal suspend fun fetchUserRates(userId: Long): AppResult<List<ShikimoriUserRateDto>> = withContext(ioDispatcher) {
@@ -135,7 +122,27 @@ class ShikimoriClient @Inject constructor(
             is AppResult.Error -> res
             is AppResult.Success -> runCatching {
                 AppResult.Success(json.decodeFromString<List<ShikimoriUserRateDto>>(res.data))
-            }.getOrElse { AppResult.Error(AppError.Parsing("Ошибка разбора user_rates", it)) }
+            }.getOrElse { AppResult.Error(AppError.Parsing(appText(TextRes.string.aninya_could_not_parse_user_rates), it)) }
+        }
+    }
+
+    internal suspend fun deleteUserRate(userId: Long, animeId: Long): AppResult<Unit> = withContext(ioDispatcher) {
+        val lookup = executeAuthenticatedAcrossMirrors { base, token ->
+            Request.Builder().url("$base/api/v2/user_rates?user_id=$userId&target_type=Anime&target_id=$animeId")
+                .header("User-Agent", USER_AGENT).header("Authorization", "Bearer $token").get().build()
+        }
+        if (lookup is AppResult.Error) return@withContext lookup
+        val rates = json.decodeFromString<List<ShikimoriUserRateDto>>((lookup as AppResult.Success).data)
+        val rate = rates.firstOrNull { it.targetId == animeId && it.userId == userId && it.targetType == "Anime" }
+            ?: return@withContext if (rates.isEmpty()) AppResult.Success(Unit)
+            else AppResult.Error(AppError.Parsing(appText(TextRes.string.aninya_could_not_verify_shikimori_entry)))
+        require(rate.id > 0)
+        when (val result = executeAuthenticatedAcrossMirrors(false) { base, token ->
+            Request.Builder().url("$base/api/v2/user_rates/${rate.id}")
+                .header("User-Agent", USER_AGENT).header("Authorization", "Bearer $token").delete().build()
+        }) {
+            is AppResult.Success -> AppResult.Success(Unit)
+            is AppResult.Error -> result
         }
     }
 
@@ -210,7 +217,7 @@ class ShikimoriClient @Inject constructor(
                 val mapped = rawList.map { dto ->
                     ShikimoriComment(
                         id = dto.id,
-                        authorNickname = dto.user?.nickname?.ifBlank { "Аноним" } ?: "Аноним",
+                        authorNickname = dto.user?.nickname?.ifBlank { appText(TextRes.string.aninya_anonymous) } ?: appText(TextRes.string.aninya_anonymous),
                         authorAvatarUrl = dto.user?.avatar,
                         createdAt = dto.createdAt.take(10),
                         rawBody = dto.body,
@@ -224,7 +231,7 @@ class ShikimoriClient @Inject constructor(
                         hasMore = mapped.size >= limit,
                     ),
                 )
-            }.getOrElse { AppResult.Error(AppError.Parsing("Ошибка разбора комментариев Shikimori", it)) }
+            }.getOrElse { AppResult.Error(AppError.Parsing(appText(TextRes.string.aninya_could_not_parse_shikimori_comments), it)) }
         }
     }
 
@@ -254,9 +261,10 @@ class ShikimoriClient @Inject constructor(
         }
     }
 
-    private suspend fun fetchAndSaveWhoAmI(): AppResult<ShikimoriAccount> {
-        val token = secureTokenStore.getSecret(KEY_ACCESS_TOKEN)
-            ?: return AppResult.Error(AppError.Unauthorized("Токен отсутствует"))
+    private suspend fun fetchAndSaveWhoAmI(
+        tokens: ShikimoriTokenDto, clientId: String, clientSecret: String,
+    ): AppResult<ShikimoriAccount> {
+        val token = tokens.accessToken
         val res = executeAcrossMirrors { base ->
             Request.Builder()
                 .url("$base/api/users/whoami")
@@ -269,23 +277,33 @@ class ShikimoriClient @Inject constructor(
             is AppResult.Error -> res
             is AppResult.Success -> runCatching {
                 val dto = json.decodeFromString<ShikimoriWhoAmIDto>(res.data)
-                if (dto.id <= 0L) error("Пустой user id")
-                secureTokenStore.putSecret(KEY_USER_ID, dto.id.toString())
-                secureTokenStore.putSecret(KEY_NICKNAME, dto.nickname)
-                dto.avatar?.let { secureTokenStore.putSecret(KEY_AVATAR, it) }
+                if (dto.id <= 0L) error(appText(TextRes.string.aninya_missing_user_id))
+                val useDefaults = clientId.trim() == oauthConfig.defaultClientId.trim() &&
+                    clientSecret.trim() == oauthConfig.defaultClientSecret.trim()
+                val saved = secureTokenStore.putSecrets(
+                    mapOf(
+                        KEY_USER_ID to dto.id.toString(), KEY_NICKNAME to dto.nickname, KEY_AVATAR to dto.avatar,
+                        KEY_CLIENT_ID to clientId.trim().takeUnless { useDefaults },
+                        KEY_CLIENT_SECRET to clientSecret.trim().takeUnless { useDefaults },
+                        KEY_ACCESS_TOKEN to token, KEY_REFRESH_TOKEN to tokens.refreshToken.takeIf { it.isNotBlank() },
+                        KEY_EXPIRES_AT to (System.currentTimeMillis() + tokens.expiresIn * 1000L).toString(),
+                    ),
+                )
+                if (!saved) return AppResult.Error(AppError.Unknown(appText(TextRes.string.aninya_could_not_save_shikimori_account)))
                 AppResult.Success(ShikimoriAccount(dto.id, dto.nickname, dto.avatar))
-            }.getOrElse { AppResult.Error(AppError.Parsing("Не удалось получить профиль Shikimori", it)) }
+            }.getOrElse { AppResult.Error(AppError.Parsing(appText(TextRes.string.aninya_could_not_load_shikimori_profile), it)) }
         }
     }
 
-    private val refreshMutex = kotlinx.coroutines.sync.Mutex()
+    private class RefreshLock { val mutex = kotlinx.coroutines.sync.Mutex() }
+    private val refreshMutex = secureTokenStore.profile.shared(RefreshLock::class.java) { RefreshLock() }.mutex
 
     private suspend fun executeAuthenticatedAcrossMirrors(
         allowMirrorFailoverOnHttpError: Boolean = true,
         buildRequest: (baseUrl: String, accessToken: String) -> Request,
     ): AppResult<String> {
         val token = ensureValidAccessToken(forceRefresh = false)
-            ?: return AppResult.Error(AppError.Unauthorized("Войдите в Shikimori"))
+            ?: return AppResult.Error(AppError.Unauthorized(appText(TextRes.string.aninya_sign_in_to_shikimori)))
         val firstRes = executeAcrossMirrors(allowMirrorFailoverOnHttpError) { base ->
             buildRequest(base, token)
         }
@@ -330,7 +348,7 @@ class ShikimoriClient @Inject constructor(
         if (res is AppResult.Success) {
             runCatching { json.decodeFromString<ShikimoriTokenDto>(res.data) }.getOrNull()?.let { dto ->
                 if (dto.accessToken.isNotBlank()) {
-                    saveTokens(dto)
+                    if (!saveTokens(dto)) return@withLock null
                     return@withLock dto.accessToken
                 }
             }
@@ -338,18 +356,16 @@ class ShikimoriClient @Inject constructor(
         if (!forceRefresh && now < expiresAt) current else null
     }
 
-    private fun saveTokens(dto: ShikimoriTokenDto) {
-        secureTokenStore.putSecret(KEY_ACCESS_TOKEN, dto.accessToken)
-        if (dto.refreshToken.isNotBlank()) {
-            secureTokenStore.putSecret(KEY_REFRESH_TOKEN, dto.refreshToken)
-        }
-        val expMs = System.currentTimeMillis() + (dto.expiresIn.coerceAtLeast(300L) * 1000L)
-        secureTokenStore.putSecret(KEY_EXPIRES_AT, expMs.toString())
-    }
+    private fun saveTokens(dto: ShikimoriTokenDto): Boolean = secureTokenStore.putSecrets(
+        buildMap {
+            put(KEY_ACCESS_TOKEN, dto.accessToken)
+            if (dto.refreshToken.isNotBlank()) put(KEY_REFRESH_TOKEN, dto.refreshToken)
+            put(KEY_EXPIRES_AT, (System.currentTimeMillis() + dto.expiresIn * 1000L).toString())
+        },
+    )
 
     private suspend fun getMirrors(): List<String> =
-        mirrorConfigManager.getCurrentMirrors().shikimoriMirrors
-            .ifEmpty { listOf("https://shikimori.one", "https://shikimori.io", "https://shikimori.rip") }
+        accountMirrors(mirrorConfigManager.getCurrentMirrors().shikimoriMirrors)
 
     private suspend fun executeAcrossMirrors(
         allowMirrorFailoverOnHttpError: Boolean = true,
@@ -369,20 +385,20 @@ class ShikimoriClient @Inject constructor(
                         val body = response.body.string()
                         when {
                             response.isSuccessful -> return AppResult.Success(body)
-                            response.code == 401 -> return AppResult.Error(AppError.Unauthorized("Сессия Shikimori истекла (HTTP 401)"))
+                            response.code == 401 -> return AppResult.Error(AppError.Unauthorized(appText(TextRes.string.aninya_shikimori_session_expired_http_401)))
                             response.code == 429 && attempt == 1 -> {
                                 val waitSec = response.header("Retry-After")?.toLongOrNull()?.coerceIn(1L, 5L) ?: 2L
                                 waitSec * 1000L
                             }
                             response.code == 451 || response.code >= 500 -> {
                                 lastError = AppError.BlockedOrMirrorRequired(cleanBase)
-                                if (!allowMirrorFailoverOnHttpError) return AppResult.Error(lastError!!)
+                                if (!allowMirrorFailoverOnHttpError) return AppResult.Error(lastError)
                                 -1L
                             }
                             else -> {
                                 lastError = AppError.Network("Shikimori HTTP ${response.code}")
                                 if (!allowMirrorFailoverOnHttpError || response.code in 400..499) {
-                                    return AppResult.Error(lastError!!)
+                                    return AppResult.Error(lastError)
                                 }
                                 -1L
                             }
@@ -398,17 +414,23 @@ class ShikimoriClient @Inject constructor(
                 } catch (e: Exception) {
                     lastError = AppError.BlockedOrMirrorRequired(
                         host = cleanBase,
-                        message = e.message ?: "Ошибка соединения с $cleanBase",
+                        message = e.message ?: appText(TextRes.string.aninya_could_not_connect_to_293, cleanBase),
                         cause = e,
                     )
                     break
                 }
             }
         }
-        return AppResult.Error(lastError ?: AppError.Network("Все зеркала Shikimori недоступны"))
+        return AppResult.Error(lastError ?: AppError.Network(appText(TextRes.string.aninya_all_shikimori_mirrors_are_unavailable)))
     }
 
     companion object {
+        // Remote catalogue configuration can reorder known API origins, never add a token recipient.
+        internal fun accountMirrors(configured: List<String>): List<String> {
+            val trusted = com.aninya.core.model.MirrorConfig().shikimoriMirrors
+            return configured.map { it.trimEnd('/') }.filter { it in trusted }.distinct().ifEmpty { trusted }
+        }
+
         const val DEFAULT_REDIRECT_URI = "aninya://auth/shikimori"
         const val OOB_REDIRECT_URI = "urn:ietf:wg:oauth:2.0:oob"
         private const val USER_AGENT = "AniNya"

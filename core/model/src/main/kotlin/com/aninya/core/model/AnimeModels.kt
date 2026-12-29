@@ -75,6 +75,8 @@ data class VideoStream(
     val headers: Map<String, String> = emptyMap(),
     val audioTrackUrls: List<MediaTrack> = emptyList(),
     val subtitleTrackUrls: List<MediaTrack> = emptyList(),
+    val offlineQuality: String? = null,
+    val offlineWorkId: String? = null,
 )
 
 @Serializable

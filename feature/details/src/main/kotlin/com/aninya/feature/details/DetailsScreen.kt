@@ -1,5 +1,8 @@
 package com.aninya.feature.details
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
+import com.aninya.core.model.episodeLabel
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -102,12 +105,12 @@ import androidx.compose.ui.window.Dialog
 import com.aninya.core.model.DownloadStatus
 import com.aninya.provider.api.ProviderSearchHit
 
-private val WATCH_STATUS_LABELS = mapOf(
-    WatchStatus.WATCHING to "Смотрю",
-    WatchStatus.PLANNED to "В планах",
-    WatchStatus.COMPLETED to "Просмотрено",
-    WatchStatus.ON_HOLD to "Отложено",
-    WatchStatus.DROPPED to "Брошено",
+private val WATCH_STATUS_LABELS get() = mapOf(
+    WatchStatus.WATCHING to appText(TextRes.string.aninya_watching),
+    WatchStatus.PLANNED to appText(TextRes.string.aninya_plan_to_watch_391),
+    WatchStatus.COMPLETED to appText(TextRes.string.aninya_completed),
+    WatchStatus.ON_HOLD to appText(TextRes.string.aninya_on_hold),
+    WatchStatus.DROPPED to appText(TextRes.string.aninya_dropped),
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -120,6 +123,7 @@ fun DetailsScreen(
     onOpenExtensions: (() -> Unit)? = null,
     viewModel: DetailsViewModel = hiltViewModel(),
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     LaunchedEffect(animeId) {
         viewModel.load(animeId)
     }
@@ -147,9 +151,9 @@ fun DetailsScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Text(state.error ?: "Ошибка загрузки", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(state.error ?: uiStrings.getString(TextRes.string.aninya_loading_failed), color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Button(onClick = { viewModel.load(animeId) }, shape = RoundedCornerShape(999.dp)) {
-                                Text("Повторить")
+                                Text(uiStrings.getString(TextRes.string.aninya_retry))
                             }
                         }
                     }
@@ -222,11 +226,13 @@ private fun DetailsContent(
     onRetryComments: () -> Unit,
     onPostComment: (String) -> Unit,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var paletteExtracted by remember(anime.id) { mutableStateOf(false) }
     var manualBindDialogOpen by remember { mutableStateOf(false) }
-    var ratingDialogOpen by remember { mutableStateOf(false) }
+    var ratingDialogOpen by remember(anime.id) { mutableStateOf(false) }
+    var confirmRemoval by remember(anime.id) { mutableStateOf(false) }
     var collectionsDialogOpen by remember { mutableStateOf(false) }
     var episodesGridMode by rememberSaveable { mutableStateOf(false) }
     var episodesDescending by rememberSaveable { mutableStateOf(false) }
@@ -284,8 +290,27 @@ private fun DetailsContent(
         )
     }
 
+    if (confirmRemoval) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmRemoval = false },
+            title = { Text(uiStrings.getString(TextRes.string.confirm_remove_title, anime.titleRu)) },
+            text = { Text(uiStrings.getString(TextRes.string.confirm_remove_body)) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    confirmRemoval = false
+                    onSetWatchStatus(null)
+                }) { Text(uiStrings.getString(TextRes.string.aninya_remove)) }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { confirmRemoval = false }) {
+                    Text(uiStrings.getString(TextRes.string.aninya_cancel))
+                }
+            },
+        )
+    }
+
     if (ratingDialogOpen) {
-        val watchedFromPlayer = state.progressByEpisode.values.count { it.isWatched }
+        val watchedFromPlayer = state.progressByEpisode.values.count { it.isWatched && it.episodeNumber > 0 }
         RatingAndProgressDialog(
             anime = anime,
             initialEntry = state.libraryEntry,
@@ -296,12 +321,14 @@ private fun DetailsContent(
             },
             onRemove = {
                 ratingDialogOpen = false
-                onSetWatchStatus(null)
+                confirmRemoval = true
             },
             onDismiss = { ratingDialogOpen = false },
         )
     }
 
+    val widthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    val episodeColumns = ((widthDp - 32) / 64).coerceIn(3, 12)
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -344,14 +371,14 @@ private fun DetailsContent(
                     IconButton(onClick = onBack) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Назад",
+                            contentDescription = uiStrings.getString(TextRes.string.aninya_back),
                             tint = Color.White,
                         )
                     }
                     IconButton(onClick = { shareAnime(context, anime) }) {
                         Icon(
                             imageVector = Icons.Rounded.Share,
-                            contentDescription = "Поделиться",
+                            contentDescription = uiStrings.getString(TextRes.string.aninya_share),
                             tint = Color.White,
                         )
                     }
@@ -417,9 +444,9 @@ private fun DetailsContent(
                             RatingPill(score = String.format(Locale.US, "%.1f", score))
                         }
                         val statusText = when (anime.status) {
-                            AnimeStatus.ONGOING -> "Онгоинг"
-                            AnimeStatus.RELEASED -> "Вышел"
-                            AnimeStatus.ANONS -> "Анонс"
+                            AnimeStatus.ONGOING -> uiStrings.getString(TextRes.string.aninya_airing)
+                            AnimeStatus.RELEASED -> uiStrings.getString(TextRes.string.aninya_released_426)
+                            AnimeStatus.ANONS -> uiStrings.getString(TextRes.string.aninya_announced)
                             AnimeStatus.UNKNOWN -> ""
                         }
                         val epSummary = buildString {
@@ -456,7 +483,7 @@ private fun DetailsContent(
                 if (state.episodes.isNotEmpty()) {
                     val nextEp = state.nextEpisodeToWatch
                     AniNyaWatchPillButton(
-                        text = "Смотреть $nextEp серию (${state.selectedVoiceover})",
+                        text = uiStrings.getString(TextRes.string.aninya_watch_episode, nextEp.episodeLabel(), state.selectedVoiceover),
                         onClick = { onWatchEpisode(nextEp) },
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -518,14 +545,14 @@ private fun DetailsContent(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = "Озвучка",
+                            text = uiStrings.getString(TextRes.string.aninya_dub),
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         if (state.isScanningVoiceovers) {
                             CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                             Text(
-                                text = "ищем студии…",
+                                text = uiStrings.getString(TextRes.string.aninya_finding_studios),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -542,7 +569,7 @@ private fun DetailsContent(
                                 shape = RoundedCornerShape(999.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                             ) {
-                                Text("⭐ Любимая", style = MaterialTheme.typography.labelSmall)
+                                Text(uiStrings.getString(TextRes.string.aninya_favorite), style = MaterialTheme.typography.labelSmall)
                             }
                         }
                         if (state.isExternalProviderSelected) {
@@ -556,7 +583,7 @@ private fun DetailsContent(
                             ) {
                                 Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(14.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Привязать", style = MaterialTheme.typography.labelSmall)
+                                Text(uiStrings.getString(TextRes.string.aninya_link), style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }
@@ -601,7 +628,7 @@ private fun DetailsContent(
                             onClick = onOpenExtensions,
                             label = {
                                 Text(
-                                    if (state.hasExternalExtensions) "+ Источники" else "+ Ещё озвучки",
+                                    if (state.hasExternalExtensions) uiStrings.getString(TextRes.string.aninya_sources) else uiStrings.getString(TextRes.string.aninya_more_dubs),
                                     color = MaterialTheme.colorScheme.primary,
                                 )
                             },
@@ -622,7 +649,7 @@ private fun DetailsContent(
                             FilterChip(
                                 selected = state.selectedProviderId == provider.id,
                                 onClick = { onSelectProvider(provider.id) },
-                                label = { Text("${provider.displayName} (найти)", style = MaterialTheme.typography.labelSmall) },
+                                label = { Text(uiStrings.getString(TextRes.string.aninya_find, provider.displayName), style = MaterialTheme.typography.labelSmall) },
                             )
                         }
                     }
@@ -630,7 +657,7 @@ private fun DetailsContent(
 
                 if (state.isExternalProviderSelected && state.matchedRemoteTitle != null) {
                     Text(
-                        text = (if (state.isManualMapping) "Привязано вручную: " else "Найдено в источнике: ") + state.matchedRemoteTitle,
+                        text = (if (state.isManualMapping) uiStrings.getString(TextRes.string.aninya_manually_linked_to) else uiStrings.getString(TextRes.string.aninya_found_at)) + state.matchedRemoteTitle,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -643,7 +670,7 @@ private fun DetailsContent(
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                         Text(
-                            text = "Загружаем серии выбранной озвучки…",
+                            text = uiStrings.getString(TextRes.string.aninya_loading_episodes_for_this_dub),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -673,14 +700,14 @@ private fun DetailsContent(
                                         },
                                         shape = RoundedCornerShape(999.dp),
                                     ) {
-                                        Text("Найти вручную")
+                                        Text(uiStrings.getString(TextRes.string.aninya_find_manually))
                                     }
                                 } else if (onOpenExtensions != null) {
                                     Button(
                                         onClick = onOpenExtensions,
                                         shape = RoundedCornerShape(999.dp),
                                     ) {
-                                        Text("Подключить озвучки")
+                                        Text(uiStrings.getString(TextRes.string.aninya_connect_dubs))
                                     }
                                 }
                             }
@@ -716,9 +743,9 @@ private fun DetailsContent(
                         ) {
                             Text(
                                 text = if (state.isExternalProviderSelected) {
-                                    "В найденной странице источника нет серий (возможно, релиз удалён на сайте или выбрался другой сезон)."
+                                    uiStrings.getString(TextRes.string.aninya_this_source_page_has_no_episodes_the)
                                 } else {
-                                    "Серии ещё не добавлены в этом источнике."
+                                    uiStrings.getString(TextRes.string.aninya_no_episodes_have_been_added_to_this)
                                 },
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodyMedium,
@@ -731,7 +758,7 @@ private fun DetailsContent(
                                     },
                                     shape = RoundedCornerShape(999.dp),
                                 ) {
-                                    Text("Выбрать другой релиз в источнике")
+                                    Text(uiStrings.getString(TextRes.string.aninya_select_a_different_release_from_this_source))
                                 }
                             }
                         }
@@ -754,7 +781,7 @@ private fun DetailsContent(
                         )
                     }
                     if (episodesGridMode) {
-                        val gridRows = displayedEpisodes.chunked(5)
+                        val gridRows = displayedEpisodes.chunked(episodeColumns)
                         items(
                             items = gridRows,
                             key = { row -> "grid_row_${row.first().number}" },
@@ -762,6 +789,7 @@ private fun DetailsContent(
                         ) { rowEpisodes ->
                             CompactEpisodesGridRow(
                                 rowEpisodes = rowEpisodes,
+                                columns = episodeColumns,
                                 progressByEpisode = state.progressByEpisode,
                                 onWatchEpisode = onWatchEpisode,
                             )
@@ -840,7 +868,7 @@ private fun DetailsContent(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 Button(onClick = onRetryComments, shape = RoundedCornerShape(999.dp)) {
-                                    Text("Обновить")
+                                    Text(uiStrings.getString(TextRes.string.aninya_refresh))
                                 }
                             }
                         }
@@ -880,6 +908,7 @@ private fun EpisodeRowCard(
     onMarkWatchedUpTo: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     val isWatched = progress?.isWatched == true
     val hideSpoiler = antiSpoilerMode && !isWatched
 
@@ -990,7 +1019,7 @@ private fun EpisodeRowCard(
                     if (isWatched) {
                         Icon(
                             imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = "Просмотрено",
+                            contentDescription = uiStrings.getString(TextRes.string.aninya_completed),
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
@@ -1006,12 +1035,12 @@ private fun EpisodeRowCard(
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     Text(
-                        text = "${episode.number} серия",
+                        text = uiStrings.getString(TextRes.string.aninya_episode_444, episode.number.episodeLabel()),
                         style = MaterialTheme.typography.titleMedium,
                     )
                     if (hideSpoiler) {
                         Text(
-                            text = "Скрыто (Анти-спойлер)",
+                            text = uiStrings.getString(TextRes.string.aninya_hidden_to_prevent_spoilers),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -1029,17 +1058,17 @@ private fun EpisodeRowCard(
                     }
                     episode.durationSeconds?.takeIf { it > 0 }?.let { sec ->
                         Text(
-                            text = "${sec / 60} мин",
+                            text = uiStrings.getString(TextRes.string.aninya_min_446, sec / 60),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
-                if (!isWatched) {
+                if (!isWatched && episode.number > 0) {
                     IconButton(onClick = onMarkWatchedUpTo) {
                         Icon(
                             imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = "Просмотрено до ${episode.number} серии",
+                            contentDescription = uiStrings.getString(TextRes.string.aninya_mark_through_episode_as_watched, episode.number),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                             modifier = Modifier.size(20.dp),
                         )
@@ -1049,7 +1078,7 @@ private fun EpisodeRowCard(
                     DownloadStatus.COMPLETED -> {
                         Icon(
                             imageVector = Icons.Rounded.DownloadDone,
-                            contentDescription = "Скачано",
+                            contentDescription = uiStrings.getString(TextRes.string.aninya_downloaded),
                             tint = AniNyaTokens.SuccessGreen,
                             modifier = Modifier.padding(end = 4.dp),
                         )
@@ -1066,7 +1095,7 @@ private fun EpisodeRowCard(
                         IconButton(onClick = onDownload) {
                             Icon(
                                 imageVector = Icons.Rounded.Download,
-                                contentDescription = "Скачать офлайн",
+                                contentDescription = uiStrings.getString(TextRes.string.aninya_download_for_offline_viewing),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
@@ -1074,7 +1103,7 @@ private fun EpisodeRowCard(
                 }
                 Icon(
                     imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = "Смотреть",
+                    contentDescription = uiStrings.getString(TextRes.string.aninya_watch),
                     tint = MaterialTheme.colorScheme.primary,
                 )
             }
@@ -1100,6 +1129,7 @@ private fun ManualBindDialog(
     onSelectHit: (ProviderSearchHit) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     var query by remember(initialQuery) { mutableStateOf(initialQuery) }
 
     Dialog(onDismissRequest = onDismiss) {
@@ -1113,7 +1143,7 @@ private fun ManualBindDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "Привязать тайтл вручную",
+                    text = uiStrings.getString(TextRes.string.aninya_link_title_manually),
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                 )
                 Row(
@@ -1123,12 +1153,12 @@ private fun ManualBindDialog(
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
-                        label = { Text("Поиск в источнике") },
+                        label = { Text(uiStrings.getString(TextRes.string.aninya_search_source)) },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                     )
                     IconButton(onClick = { onSearch(query) }, enabled = query.isNotBlank() && !state.manualBindSearching) {
-                        Icon(Icons.Rounded.Search, contentDescription = "Найти")
+                        Icon(Icons.Rounded.Search, contentDescription = uiStrings.getString(TextRes.string.aninya_search))
                     }
                 }
                 if (state.manualBindSearching) {
@@ -1181,7 +1211,7 @@ private fun ManualBindDialog(
                     shape = RoundedCornerShape(999.dp),
                     modifier = Modifier.align(Alignment.End),
                 ) {
-                    Text("Закрыть")
+                    Text(uiStrings.getString(TextRes.string.aninya_close))
                 }
             }
         }

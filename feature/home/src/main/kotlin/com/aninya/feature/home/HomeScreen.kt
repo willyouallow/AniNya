@@ -1,5 +1,7 @@
 package com.aninya.feature.home
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.model.episodeLabel
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -76,6 +78,7 @@ fun HomeScreen(
     onOpenTraceSearch: () -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
     when {
@@ -94,12 +97,12 @@ fun HomeScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        text = state.error ?: "Не удалось загрузить каталог",
+                        text = state.error ?: uiStrings.getString(TextRes.string.aninya_could_not_load_catalog),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Button(onClick = { viewModel.refresh(isPullRefresh = false) }, shape = RoundedCornerShape(999.dp)) {
-                        Text("Повторить")
+                        Text(uiStrings.getString(TextRes.string.aninya_retry))
                     }
                 }
             }
@@ -140,7 +143,7 @@ fun HomeScreen(
                             ) {
                                 Icon(Icons.Rounded.Explore, contentDescription = null, modifier = Modifier.size(17.dp))
                                 Spacer(Modifier.width(5.dp))
-                                Text("Свайпер", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(uiStrings.getString(TextRes.string.aninya_swipe), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             FilledTonalButton(
                                 onClick = onOpenTraceSearch,
@@ -150,7 +153,7 @@ fun HomeScreen(
                             ) {
                                 Icon(Icons.Rounded.ImageSearch, contentDescription = null, modifier = Modifier.size(17.dp))
                                 Spacer(Modifier.width(5.dp))
-                                Text("По кадру", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(uiStrings.getString(TextRes.string.aninya_screenshot), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             FilledTonalButton(
                                 onClick = { viewModel.pickRandomAnime(onAnimeClick) },
@@ -161,7 +164,7 @@ fun HomeScreen(
                             ) {
                                 Icon(Icons.Rounded.Casino, contentDescription = null, modifier = Modifier.size(17.dp))
                                 Spacer(Modifier.width(5.dp))
-                                Text(if (state.isPickingRandom) "..." else "Рандом", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(if (state.isPickingRandom) "..." else uiStrings.getString(TextRes.string.aninya_random), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -170,7 +173,7 @@ fun HomeScreen(
                         item(key = "continue", contentType = "continue_rail") {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 SectionHeader(
-                                    title = "Продолжить просмотр",
+                                    title = uiStrings.getString(TextRes.string.aninya_continue_watching),
                                     modifier = Modifier.padding(horizontal = 16.dp),
                                 )
                                 LazyRow(
@@ -202,9 +205,9 @@ fun HomeScreen(
                     if (state.airingToday.isNotEmpty()) {
                         item(key = "airing_today", contentType = "poster_rail") {
                             AnimePosterRail(
-                                title = "Выходит сегодня",
-                                subtitle = "Свежие серии по расписанию",
-                                actionLabel = "Календарь",
+                                title = uiStrings.getString(TextRes.string.aninya_airing_today),
+                                subtitle = uiStrings.getString(TextRes.string.aninya_new_episodes_on_the_schedule),
+                                actionLabel = uiStrings.getString(TextRes.string.aninya_schedule),
                                 onActionClick = onOpenSchedule,
                                 items = state.airingToday,
                                 keyPrefix = "today",
@@ -215,9 +218,9 @@ fun HomeScreen(
 
                     if (state.recommendations.items.isNotEmpty()) {
                         item(key = "personal_recs") {
-                            val sub = state.recommendations.basedOnTitle?.let { "На основе: $it" }
+                            val sub = state.recommendations.basedOnTitle?.let { uiStrings.getString(TextRes.string.aninya_based_on, it) }
                             AnimePosterRail(
-                                title = "Рекомендации для тебя",
+                                title = uiStrings.getString(TextRes.string.aninya_recommended_for_you),
                                 subtitle = sub,
                                 items = state.recommendations.items,
                                 keyPrefix = "rec",
@@ -229,8 +232,8 @@ fun HomeScreen(
                     if (state.popularOngoing.isNotEmpty()) {
                         item(key = "popular_ongoing") {
                             AnimePosterRail(
-                                title = "Популярные онгоинги",
-                                actionLabel = "Все",
+                                title = uiStrings.getString(TextRes.string.aninya_popular_ongoing_series),
+                                actionLabel = uiStrings.getString(TextRes.string.aninya_all),
                                 onActionClick = onOpenCatalog,
                                 items = state.popularOngoing,
                                 keyPrefix = "ongoing",
@@ -242,9 +245,9 @@ fun HomeScreen(
                     if (state.topRated.isNotEmpty()) {
                         item(key = "top_rated") {
                             AnimePosterRail(
-                                title = "Топ по рейтингу",
-                                subtitle = "Лучшие оценки Shikimori (8.0+)",
-                                actionLabel = "Каталог",
+                                title = uiStrings.getString(TextRes.string.aninya_top_rated_569),
+                                subtitle = uiStrings.getString(TextRes.string.aninya_highest_rated_on_shikimori_8_0),
+                                actionLabel = uiStrings.getString(TextRes.string.aninya_catalog),
                                 onActionClick = onOpenCatalog,
                                 items = state.topRated,
                                 keyPrefix = "top",
@@ -256,7 +259,7 @@ fun HomeScreen(
                     if (state.popularMovies.isNotEmpty()) {
                         item(key = "movies") {
                             AnimePosterRail(
-                                title = "Полнометражные фильмы",
+                                title = uiStrings.getString(TextRes.string.aninya_feature_films_571),
                                 items = state.popularMovies,
                                 keyPrefix = "movie",
                                 onAnimeClick = onAnimeClick,
@@ -267,8 +270,8 @@ fun HomeScreen(
                     if (state.latestReleases.isNotEmpty()) {
                         item(key = "latest_libria") {
                             AnimePosterRail(
-                                title = "Свежее в AniLiberty",
-                                subtitle = "Мгновенный запуск во встроенной озвучке",
+                                title = uiStrings.getString(TextRes.string.aninya_new_on_aniliberty),
+                                subtitle = uiStrings.getString(TextRes.string.aninya_start_watching_with_the_built_in_dub),
                                 items = state.latestReleases,
                                 keyPrefix = "latest",
                                 onAnimeClick = onAnimeClick,
@@ -350,6 +353,7 @@ private fun HeroBannerCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     val context = LocalContext.current
     val imageUrl = anime.bannerUrl ?: anime.posterUrl
     val heroRequest = remember(imageUrl) {
@@ -391,7 +395,7 @@ private fun HeroBannerCard(
                     .padding(14.dp),
             ) {
                 Text(
-                    text = "ОНГОИНГ",
+                    text = uiStrings.getString(TextRes.string.aninya_airing_574),
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                     color = Color.Black,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -431,7 +435,7 @@ private fun HeroBannerCard(
                         anime.year?.let { add(it.toString()) }
                         anime.episodesAired?.let { ep ->
                             val total = anime.episodesTotal?.let { "/$it" } ?: ""
-                            add("$ep$total сер.")
+                            add(uiStrings.getString(TextRes.string.aninya_ep_575, ep, total))
                         }
                     }.joinToString(" • ")
                 }
@@ -451,7 +455,7 @@ private fun HeroBannerCard(
                     Spacer(modifier = Modifier.width(1.dp))
                 }
                 AniNyaWatchPillButton(
-                    text = "Смотреть",
+                    text = uiStrings.getString(TextRes.string.aninya_watch),
                     onClick = onClick,
                 )
             }
@@ -500,6 +504,7 @@ private fun ContinueWatchingCard(
     item: ContinueWatchingItem,
     onClick: () -> Unit,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     val context = LocalContext.current
     val thumbUrl = item.anime.bannerUrl ?: item.anime.posterUrl
     val thumbRequest = remember(thumbUrl) {
@@ -553,7 +558,7 @@ private fun ContinueWatchingCard(
                     }
                 }
                 Text(
-                    text = "${item.progress.episodeNumber} серия",
+                    text = uiStrings.getString(TextRes.string.aninya_episode_444, item.progress.episodeNumber.episodeLabel()),
                     style = MaterialTheme.typography.labelSmall,
                     color = Color.White,
                     modifier = Modifier

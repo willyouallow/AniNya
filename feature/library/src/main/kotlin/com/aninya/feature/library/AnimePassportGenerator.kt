@@ -1,5 +1,7 @@
 package com.aninya.feature.library
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -118,7 +120,7 @@ class AnimePassportGenerator @Inject constructor(
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             letterSpacing = 0.08f
         }
-        canvas.drawText("ANINYA • ПАСПОРТ", 104f, 122f, brandTextPaint)
+        canvas.drawText(appText(TextRes.string.aninya_aninya_passport), 104f, 122f, brandTextPaint)
 
         // 3. Аватар + Ник + Архетип
         val avatarCx = 152f
@@ -179,10 +181,10 @@ class AnimePassportGenerator @Inject constructor(
         val hours = estimatedMinutes / 60L
         val days = estimatedMinutes / (60f * 24f)
         val kpis = listOf(
-            Triple("$totalTitles", "Тайтлов в списке", "#9D6BFF"),
-            Triple("$totalEpisodes", "Серий просмотрено", "#38BDF8"),
-            Triple("${hours} ч", String.format(Locale.US, "≈ %.1f дн. жизни", days), "#F472B6"),
-            Triple(averageScore?.let { String.format(Locale.US, "%.1f ★", it) } ?: "—", "Средняя оценка", "#FBBF24"),
+            Triple("$totalTitles", appText(TextRes.string.aninya_titles_in_library), "#9D6BFF"),
+            Triple("$totalEpisodes", appText(TextRes.string.aninya_episodes_watched_579), "#38BDF8"),
+            Triple(appText(TextRes.string.aninya_h_580, hours), String.format(Locale.US, appText(TextRes.string.aninya_1f_days), days), "#F472B6"),
+            Triple(averageScore?.let { String.format(Locale.US, "%.1f ★", it) } ?: "—", appText(TextRes.string.aninya_average_rating), "#FBBF24"),
         )
         val cardW = 452f
         val cardH = 176f
@@ -226,7 +228,7 @@ class AnimePassportGenerator @Inject constructor(
             textSize = 40f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
-        canvas.drawText("Любимые тайтлы", 72f, postersSectionY, sectionTitlePaint)
+        canvas.drawText(appText(TextRes.string.aninya_favorite_titles), 72f, postersSectionY, sectionTitlePaint)
 
         val posterW = 294f
         val posterH = 420f
@@ -238,7 +240,7 @@ class AnimePassportGenerator @Inject constructor(
                 color = Color.parseColor("#8E8AA3")
                 textSize = 30f
             }
-            canvas.drawText("Оцени тайтлы в библиотеке, чтобы они появились здесь", 72f, posterTop + 70f, emptyPaint)
+            canvas.drawText(appText(TextRes.string.aninya_rate_titles_in_your_library_to_see), 72f, posterTop + 70f, emptyPaint)
         } else {
             displayPosters.forEachIndexed { idx, item ->
                 val left = 72f + idx * (posterW + posterGap)
@@ -293,7 +295,7 @@ class AnimePassportGenerator @Inject constructor(
 
         // 6. Топ-5 любимых жанров
         val genresY = 1384f
-        canvas.drawText("Любимые жанры", 72f, genresY, sectionTitlePaint)
+        canvas.drawText(appText(TextRes.string.aninya_favorite_genres), 72f, genresY, sectionTitlePaint)
         val displayGenres = topGenres.take(5)
         displayGenres.forEachIndexed { idx, g ->
             val y = genresY + 56f + idx * 78f
@@ -335,7 +337,7 @@ class AnimePassportGenerator @Inject constructor(
             textSize = 28f
             textAlign = Paint.Align.CENTER
         }
-        canvas.drawText("AniNya • Open-Source Anime Client", w / 2f, h - 64f, footerPaint)
+        canvas.drawText(appText(TextRes.string.passport_footer), w / 2f, h - 64f, footerPaint)
 
         // Сохраняем PNG в cache/shared/
         val outDir = File(context.cacheDir, "shared").apply { mkdirs() }
@@ -413,19 +415,19 @@ class AnimePassportGenerator @Inject constructor(
             val watching = countsByStatus[WatchStatus.WATCHING] ?: 0
             val completed = countsByStatus[WatchStatus.COMPLETED] ?: 0
             return when {
-                totalEpisodes >= 1000 -> ViewerArchetype("⚡", "Легенда марафонов", "Более 1000 серий за плечами")
+                totalEpisodes >= 1000 -> ViewerArchetype("⚡", appText(TextRes.string.aninya_marathon_legend), appText(TextRes.string.aninya_more_than_1_000_episodes_watched))
                 averageScore != null && averageScore >= 8.7f && completed >= 5 ->
-                    ViewerArchetype("👑", "Эстет шедевров", "Смотрит только лучшее на 9+")
+                    ViewerArchetype("👑", appText(TextRes.string.aninya_masterpiece_collector), appText(TextRes.string.aninya_only_the_best_rated_9))
                 averageScore != null && averageScore <= 6.5f && completed >= 5 ->
-                    ViewerArchetype("🧐", "Суровый кинокритик", "Просто так десятку не ставит")
+                    ViewerArchetype("🧐", appText(TextRes.string.aninya_tough_critic), appText(TextRes.string.aninya_does_not_give_out_tens_easily))
                 planned > completed * 2 && planned >= 10 ->
-                    ViewerArchetype("📚", "Хранитель бэклога", "В планах больше, чем просмотрено")
+                    ViewerArchetype("📚", appText(TextRes.string.aninya_backlog_keeper), appText(TextRes.string.aninya_more_planned_than_watched))
                 watching >= 8 ->
-                    ViewerArchetype("📡", "Охотник за онгоингами", "Держит руку на пульсе сезона")
+                    ViewerArchetype("📡", appText(TextRes.string.aninya_seasonal_fan), appText(TextRes.string.aninya_keeps_up_with_this_season))
                 topGenre != null ->
-                    ViewerArchetype("✨", "Фанат: $topGenre", "Главный жанр твоей библиотеки")
+                    ViewerArchetype("✨", appText(TextRes.string.aninya_fan, topGenre), appText(TextRes.string.aninya_your_most_popular_genre))
                 else ->
-                    ViewerArchetype("🌸", "Путешественник AniNya", "История просмотров только начинается")
+                    ViewerArchetype("🌸", appText(TextRes.string.aninya_aninya_explorer), appText(TextRes.string.aninya_your_watch_history_is_just_beginning))
             }
         }
     }

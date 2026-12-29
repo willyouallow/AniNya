@@ -1,19 +1,24 @@
 package com.aninya.data.download
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import java.net.URI
 
 data class HlsVariant(
     val url: String,
     val bandwidth: Long,
     val resolutionHeight: Int?,
+    val audioPlaylistUrl: String? = null,
 )
 
 data class HlsMediaPlaylist(
-    val initSegmentUrl: String? = null,
+    val initSegmentUrls: List<String> = emptyList(),
     val segmentUrls: List<String> = emptyList(),
     val keyUrls: List<String> = emptyList(),
     val hasEncryptionKey: Boolean = false,
-)
+) {
+    val initSegmentUrl: String? get() = initSegmentUrls.firstOrNull()
+}
 
 /**
  * Лёгкий парсер HLS (.m3u8) плейлистов (Master и Media) для докачки сегментов через наш OkHttpClient
@@ -30,6 +35,8 @@ object HlsPlaylistParser {
 
     fun parseMasterVariants(content: String, baseUrl: String): List<HlsVariant> {
         val lines = content.lineSequence().map { it.trim() }.toList()
+        val audio = lines.filter { it.startsWith("#EXT-X-MEDIA:") && "TYPE=AUDIO" in it }
+            .sortedByDescending { "DEFAULT=YES" in it }
         val variants = mutableListOf<HlsVariant>()
         var i = 0
         while (i < lines.size) {
@@ -42,7 +49,14 @@ object HlsPlaylistParser {
                     j++
                 }
                 if (j < lines.size) {
+                    val group = Regex("""AUDIO="([^"]+)"""").find(line)?.groupValues?.get(1)
+                    val audioUrl = group?.let { name ->
+                        audio.firstOrNull { "GROUP-ID=\"$name\"" in it }
+                            ?.let { URI_ATTR_REGEX.find(it)?.groupValues?.get(1) }
+                            ?.let { resolveUrl(baseUrl, it) }
+                    }
                     variants += HlsVariant(
+                        audioPlaylistUrl = audioUrl,
                         url = resolveUrl(baseUrl, lines[j]),
                         bandwidth = bw,
                         resolutionHeight = height,
@@ -56,7 +70,7 @@ object HlsPlaylistParser {
     }
 
     fun parseMediaPlaylist(content: String, baseUrl: String): HlsMediaPlaylist {
-        var initUrl: String? = null
+        val initUrls = linkedSetOf<String>()
         var encrypted = false
         val keyUrls = linkedSetOf<String>()
         val segments = mutableListOf<String>()
@@ -67,7 +81,7 @@ object HlsPlaylistParser {
             when {
                 line.startsWith("#EXT-X-MAP", ignoreCase = true) -> {
                     URI_ATTR_REGEX.find(line)?.groupValues?.getOrNull(1)?.let { uri ->
-                        initUrl = resolveUrl(baseUrl, uri)
+                        initUrls += resolveUrl(baseUrl, uri)
                     }
                 }
                 line.startsWith("#EXT-X-KEY", ignoreCase = true) -> {
@@ -83,7 +97,7 @@ object HlsPlaylistParser {
             }
         }
         return HlsMediaPlaylist(
-            initSegmentUrl = initUrl,
+            initSegmentUrls = initUrls.toList(),
             segmentUrls = segments,
             keyUrls = keyUrls.toList(),
             hasEncryptionKey = encrypted,
@@ -100,6 +114,7 @@ object HlsPlaylistParser {
         initLocalName: String?,
         keyUrlToLocalName: Map<String, String>,
         segmentLocalNames: List<String>,
+        initNames: Map<String, String> = emptyMap(),
     ): String {
         var segmentIdx = 0
         val out = buildList {
@@ -107,8 +122,10 @@ object HlsPlaylistParser {
                 val line = rawLine.trim()
                 if (line.isEmpty()) continue
                 when {
-                    line.startsWith("#EXT-X-MAP", ignoreCase = true) && initLocalName != null -> {
-                        add(URI_ATTR_REGEX.replace(line, "URI=\"$initLocalName\""))
+                    line.startsWith("#EXT-X-MAP", ignoreCase = true) -> {
+                        val uri = requireNotNull(URI_ATTR_REGEX.find(line)).groupValues[1]
+                        val local = requireNotNull(initNames[resolveUrl(baseUrl, uri)] ?: initLocalName)
+                        add(URI_ATTR_REGEX.replace(line, "URI=\"$local\""))
                     }
                     line.startsWith("#EXT-X-KEY", ignoreCase = true) -> {
                         val match = URI_ATTR_REGEX.find(line)
@@ -117,15 +134,14 @@ object HlsPlaylistParser {
                         if (localKey != null) {
                             add(URI_ATTR_REGEX.replace(line, "URI=\"$localKey\""))
                         } else {
+                            require("METHOD=NONE" in line) { appText(TextRes.string.aninya_local_hls_key_not_found) }
                             add(line)
                         }
                     }
                     line.startsWith("#") -> add(line)
                     else -> {
                         val localName = segmentLocalNames.getOrNull(segmentIdx)
-                        if (localName != null) {
-                            add(localName)
-                        }
+                        add(requireNotNull(localName) { appText(TextRes.string.aninya_local_hls_segment_not_found) })
                         segmentIdx++
                     }
                 }

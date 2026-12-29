@@ -1,10 +1,13 @@
 package com.aninya.provider.aniyomi
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
-import android.net.Uri
+import android.annotation.SuppressLint
+import androidx.core.net.toUri
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
@@ -137,7 +140,7 @@ class AniyomiExtensionManager @Inject constructor(
 
     override suspend fun addRepo(indexUrl: String): AppResult<ExtensionRepo> {
         val clean = normalizeIndexUrl(indexUrl)
-            ?: return AppResult.Error(AppError.Parsing("Некорректный URL репозитория (ожидается https://.../index.min.json)"))
+            ?: return AppResult.Error(AppError.Parsing(appText(TextRes.string.aninya_invalid_repository_url_expected_https_index_min)))
 
         val repo = parseRepoMeta(clean)
         val probe = fetchRepoIndex(repo)
@@ -205,7 +208,7 @@ class AniyomiExtensionManager @Inject constructor(
         val partFile = File(dir, "$safeName.part")
         try {
             val parsedUrl = ext.apkUrl.toHttpUrlOrNull()
-                ?: return@withContext AppResult.Error(AppError.Parsing("Некорректный URL APK: ${ext.apkUrl}"))
+                ?: return@withContext AppResult.Error(AppError.Parsing(appText(TextRes.string.aninya_invalid_apk_url, ext.apkUrl)))
             val request = Request.Builder()
                 .url(parsedUrl)
                 .header("User-Agent", "AniNya-Android/0.4")
@@ -213,7 +216,7 @@ class AniyomiExtensionManager @Inject constructor(
                 .build()
             okHttpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    throw IllegalStateException("HTTP ${response.code} при скачивании ${ext.apk}")
+                    throw IllegalStateException(appText(TextRes.string.aninya_http_while_downloading, response.code, ext.apk))
                 }
                 response.body.byteStream().use { input ->
                     partFile.outputStream().use { output ->
@@ -222,7 +225,7 @@ class AniyomiExtensionManager @Inject constructor(
                 }
             }
             if (!partFile.exists() || partFile.length() == 0L) {
-                throw IllegalStateException("Скачанный APK пуст")
+                throw IllegalStateException(appText(TextRes.string.aninya_downloaded_apk_is_empty))
             }
             if (targetFile.exists()) targetFile.delete()
             if (!partFile.renameTo(targetFile)) {
@@ -235,17 +238,15 @@ class AniyomiExtensionManager @Inject constructor(
             throw ce
         } catch (e: Exception) {
             partFile.delete()
-            AppResult.Error(AppError.Network(e.message ?: "Не удалось скачать APK расширения", e))
+            AppResult.Error(AppError.Network(e.message ?: appText(TextRes.string.aninya_could_not_download_extension_apk), e))
         }
     }
 
     override fun triggerInstallApk(apkFile: File): Boolean = runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            !context.packageManager.canRequestPackageInstalls()
-        ) {
+        if (!context.packageManager.canRequestPackageInstalls()) {
             val settingsIntent = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                Uri.parse("package:${context.packageName}"),
+                "package:${context.packageName}".toUri(),
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(settingsIntent)
             return@runCatching false
@@ -262,12 +263,21 @@ class AniyomiExtensionManager @Inject constructor(
     }.getOrDefault(false)
 
     override fun triggerUninstallPackage(pkg: String): Boolean = runCatching {
-        val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg")).apply {
+        val intent = Intent(Intent.ACTION_DELETE, "package:$pkg".toUri()).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
         true
     }.getOrDefault(false)
+
+    // ConfigurableAnimeSource requires a real AndroidX PreferenceScreen. Its public fragment
+    // factory needs an attached Fragment, while this compatibility adapter runs without one.
+    @SuppressLint("RestrictedApi")
+    private fun sourceScreen(sourceId: Long, source: ConfigurableAnimeSource): androidx.preference.PreferenceScreen {
+        val manager = PreferenceManager(context)
+        manager.sharedPreferencesName = "source_$sourceId"
+        return manager.createPreferenceScreen(context).also { source.setupPreferenceScreen(it) }
+    }
 
     override suspend fun getExtensionPreferences(pkg: String): List<ExtensionPrefItem> = withContext(Dispatchers.Main) {
         val cached = loadedCache[pkg] ?: return@withContext emptyList()
@@ -275,10 +285,7 @@ class AniyomiExtensionManager @Inject constructor(
         for (src in cached.sources) {
             val configurable = src as? ConfigurableAnimeSource ?: continue
             runCatching {
-                val prefManager = PreferenceManager(context)
-                prefManager.sharedPreferencesName = "source_${src.id}"
-                val screen = prefManager.createPreferenceScreen(context)
-                configurable.setupPreferenceScreen(screen)
+                val screen = sourceScreen(src.id, configurable)
                 val prefs = context.getSharedPreferences("source_${src.id}", Context.MODE_PRIVATE)
                 collectPreferences(src.id, screen, prefs, items)
             }.onFailure { err ->
@@ -289,32 +296,27 @@ class AniyomiExtensionManager @Inject constructor(
     }
 
     override suspend fun updateExtensionPreference(pkg: String, sourceId: Long, key: String, value: Any?) {
-        withContext(Dispatchers.Main) {
-            val prefs = context.getSharedPreferences("source_$sourceId", Context.MODE_PRIVATE)
-            prefs.edit().apply {
-                when (value) {
-                    is Boolean -> putBoolean(key, value)
-                    is String -> putString(key, value)
-                    is Set<*> -> putStringSet(key, value.mapNotNull { it?.toString() }.toSet())
-                    null -> remove(key)
-                    else -> putString(key, value.toString())
-                }
-            }.apply()
-
-            // Пробуем уведомить OnPreferenceChangeListener расширения, если он задан, и пересоздать источник при необходимости.
-            val cached = loadedCache[pkg]
-            val src = cached?.sources?.firstOrNull { it.id == sourceId } as? ConfigurableAnimeSource
-            if (src != null) {
-                runCatching {
-                    val prefManager = PreferenceManager(context)
-                    prefManager.sharedPreferencesName = "source_$sourceId"
-                    val screen = prefManager.createPreferenceScreen(context)
-                    src.setupPreferenceScreen(screen)
-                    val pref = screen.findPreference<androidx.preference.Preference>(key)
-                    pref?.onPreferenceChangeListener?.onPreferenceChange(pref, value)
-                }
+        val accepted = withContext(Dispatchers.Main) {
+            val source = loadedCache[pkg]?.sources?.firstOrNull { it.id == sourceId }
+                as? ConfigurableAnimeSource ?: return@withContext false
+            // A listener can reject the change. Never persist a rejected or stale preference.
+            val allowed = runCatching {
+                val pref = sourceScreen(sourceId, source).findPreference<androidx.preference.Preference>(key)
+                pref?.isEnabled == true && pref.callChangeListener(value)
+            }.getOrDefault(false)
+            if (!allowed) return@withContext false
+            val editor = context.getSharedPreferences("source_$sourceId", Context.MODE_PRIVATE).edit()
+            when (value) {
+                is Boolean -> editor.putBoolean(key, value)
+                is String -> editor.putString(key, value)
+                is Set<*> -> editor.putStringSet(key, value.mapNotNull { it?.toString() }.toSet())
+                null -> editor.remove(key)
+                else -> return@withContext false
             }
+            editor.apply()
+            true
         }
+        if (!accepted) return
         // Сбрасываем кэш экземпляра расширения, чтобы новый домен/зеркало/хостер сразу подхватились.
         loadedCache.remove(pkg)
         refreshInstalled()
@@ -548,7 +550,7 @@ class AniyomiExtensionManager @Inject constructor(
     private suspend fun fetchRepoIndex(repo: ExtensionRepo): AppResult<List<AvailableExtension>> = withContext(ioDispatcher) {
         try {
             val parsedUrl = repo.indexUrl.toHttpUrlOrNull()
-                ?: return@withContext AppResult.Error(AppError.Parsing("Некорректный URL репозитория: ${repo.indexUrl}"))
+                ?: return@withContext AppResult.Error(AppError.Parsing(appText(TextRes.string.aninya_invalid_repository_url, repo.indexUrl)))
             val request = Request.Builder()
                 .url(parsedUrl)
                 .header("Accept", "application/json")
@@ -558,7 +560,7 @@ class AniyomiExtensionManager @Inject constructor(
 
             okHttpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    throw IllegalStateException("HTTP ${response.code} при чтении ${repo.indexUrl}")
+                    throw IllegalStateException(appText(TextRes.string.aninya_http_while_reading, response.code, repo.indexUrl))
                 }
                 val body = response.body.string()
                 AppResult.Success(parseRepoIndexJson(json, body, repo.baseUrl))
@@ -566,7 +568,7 @@ class AniyomiExtensionManager @Inject constructor(
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
-            AppResult.Error(AppError.Network(e.message ?: "Ошибка загрузки репозитория", e))
+            AppResult.Error(AppError.Network(e.message ?: appText(TextRes.string.aninya_could_not_load_repository), e))
         }
     }
 

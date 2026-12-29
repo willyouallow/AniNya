@@ -1,5 +1,7 @@
 package com.aninya.core.player
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
@@ -66,7 +68,7 @@ object ExternalPlayerLauncher {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
 
-        val chooser = Intent.createChooser(intent, "Открыть во внешнем плеере").apply {
+        val chooser = Intent.createChooser(intent, appText(TextRes.string.aninya_open_in_an_external_player)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             if (isLocalPath) addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }

@@ -1,5 +1,7 @@
 package com.aninya.data.tracker
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 /**
  * Узлы разобранного BBCode комментариев Shikimori.
  * Спойлеры выделяются в отдельные интерактивные блоки для скрытия по умолчанию.
@@ -42,7 +44,7 @@ object BbCodeParser {
             val inner = cleanInline(match.groupValues[3])
             if (inner.isNotBlank()) {
                 when (tag) {
-                    "spoiler" -> nodes += BbCodeNode.Spoiler(label = arg ?: "Спойлер", content = inner)
+                    "spoiler" -> nodes += BbCodeNode.Spoiler(label = arg ?: appText(TextRes.string.aninya_spoiler), content = inner)
                     "quote" -> nodes += BbCodeNode.Quote(author = arg, content = inner)
                 }
             }

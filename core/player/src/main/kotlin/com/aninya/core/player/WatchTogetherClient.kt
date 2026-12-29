@@ -1,5 +1,7 @@
 package com.aninya.core.player
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,9 +29,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
-import java.io.BufferedReader
 import java.io.IOException
-import java.io.InputStreamReader
 import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -84,7 +84,7 @@ data class WatchTogetherState(
     val isConnected: Boolean = false,
     val isConnecting: Boolean = false,
     val roomCode: String? = null,
-    val nickname: String = "Отаку",
+    val nickname: String = appText(TextRes.string.aninya_otaku),
     val relayBaseUrl: String = DEFAULT_RELAY_URL,
     val peers: Set<String> = emptySet(),
     val peerCount: Int = 0,
@@ -113,17 +113,20 @@ class WatchTogetherClient(
     private val rootClient: OkHttpClient = baseOkHttpClient ?: OkHttpClient()
 
     private val streamClient: OkHttpClient = rootClient.newBuilder()
+        .followRedirects(false)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
     private val postClient: OkHttpClient = rootClient.newBuilder()
+        .followRedirects(false)
         .callTimeout(10, TimeUnit.SECONDS)
         .build()
 
     val clientId: String = UUID.randomUUID().toString().take(12)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val outgoing = Dispatchers.IO.limitedParallelism(1)
     private var listenJob: Job? = null
 
     @Volatile
@@ -141,6 +144,7 @@ class WatchTogetherClient(
     private val _reactions = MutableSharedFlow<WatchTogetherReaction>(extraBufferCapacity = 32)
     val reactions: SharedFlow<WatchTogetherReaction> = _reactions.asSharedFlow()
 
+    @Synchronized
     fun joinRoom(
         rawCode: String,
         nickname: String,
@@ -149,19 +153,21 @@ class WatchTogetherClient(
         relayBaseUrl: String = WatchTogetherState.DEFAULT_RELAY_URL,
     ) {
         val code = normalizeRoomCode(rawCode)
-        val cleanNick = nickname.trim().ifBlank { "Отаку-${clientId.take(3)}" }
+        val cleanNick = nickname.trim().take(48).ifBlank { appText(TextRes.string.aninya_otaku_156, clientId.take(3)) }
         val cleanRelay = relayBaseUrl.trim().trimEnd('/').ifBlank { WatchTogetherState.DEFAULT_RELAY_URL }
 
-        val topic = topicForRoomCode(code)
+        if (!isValidRoomCode(code)) {
+            _state.update { it.copy(lastStatusText = appText(TextRes.string.aninya_a_new_private_room_code_is_required)) }
+            return
+        }
+        val roomCipher = RoomCipher(code)
+        val topic = roomCipher.topic
         val streamUrl = "$cleanRelay/$topic/json?since=now"
-        if (streamUrl.toHttpUrlOrNull() == null) {
-            _state.update {
-                it.copy(
-                    isConnecting = false,
-                    isConnected = false,
-                    lastStatusText = "Некорректный адрес релея: $cleanRelay",
-                )
-            }
+        val relay = cleanRelay.toHttpUrlOrNull()
+        if (relay == null || !relay.isHttps || relay.username.isNotEmpty() || relay.password.isNotEmpty() ||
+            relay.query != null || relay.fragment != null
+        ) {
+            _state.update { it.copy(lastStatusText = appText(TextRes.string.aninya_invalid_relay_address)) }
             return
         }
 
@@ -180,7 +186,7 @@ class WatchTogetherClient(
                 peers = snapshotPeerNames(),
                 peerCount = peersById.size,
                 messages = emptyList(),
-                lastStatusText = "Подключение к комнате $code...",
+                lastStatusText = appText(TextRes.string.aninya_connecting_to_room),
             )
         }
 
@@ -194,7 +200,10 @@ class WatchTogetherClient(
                         .build()
 
                     val call = streamClient.newCall(req)
-                    activeStreamCall = call
+                    synchronized(this@WatchTogetherClient) {
+                        if (roomGeneration.get() != myGeneration) return@launch
+                        activeStreamCall = call
+                    }
                     call.execute().use { resp ->
                         if (roomGeneration.get() != myGeneration) return@use
                         if (!resp.isSuccessful) {
@@ -202,7 +211,7 @@ class WatchTogetherClient(
                                 it.copy(
                                     isConnecting = false,
                                     isConnected = false,
-                                    lastStatusText = "Ошибка релея HTTP ${resp.code}",
+                                    lastStatusText = appText(TextRes.string.aninya_relay_returned_http, resp.code),
                                 )
                             }
                             delay(3_000L)
@@ -212,7 +221,7 @@ class WatchTogetherClient(
                             it.copy(
                                 isConnecting = false,
                                 isConnected = true,
-                                lastStatusText = "В комнате $code",
+                                lastStatusText = appText(TextRes.string.aninya_connected_to_private_room),
                             )
                         }
                         sendEventDirect(
@@ -227,11 +236,12 @@ class WatchTogetherClient(
                             ),
                         )
 
-                        val reader = BufferedReader(InputStreamReader(resp.body.byteStream()))
+                        val reader = resp.body.source()
                         while (isActive && roomGeneration.get() == myGeneration) {
-                            val line = reader.readLine() ?: break
+                            // Bound allocation and route both EOF and truncated lines through reconnect backoff.
+                            val line = reader.readUtf8LineStrict(limit = 16_384L)
                             if (line.isBlank()) continue
-                            handleIncomingLine(line, myGeneration)
+                            handleIncomingLine(line, myGeneration, roomCipher)
                         }
                     }
                 } catch (ce: CancellationException) {
@@ -242,20 +252,21 @@ class WatchTogetherClient(
                             it.copy(
                                 isConnected = false,
                                 isConnecting = true,
-                                lastStatusText = "Переподключение к $code...",
+                                lastStatusText = appText(TextRes.string.aninya_reconnecting_to),
                             )
                         }
                         delay(2_500L)
                     }
                 } finally {
-                    if (roomGeneration.get() == myGeneration) {
-                        activeStreamCall = null
+                    synchronized(this@WatchTogetherClient) {
+                        if (roomGeneration.get() == myGeneration) activeStreamCall = null
                     }
                 }
             }
         }
     }
 
+    @Synchronized
     fun leaveRoom(sendNotice: Boolean = true) {
         val current = _state.value
         val prevCode = current.roomCode
@@ -306,7 +317,9 @@ class WatchTogetherClient(
         val code = st.roomCode ?: return
         if (!st.isConnected) return
         val relay = st.relayBaseUrl
-        scope.launch {
+        val generation = roomGeneration.get()
+        scope.launch(outgoing) {
+            if (roomGeneration.get() != generation || _state.value.roomCode != code) return@launch
             sendEventDirect(
                 roomCode = code,
                 relayUrl = relay,
@@ -330,7 +343,9 @@ class WatchTogetherClient(
         if (!st.isConnected) return
         val relay = st.relayBaseUrl
         _reactions.tryEmit(WatchTogetherReaction(emoji = emoji, sender = st.nickname))
-        scope.launch {
+        val generation = roomGeneration.get()
+        scope.launch(outgoing) {
+            if (roomGeneration.get() != generation || _state.value.roomCode != code) return@launch
             sendEventDirect(
                 roomCode = code,
                 relayUrl = relay,
@@ -345,13 +360,15 @@ class WatchTogetherClient(
     }
 
     fun sendChatMessage(text: String) {
-        val trimmed = text.trim()
+        val trimmed = text.trim().take(480)
         val st = _state.value
         val code = st.roomCode ?: return
         if (trimmed.isEmpty() || !st.isConnected) return
         val relay = st.relayBaseUrl
         appendChat(st.nickname, trimmed)
-        scope.launch {
+        val generation = roomGeneration.get()
+        scope.launch(outgoing) {
+            if (roomGeneration.get() != generation || _state.value.roomCode != code) return@launch
             sendEventDirect(
                 roomCode = code,
                 relayUrl = relay,
@@ -376,13 +393,17 @@ class WatchTogetherClient(
         }
     }
 
-    private fun handleIncomingLine(rawLine: String, expectedGeneration: Long) {
+    @Synchronized
+    private fun handleIncomingLine(rawLine: String, expectedGeneration: Long, cipher: RoomCipher) {
         if (roomGeneration.get() != expectedGeneration) return
         val ntfy = runCatching { json.decodeFromString<NtfyStreamLine>(rawLine) }.getOrNull() ?: return
         if (ntfy.event != "message") return
-        val payload = ntfy.message ?: return
+        val payload = cipher.open(ntfy.message ?: return) ?: return
         val event = runCatching { json.decodeFromString<SyncPlayEvent>(payload) }.getOrNull() ?: return
-        if (event.senderId == clientId) return
+        val now = System.currentTimeMillis()
+        if (event.senderId == clientId || event.sentAtMs !in (now - 120_000L)..(now + 120_000L)) return
+        if (event.senderId.length !in 1..64 || event.nickname.length > 48 || event.positionMs < 0 ||
+            event.playbackSpeed !in 0.1f..5f || (event.text?.length ?: 0) > 480) return
 
         when (event.type) {
             SyncPlayEventType.JOIN -> {
@@ -391,7 +412,7 @@ class WatchTogetherClient(
                     it.copy(
                         peers = snapshotPeerNames(),
                         peerCount = peersById.size,
-                        lastStatusText = "${event.nickname} подключился(ась)",
+                        lastStatusText = appText(TextRes.string.aninya_joined, event.nickname),
                     )
                 }
                 _remoteEvents.tryEmit(event)
@@ -402,7 +423,7 @@ class WatchTogetherClient(
                     it.copy(
                         peers = snapshotPeerNames(),
                         peerCount = peersById.size,
-                        lastStatusText = "${event.nickname} вышел(а)",
+                        lastStatusText = appText(TextRes.string.aninya_left, event.nickname),
                     )
                 }
             }
@@ -445,8 +466,8 @@ class WatchTogetherClient(
     private fun buildEventRequest(roomCode: String, relayUrl: String, event: SyncPlayEvent): Request? {
         val topic = topicForRoomCode(roomCode)
         val url = "$relayUrl/$topic"
-        if (url.toHttpUrlOrNull() == null) return null
-        val body = json.encodeToString(event).toRequestBody("text/plain; charset=utf-8".toMediaType())
+        if (url.toHttpUrlOrNull()?.isHttps != true) return null
+        val body = RoomCipher(roomCode).seal(json.encodeToString(event)).toRequestBody("text/plain; charset=utf-8".toMediaType())
         return runCatching {
             Request.Builder()
                 .url(url)
@@ -478,22 +499,23 @@ class WatchTogetherClient(
     companion object {
         private val CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
-        fun generateRoomCode(): String {
-            val suffix = (1..4).map { CODE_CHARS.random() }.joinToString("")
-            return "NYA-$suffix"
+        private val random = java.security.SecureRandom()
+
+        fun generateRoomCode(): String = "NYA-" + buildString {
+            repeat(26) { append(CODE_CHARS[random.nextInt(CODE_CHARS.length)]) }
         }
 
         fun normalizeRoomCode(raw: String): String {
-            val clean = raw.uppercase().replace(Regex("""[^A-Z0-9]"""), "")
-            return when {
-                clean.startsWith("NYA") && clean.length > 3 -> "NYA-${clean.drop(3).take(6)}"
-                clean.isBlank() -> generateRoomCode()
-                else -> "NYA-${clean.take(6)}"
-            }
+            val clean = raw.trim().uppercase().replace("-", "").replace(" ", "")
+            return "NYA-" + if (clean.length == 26) clean else clean.removePrefix("NYA")
         }
 
-        fun topicForRoomCode(roomCode: String): String =
-            "aninya-sync-v1-${normalizeRoomCode(roomCode).lowercase()}"
+        fun isValidRoomCode(raw: String): Boolean {
+            val key = normalizeRoomCode(raw).removePrefix("NYA-")
+            return key.length == 26 && key.all { it in CODE_CHARS }
+        }
+
+        fun topicForRoomCode(roomCode: String): String = RoomCipher(roomCode).topic
 
         private fun encodeQueryValue(value: String): String =
             URLEncoder.encode(value, "UTF-8").replace("%3A", ":")
@@ -508,7 +530,7 @@ class WatchTogetherClient(
             val code = normalizeRoomCode(roomCode)
             val params = buildList {
                 if (!animeId.isNullOrBlank()) add("animeId=${encodeQueryValue(animeId)}")
-                if (episodeNumber != null && episodeNumber > 0) add("ep=$episodeNumber")
+                if (episodeNumber != null) add("ep=$episodeNumber")
                 if (!providerId.isNullOrBlank()) add("provider=${encodeQueryValue(providerId)}")
                 if (!voiceover.isNullOrBlank()) add("voice=${encodeQueryValue(voiceover)}")
             }

@@ -56,6 +56,13 @@ data class AnimeFtsEntity(
     @ColumnInfo(name = "synonymsJson") val synonymsJson: String,
 )
 
+// Survives a local deletion so stale snapshots cannot recreate an entry after queue acknowledgement.
+@Entity(tableName = "library_revision")
+data class LibraryRevisionEntity(
+    @PrimaryKey val animeId: String,
+    val changedAt: Long,
+)
+
 @Entity(
     tableName = "library_entry",
     indices = [Index(value = ["status"]), Index(value = ["updatedAt"])],
@@ -89,6 +96,10 @@ data class EpisodeProgressEntity(
     val lastProviderId: String?,
     val lastVoiceover: String?,
     val watchedAt: Long,
+    @ColumnInfo(defaultValue = "1") val showInHistory: Boolean = true,
+    val nextEpisodeNumber: Int? = null,
+    @ColumnInfo(defaultValue = "0") val rewatching: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val repeatCount: Int = 0,
 )
 
 @Entity(
@@ -106,11 +117,15 @@ data class SourceTitleMappingEntity(
 
 @Entity(
     tableName = "sync_queue",
-    indices = [Index(value = ["tracker", "createdAt"])],
+    indices = [
+        Index(value = ["tracker", "createdAt"]),
+        Index(value = ["tracker", "accountId", "animeId"], unique = true),
+    ],
 )
 data class SyncQueueEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val tracker: String,
+    @ColumnInfo(defaultValue = "0") val accountId: Long,
     val animeId: String,
     val action: String,
     val payloadJson: String,
@@ -120,7 +135,7 @@ data class SyncQueueEntity(
 
 @Entity(
     tableName = "download_entry",
-    primaryKeys = ["animeId", "episodeNumber", "voiceover"],
+    primaryKeys = ["animeId", "episodeNumber", "providerId", "voiceover", "quality"],
     indices = [Index(value = ["status"])],
 )
 data class DownloadEntryEntity(
@@ -133,5 +148,6 @@ data class DownloadEntryEntity(
     val status: DownloadStatus,
     val progress: Float,
     val totalBytes: Long,
+    val workId: String? = null,
     val updatedAt: Long,
 )

@@ -1,5 +1,6 @@
 package com.aninya.feature.extensions
 
+import com.aninya.core.common.R as TextRes
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -109,6 +110,7 @@ fun ExtensionsScreen(
     onConsumePendingRepoUrl: () -> Unit = {},
     viewModel: ExtensionsViewModel = hiltViewModel(),
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val configState by viewModel.configState.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -186,11 +188,11 @@ fun ExtensionsScreen(
     if (!pendingRepoUrl.isNullOrBlank() && state.isSupported) {
         AlertDialog(
             onDismissRequest = onConsumePendingRepoUrl,
-            title = { Text("Добавить каталог расширений?") },
+            title = { Text(uiStrings.getString(TextRes.string.aninya_add_extension_catalog)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Источник:",
+                        text = uiStrings.getString(TextRes.string.aninya_source),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -199,7 +201,7 @@ fun ExtensionsScreen(
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Text(
-                        text = "Добавляй только те каталоги, которым доверяешь.",
+                        text = uiStrings.getString(TextRes.string.aninya_only_add_catalogs_you_trust),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -213,12 +215,12 @@ fun ExtensionsScreen(
                         selectedTab = 0
                     },
                 ) {
-                    Text("Добавить")
+                    Text(uiStrings.getString(TextRes.string.aninya_add))
                 }
             },
             dismissButton = {
                 TextButton(onClick = onConsumePendingRepoUrl) {
-                    Text("Отмена")
+                    Text(uiStrings.getString(TextRes.string.aninya_cancel))
                 }
             },
         )
@@ -244,10 +246,10 @@ fun ExtensionsScreen(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Назад")
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = uiStrings.getString(TextRes.string.aninya_back))
                     }
                     Text(
-                        text = "Расширения и озвучки",
+                        text = uiStrings.getString(TextRes.string.aninya_extensions_and_dubs),
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                     )
                 }
@@ -255,7 +257,7 @@ fun ExtensionsScreen(
                     if (state.isRefreshing) {
                         CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                     } else {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Обновить")
+                        Icon(Icons.Rounded.Refresh, contentDescription = uiStrings.getString(TextRes.string.aninya_refresh))
                     }
                 }
             }
@@ -274,7 +276,7 @@ fun ExtensionsScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = "📋 Найдена ссылка на каталог в буфере обмена",
+                            text = uiStrings.getString(TextRes.string.aninya_catalog_link_found_on_the_clipboard),
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                         )
@@ -294,7 +296,7 @@ fun ExtensionsScreen(
                                 },
                                 shape = RoundedCornerShape(999.dp),
                             ) {
-                                Text("Подключить в 1 клик")
+                                Text(uiStrings.getString(TextRes.string.aninya_connect))
                             }
                             TextButton(
                                 onClick = {
@@ -302,7 +304,7 @@ fun ExtensionsScreen(
                                     detectedClipboardRepo = null
                                 },
                             ) {
-                                Text("Скрыть")
+                                Text(uiStrings.getString(TextRes.string.aninya_hide_509))
                             }
                         }
                     }
@@ -326,7 +328,7 @@ fun ExtensionsScreen(
                 }
             }
 
-            val tabs = listOf("Расширения", "Репозитории", "Приоритет озвучек")
+            val tabs = listOf(uiStrings.getString(TextRes.string.aninya_extensions), uiStrings.getString(TextRes.string.aninya_repositories), uiStrings.getString(TextRes.string.aninya_dub_priority))
             PrimaryTabRow(
                 selectedTabIndex = selectedTab,
                 containerColor = MaterialTheme.colorScheme.background,
@@ -398,9 +400,10 @@ private fun ExtensionPreferencesDialog(
     onUpdatePref: (ExtensionPrefItem, Any?) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Настройки: ${ext.name}") },
+        title = { Text(uiStrings.getString(TextRes.string.aninya_settings_for, ext.name)) },
         text = {
             if (isLoading) {
                 Box(
@@ -413,7 +416,7 @@ private fun ExtensionPreferencesDialog(
                 }
             } else if (prefs.isEmpty()) {
                 Text(
-                    text = "У этого расширения нет дополнительных параметров.",
+                    text = uiStrings.getString(TextRes.string.aninya_this_extension_has_no_additional_settings),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -463,7 +466,7 @@ private fun ExtensionPreferencesDialog(
                                             onClick = { onUpdatePref(pref, textVal.trim()) },
                                             shape = RoundedCornerShape(999.dp),
                                         ) {
-                                            Text("Сохранить")
+                                            Text(uiStrings.getString(TextRes.string.aninya_save))
                                         }
                                     }
                                 }
@@ -519,7 +522,7 @@ private fun ExtensionPreferencesDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("Готово")
+                Text(uiStrings.getString(TextRes.string.aninya_done))
             }
         },
     )
@@ -541,6 +544,7 @@ private fun ExtensionsListTab(
     onPickLocalApk: () -> Unit,
     onOpenReposTab: () -> Unit,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     if (!state.isSupported) {
         Box(
             modifier = Modifier
@@ -549,7 +553,7 @@ private fun ExtensionsListTab(
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = "В Store-версии AniNya сторонние APK-расширения отключены. Для установки расширений Aniyomi используй Full-сборку с GitHub.",
+                text = uiStrings.getString(TextRes.string.aninya_the_store_edition_does_not_support_third),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -580,7 +584,7 @@ private fun ExtensionsListTab(
         if (state.installed.isNotEmpty()) {
             item(key = "hdr_installed") {
                 Text(
-                    text = "Установленные (${state.installed.size})",
+                    text = uiStrings.getString(TextRes.string.aninya_installed, state.installed.size),
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                 )
             }
@@ -606,13 +610,13 @@ private fun ExtensionsListTab(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(
-                            text = "Как добавить любые озвучки (AniDUB, Dream Cast, Studio Band, субтитры)",
+                            text = uiStrings.getString(TextRes.string.aninya_how_to_add_dubs_and_subtitles),
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                         )
                         Text(
-                            text = "1. Нажми «Найти каталоги расширений» — откроется поиск каталогов Aniyomi в браузере.\n" +
-                                "2. Открой любой каталог и нажми «Add to Aniyomi» (или скопируй ссылку на .json и вернись сюда — AniNya сама предложит подключить её в 1 клик!).\n" +
-                                "3. Установи нужные русские источники из списка и нажми «Включить».",
+                            text = uiStrings.getString(TextRes.string.aninya_1_select_find_extension_catalogs_to_search) +
+                                uiStrings.getString(TextRes.string.aninya_2_open_a_trusted_catalog_and_select) +
+                                uiStrings.getString(TextRes.string.aninya_3_install_your_chosen_sources_and_select),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -623,7 +627,7 @@ private fun ExtensionsListTab(
                         ) {
                             Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.size(6.dp))
-                            Text("Найти каталоги расширений")
+                            Text(uiStrings.getString(TextRes.string.aninya_find_extension_catalogs))
                         }
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -634,7 +638,7 @@ private fun ExtensionsListTab(
                                 shape = RoundedCornerShape(999.dp),
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Text("Вставить ссылку", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(uiStrings.getString(TextRes.string.aninya_paste_link), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             OutlinedButton(
                                 onClick = onPickLocalApk,
@@ -643,7 +647,7 @@ private fun ExtensionsListTab(
                             ) {
                                 Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.size(4.dp))
-                                Text("Из .apk", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(uiStrings.getString(TextRes.string.aninya_from_apk), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -653,7 +657,7 @@ private fun ExtensionsListTab(
             item(key = "hdr_available") {
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "Доступные из каталогов",
+                    text = uiStrings.getString(TextRes.string.aninya_available_from_catalogs),
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                 )
             }
@@ -662,12 +666,12 @@ private fun ExtensionsListTab(
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = onSearchChange,
-                        label = { Text("Поиск расширения по названию") },
+                        label = { Text(uiStrings.getString(TextRes.string.aninya_search_extensions_by_name)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("ru" to "Русские (RU)", "all" to "RU + ALL", "any" to "Все").forEach { (key, title) ->
+                        listOf("ru" to uiStrings.getString(TextRes.string.aninya_russian_ru), "all" to "RU + ALL", "any" to uiStrings.getString(TextRes.string.aninya_all)).forEach { (key, title) ->
                             FilterChip(
                                 selected = langFilter == key,
                                 onClick = { onLangFilterChange(key) },
@@ -699,6 +703,7 @@ private fun InstalledExtensionCard(
     onOpenSettings: () -> Unit,
     onUninstall: () -> Unit,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -741,13 +746,13 @@ private fun InstalledExtensionCard(
                         IconButton(onClick = onOpenSettings) {
                             Icon(
                                 Icons.Rounded.Settings,
-                                contentDescription = "Настройки расширения",
+                                contentDescription = uiStrings.getString(TextRes.string.aninya_extension_settings),
                                 tint = MaterialTheme.colorScheme.primary,
                             )
                         }
                     }
                     IconButton(onClick = onUninstall) {
-                        Icon(Icons.Rounded.Delete, contentDescription = "Удалить", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(Icons.Rounded.Delete, contentDescription = uiStrings.getString(TextRes.string.aninya_remove), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -770,13 +775,13 @@ private fun InstalledExtensionCard(
                             modifier = Modifier.size(16.dp),
                         )
                         Text(
-                            text = "Нажми «Включить», чтобы озвучки появились в аниме",
+                            text = uiStrings.getString(TextRes.string.aninya_select_enable_to_make_the_dubs_available),
                             style = MaterialTheme.typography.labelSmall,
                             color = AniNyaTokens.OpeningAmber,
                         )
                     }
                     Button(onClick = onTrust, shape = RoundedCornerShape(999.dp)) {
-                        Text("Включить")
+                        Text(uiStrings.getString(TextRes.string.aninya_enable))
                     }
                 }
             } else if (ext.loadError != null) {
@@ -786,7 +791,7 @@ private fun InstalledExtensionCard(
                 ) {
                     Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = AniNyaTokens.ErrorRed, modifier = Modifier.size(16.dp))
                     Text(
-                        text = "Ошибка загрузки: ${ext.loadError}",
+                        text = uiStrings.getString(TextRes.string.aninya_loading_failed_532, ext.loadError),
                         style = MaterialTheme.typography.labelSmall,
                         color = AniNyaTokens.ErrorRed,
                     )
@@ -804,7 +809,7 @@ private fun InstalledExtensionCard(
                     ) {
                         Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = AniNyaTokens.SuccessGreen, modifier = Modifier.size(16.dp))
                         Text(
-                            text = "Активно (${ext.sourceNames.joinToString(", ").ifBlank { "1 источник" }})",
+                            text = uiStrings.getString(TextRes.string.aninya_active, ext.sourceNames.joinToString(", ").ifBlank { uiStrings.getString(TextRes.string.aninya_1_source) }),
                             style = MaterialTheme.typography.labelSmall,
                             color = AniNyaTokens.SuccessGreen,
                             maxLines = 2,
@@ -812,7 +817,7 @@ private fun InstalledExtensionCard(
                         )
                     }
                     OutlinedButton(onClick = onUntrust, shape = RoundedCornerShape(999.dp)) {
-                        Text("Отозвать")
+                        Text(uiStrings.getString(TextRes.string.aninya_revoke))
                     }
                 }
             }
@@ -827,6 +832,7 @@ private fun AvailableExtensionCard(
     isDownloading: Boolean,
     onInstall: () -> Unit,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     val hasUpdate = installed != null && ext.versionCode > installed.versionCode
     Card(
         shape = RoundedCornerShape(16.dp),
@@ -867,11 +873,11 @@ private fun AvailableExtensionCard(
                 Button(onClick = onInstall, shape = RoundedCornerShape(999.dp)) {
                     Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.size(4.dp))
-                    Text(if (hasUpdate) "Обновить" else "Установить")
+                    Text(if (hasUpdate) uiStrings.getString(TextRes.string.aninya_refresh) else uiStrings.getString(TextRes.string.aninya_install_536))
                 }
             } else {
                 Text(
-                    text = "Установлено",
+                    text = uiStrings.getString(TextRes.string.aninya_installed_537),
                     style = MaterialTheme.typography.labelMedium,
                     color = AniNyaTokens.SuccessGreen,
                 )
@@ -891,6 +897,7 @@ private fun ReposTab(
     onPickLocalApk: () -> Unit,
     onRemoveRepo: (String) -> Unit,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -906,13 +913,13 @@ private fun ReposTab(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "Где взять расширения с озвучками?",
+                        text = uiStrings.getString(TextRes.string.aninya_where_can_i_find_dubbing_extensions),
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                     )
                     Text(
-                        text = "1. Нажми «Найти каталоги в браузере» и открой любой каталог расширений Aniyomi.\n" +
-                            "2. Нажми там «Add to Aniyomi» — либо скопируй ссылку на .json и вернись в AniNya (мы сами предложим подключить её в 1 клик).\n" +
-                            "3. Установи русские источники (RU) и нажми «Включить».",
+                        text = uiStrings.getString(TextRes.string.aninya_1_select_find_catalogs_in_browser_and) +
+                            uiStrings.getString(TextRes.string.aninya_2_select_add_to_aniyomi_or_copy) +
+                            uiStrings.getString(TextRes.string.aninya_3_install_russian_ru_sources_and_select),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -923,7 +930,7 @@ private fun ReposTab(
                     ) {
                         Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.size(6.dp))
-                        Text("Найти каталоги в браузере")
+                        Text(uiStrings.getString(TextRes.string.aninya_find_catalogs_in_browser))
                     }
                 }
             }
@@ -939,16 +946,16 @@ private fun ReposTab(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        text = "Добавить репозиторий Aniyomi",
+                        text = uiStrings.getString(TextRes.string.aninya_add_aniyomi_repository),
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                     )
                     OutlinedTextField(
                         value = repoInput,
                         onValueChange = onRepoInputChange,
-                        label = { Text("URL файла index.min.json") },
+                        label = { Text(uiStrings.getString(TextRes.string.aninya_url_of_index_min_json)) },
                         trailingIcon = {
                             IconButton(onClick = onPasteClipboard) {
-                                Icon(Icons.Rounded.ContentPaste, contentDescription = "Вставить")
+                                Icon(Icons.Rounded.ContentPaste, contentDescription = uiStrings.getString(TextRes.string.aninya_paste))
                             }
                         },
                         singleLine = true,
@@ -965,7 +972,7 @@ private fun ReposTab(
                         ) {
                             Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.size(4.dp))
-                            Text("Добавить")
+                            Text(uiStrings.getString(TextRes.string.aninya_add))
                         }
                         if (state.isSupported) {
                             FilledTonalButton(
@@ -974,12 +981,12 @@ private fun ReposTab(
                             ) {
                                 Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.size(6.dp))
-                                Text("Из .apk")
+                                Text(uiStrings.getString(TextRes.string.aninya_from_apk))
                             }
                         }
                     }
                     Text(
-                        text = "AniNya не содержит встроенных ссылок на сторонние репозитории. Вы сами решаете, какие источники подключать.",
+                        text = uiStrings.getString(TextRes.string.aninya_aninya_has_no_built_in_third_party),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1010,7 +1017,7 @@ private fun ReposTab(
                         )
                     }
                     IconButton(onClick = { onRemoveRepo(repo.indexUrl) }) {
-                        Icon(Icons.Rounded.Delete, contentDescription = "Удалить репозиторий")
+                        Icon(Icons.Rounded.Delete, contentDescription = uiStrings.getString(TextRes.string.aninya_remove_repository))
                     }
                 }
             }
@@ -1026,6 +1033,7 @@ private fun VoiceoverPriorityTab(
     onMoveUp: (Int) -> Unit,
     onMoveDown: (Int) -> Unit,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     var customStudio by rememberSaveable { mutableStateOf("") }
 
     LazyColumn(
@@ -1035,7 +1043,7 @@ private fun VoiceoverPriorityTab(
     ) {
         item(key = "vp_info") {
             Text(
-                text = "AniNya автоматически выбирает лучшую доступную озвучку со всех источников и шлёт уведомления строго по этому списку сверху вниз:",
+                text = uiStrings.getString(TextRes.string.aninya_aninya_selects_an_available_dub_and_checks),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1049,7 +1057,7 @@ private fun VoiceoverPriorityTab(
                 OutlinedTextField(
                     value = customStudio,
                     onValueChange = { customStudio = it },
-                    placeholder = { Text("Добавить студию (напр. Dream Cast)") },
+                    placeholder = { Text(uiStrings.getString(TextRes.string.aninya_add_a_studio_e_g_dream_cast)) },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.weight(1f),
@@ -1062,7 +1070,7 @@ private fun VoiceoverPriorityTab(
                     enabled = customStudio.isNotBlank(),
                     shape = RoundedCornerShape(14.dp),
                 ) {
-                    Icon(Icons.Rounded.Add, contentDescription = "Добавить")
+                    Icon(Icons.Rounded.Add, contentDescription = uiStrings.getString(TextRes.string.aninya_add))
                 }
             }
         }
@@ -1085,16 +1093,16 @@ private fun VoiceoverPriorityTab(
                     )
                     Row {
                         IconButton(onClick = { onMoveUp(index) }, enabled = index > 0) {
-                            Icon(Icons.Rounded.ArrowUpward, contentDescription = "Выше")
+                            Icon(Icons.Rounded.ArrowUpward, contentDescription = uiStrings.getString(TextRes.string.aninya_move_up))
                         }
                         IconButton(onClick = { onMoveDown(index) }, enabled = index < studios.lastIndex) {
-                            Icon(Icons.Rounded.ArrowDownward, contentDescription = "Ниже")
+                            Icon(Icons.Rounded.ArrowDownward, contentDescription = uiStrings.getString(TextRes.string.aninya_move_down))
                         }
                         if (studios.size > 1) {
                             IconButton(onClick = { onRemoveStudio(studio) }) {
                                 Icon(
                                     Icons.Rounded.Delete,
-                                    contentDescription = "Удалить",
+                                    contentDescription = uiStrings.getString(TextRes.string.aninya_remove),
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }

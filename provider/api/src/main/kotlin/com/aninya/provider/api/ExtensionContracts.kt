@@ -1,5 +1,7 @@
 package com.aninya.provider.api
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import com.aninya.core.common.AppError
 import com.aninya.core.common.AppResult
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -120,7 +122,7 @@ class NoOpExtensionManager : ExtensionManager {
         MutableStateFlow(emptyList<AnimeProvider>()).asStateFlow()
 
     override suspend fun addRepo(indexUrl: String): AppResult<ExtensionRepo> =
-        AppResult.Error(AppError.Unknown("Расширения отключены в Store-сборке"))
+        AppResult.Error(AppError.Unknown(appText(TextRes.string.aninya_extensions_are_disabled_in_the_store_edition)))
 
     override suspend fun removeRepo(indexUrl: String) = Unit
 
@@ -132,7 +134,7 @@ class NoOpExtensionManager : ExtensionManager {
     override suspend fun untrustExtension(pkg: String) = Unit
 
     override suspend fun downloadExtensionApk(ext: AvailableExtension): AppResult<File> =
-        AppResult.Error(AppError.Unknown("Расширения отключены в Store-сборке"))
+        AppResult.Error(AppError.Unknown(appText(TextRes.string.aninya_extensions_are_disabled_in_the_store_edition)))
 
     override fun triggerInstallApk(apkFile: File): Boolean = false
     override fun triggerUninstallPackage(pkg: String): Boolean = false

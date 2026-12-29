@@ -1,14 +1,18 @@
 package com.aninya.core.model
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import kotlinx.serialization.Serializable
 
 @Serializable
-enum class DohProvider(val displayName: String, val dohUrl: String?, val bootstrapIps: List<String>) {
-    SYSTEM("Системный DNS", null, emptyList()),
-    CLOUDFLARE("Cloudflare (1.1.1.1)", "https://cloudflare-dns.com/dns-query", listOf("1.1.1.1", "1.0.0.1")),
-    QUAD9("Quad9 (9.9.9.9)", "https://dns.quad9.net/dns-query", listOf("9.9.9.9", "149.112.112.112")),
-    ADGUARD("AdGuard DNS", "https://dns.adguard-dns.com/dns-query", listOf("94.140.14.14", "94.140.15.15")),
-    CUSTOM("Свой DoH URL", null, emptyList()),
+enum class DohProvider(private val displayNameRes: Int, val dohUrl: String?, val bootstrapIps: List<String>) {
+    SYSTEM(TextRes.string.aninya_system_dns, null, emptyList()),
+    CLOUDFLARE(TextRes.string.aninya_cloudflare, "https://cloudflare-dns.com/dns-query", listOf("1.1.1.1", "1.0.0.1")),
+    QUAD9(TextRes.string.aninya_quad9, "https://dns.quad9.net/dns-query", listOf("9.9.9.9", "149.112.112.112")),
+    ADGUARD(TextRes.string.aninya_adguard, "https://dns.adguard-dns.com/dns-query", listOf("94.140.14.14", "94.140.15.15")),
+    CUSTOM(TextRes.string.aninya_custom_doh_url, null, emptyList());
+
+    val displayName: String get() = appText(displayNameRes)
 }
 
 @Serializable

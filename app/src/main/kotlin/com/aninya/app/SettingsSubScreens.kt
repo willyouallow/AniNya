@@ -1,5 +1,6 @@
 package com.aninya.app
 
+import com.aninya.core.common.R as TextRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -39,12 +40,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.ui.unit.dp
 import com.aninya.core.designsystem.theme.AniNyaTokens
 import com.aninya.core.model.Anime4kPreset
@@ -58,6 +62,7 @@ private fun SettingsSubScreenScaffold(
     onBack: () -> Unit,
     content: @Composable () -> Unit,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background,
@@ -76,7 +81,7 @@ private fun SettingsSubScreenScaffold(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Назад")
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = uiStrings.getString(TextRes.string.aninya_back))
                 }
                 Text(
                     text = title,
@@ -101,8 +106,9 @@ internal fun AppearancePlayerSettingsScreen(
     onToggleAntiSpoiler: (Boolean) -> Unit = {},
     onSetWatchedThreshold: (Int) -> Unit = {},
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     val prefs = state.userPreferences
-    SettingsSubScreenScaffold(title = "Оформление и плеер", onBack = onBack) {
+    SettingsSubScreenScaffold(title = uiStrings.getString(TextRes.string.aninya_appearance_and_player), onBack = onBack) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(16.dp),
@@ -117,16 +123,16 @@ internal fun AppearancePlayerSettingsScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Text("Внешний вид", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
+                        Text(uiStrings.getString(TextRes.string.aninya_appearance), style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Чистая OLED-тема (#09090D)", style = MaterialTheme.typography.bodyMedium)
+                                Text(uiStrings.getString(TextRes.string.aninya_oled_dark_theme_09090d), style = MaterialTheme.typography.bodyMedium)
                                 Text(
-                                    "Глубокий чёрный фон для AMOLED-экранов",
+                                    uiStrings.getString(TextRes.string.aninya_deep_black_background_for_amoled_displays),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -139,9 +145,9 @@ internal fun AppearancePlayerSettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Динамические цвета от постера", style = MaterialTheme.typography.bodyMedium)
+                                Text(uiStrings.getString(TextRes.string.aninya_use_poster_colors_79), style = MaterialTheme.typography.bodyMedium)
                                 Text(
-                                    "Акценты карточки тайтла подстраиваются под обложку",
+                                    uiStrings.getString(TextRes.string.aninya_match_title_page_accents_to_the_cover),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -154,9 +160,9 @@ internal fun AppearancePlayerSettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Анти-спойлер режим", style = MaterialTheme.typography.bodyMedium)
+                                Text(uiStrings.getString(TextRes.string.aninya_spoiler_protection), style = MaterialTheme.typography.bodyMedium)
                                 Text(
-                                    "Скрывать названия и превью ещё не просмотренных серий",
+                                    uiStrings.getString(TextRes.string.aninya_hide_titles_and_previews_of_unwatched_episodes),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -176,9 +182,9 @@ internal fun AppearancePlayerSettingsScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Text("Плеер libmpv и Anime4K v4", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
+                        Text(uiStrings.getString(TextRes.string.aninya_libmpv_player_and_anime4k_v4), style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
                         Text(
-                            text = "Пресет GLSL-шейдеров по умолчанию (можно менять на лету во время просмотра)",
+                            text = uiStrings.getString(TextRes.string.aninya_default_glsl_shader_preset_you_can_change),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -199,7 +205,7 @@ internal fun AppearancePlayerSettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text("Автопропуск опенингов (OP)", style = MaterialTheme.typography.bodyMedium)
+                            Text(uiStrings.getString(TextRes.string.aninya_skip_openings_automatically), style = MaterialTheme.typography.bodyMedium)
                             Switch(checked = prefs.autoSkipOpening, onCheckedChange = onToggleAutoSkipOpening)
                         }
                         Row(
@@ -207,11 +213,12 @@ internal fun AppearancePlayerSettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text("Автопропуск эндингов (ED)", style = MaterialTheme.typography.bodyMedium)
+                            Text(uiStrings.getString(TextRes.string.aninya_skip_endings_automatically), style = MaterialTheme.typography.bodyMedium)
                             Switch(checked = prefs.autoSkipEnding, onCheckedChange = onToggleAutoSkipEnding)
                         }
+                        AdvancedPlaybackSettings(prefs)
                         Text(
-                            text = "Порог авто-отметки серии просмотренной: ${prefs.markWatchedThresholdPercent}%",
+                            text = uiStrings.getString(TextRes.string.aninya_mark_an_episode_as_watched_at, prefs.markWatchedThresholdPercent),
                             style = MaterialTheme.typography.bodyMedium,
                         )
                         FlowRow(
@@ -242,16 +249,17 @@ internal fun NetworkSettingsScreen(
     onSaveProxy: (ProxyConfig) -> Unit,
     onProbeMirrors: () -> Unit,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     val net = state.networkSettings
     var customDohUrl by rememberSaveable(net.customDohUrl) { mutableStateOf(net.customDohUrl) }
     var proxyType by rememberSaveable(net.proxy.type) { mutableStateOf(net.proxy.type) }
     var proxyHost by rememberSaveable(net.proxy.host) { mutableStateOf(net.proxy.host) }
     var proxyPort by rememberSaveable(net.proxy.port) { mutableStateOf(net.proxy.port.toString()) }
-    var proxyUsername by rememberSaveable(net.proxy.username) { mutableStateOf(net.proxy.username) }
-    var proxyPassword by rememberSaveable(net.proxy.password) { mutableStateOf(net.proxy.password) }
+    var proxyUsername by remember(net.proxy.username) { mutableStateOf(net.proxy.username) }
+    val proxyPassword = remember(net.proxy.password) { TextFieldState(net.proxy.password) }
     var splitRouting by rememberSaveable(net.proxy.splitRoutingEnabled) { mutableStateOf(net.proxy.splitRoutingEnabled) }
 
-    SettingsSubScreenScaffold(title = "Сеть и обход блокировок", onBack = onBack) {
+    SettingsSubScreenScaffold(title = uiStrings.getString(TextRes.string.aninya_network_settings), onBack = onBack) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(16.dp),
@@ -271,7 +279,7 @@ internal fun NetworkSettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text("Диагностика зеркал", style = MaterialTheme.typography.titleMedium)
+                            Text(uiStrings.getString(TextRes.string.aninya_mirror_diagnostics), style = MaterialTheme.typography.titleMedium)
                             Button(
                                 onClick = onProbeMirrors,
                                 enabled = !state.isProbingMirrors,
@@ -287,13 +295,13 @@ internal fun NetworkSettingsScreen(
                                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                 }
                                 Spacer(modifier = Modifier.size(6.dp))
-                                Text("Проверить")
+                                Text(uiStrings.getString(TextRes.string.aninya_check))
                             }
                         }
 
                         if (state.mirrorProbeResults.isEmpty()) {
                             Text(
-                                text = "Проверьте доступность AniLiberty, Shikimori (.io / .rip / .one) и AniList через текущие DoH и прокси.",
+                                text = uiStrings.getString(TextRes.string.aninya_check_aniliberty_shikimori_io_rip_one_and),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -313,7 +321,7 @@ internal fun NetworkSettingsScreen(
                                     Column {
                                         Text(res.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                                         Text(
-                                            text = if (res.reachable) "HTTP ${res.statusCode} · ${res.latencyMs} мс" else (res.error ?: "Недоступно"),
+                                            text = if (res.reachable) uiStrings.getString(TextRes.string.aninya_http_ms, res.statusCode, res.latencyMs) else (res.error ?: uiStrings.getString(TextRes.string.aninya_unavailable)),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
@@ -356,7 +364,7 @@ internal fun NetworkSettingsScreen(
                             OutlinedTextField(
                                 value = customDohUrl,
                                 onValueChange = { customDohUrl = it },
-                                label = { Text("HTTPS URL DoH-сервера") },
+                                label = { Text(uiStrings.getString(TextRes.string.aninya_doh_server_https_url)) },
                                 placeholder = { Text("https://dns.google/dns-query") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
@@ -366,7 +374,7 @@ internal fun NetworkSettingsScreen(
                                 enabled = customDohUrl.trim().startsWith("https://"),
                                 shape = RoundedCornerShape(999.dp),
                             ) {
-                                Text("Сохранить DoH URL")
+                                Text(uiStrings.getString(TextRes.string.aninya_save_doh_url))
                             }
                         }
                     }
@@ -382,7 +390,7 @@ internal fun NetworkSettingsScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text("Прокси (SOCKS5 / HTTP) + Split-Routing", style = MaterialTheme.typography.titleMedium)
+                        Text(uiStrings.getString(TextRes.string.aninya_proxy_socks5_http_and_split_routing), style = MaterialTheme.typography.titleMedium)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             ProxyType.entries.forEach { type ->
                                 FilterChip(
@@ -397,14 +405,14 @@ internal fun NetworkSettingsScreen(
                                 OutlinedTextField(
                                     value = proxyHost,
                                     onValueChange = { proxyHost = it },
-                                    label = { Text("Хост") },
+                                    label = { Text(uiStrings.getString(TextRes.string.aninya_host)) },
                                     singleLine = true,
                                     modifier = Modifier.weight(2f),
                                 )
                                 OutlinedTextField(
                                     value = proxyPort,
                                     onValueChange = { proxyPort = it.filter(Char::isDigit) },
-                                    label = { Text("Порт") },
+                                    label = { Text(uiStrings.getString(TextRes.string.aninya_port)) },
                                     singleLine = true,
                                     modifier = Modifier.weight(1f),
                                 )
@@ -413,16 +421,14 @@ internal fun NetworkSettingsScreen(
                                 OutlinedTextField(
                                     value = proxyUsername,
                                     onValueChange = { proxyUsername = it },
-                                    label = { Text("Логин (опц.)") },
+                                    label = { Text(uiStrings.getString(TextRes.string.aninya_username_optional)) },
                                     singleLine = true,
                                     modifier = Modifier.weight(1f),
                                 )
-                                OutlinedTextField(
-                                    value = proxyPassword,
-                                    onValueChange = { proxyPassword = it },
-                                    label = { Text("Пароль (опц.)") },
-                                    singleLine = true,
-                                    visualTransformation = PasswordVisualTransformation(),
+                                OutlinedSecureTextField(
+                                    state = proxyPassword,
+                                    textObfuscationMode = TextObfuscationMode.Hidden,
+                                    label = { Text(uiStrings.getString(TextRes.string.aninya_password_optional)) },
                                     modifier = Modifier.weight(1f),
                                 )
                             }
@@ -432,9 +438,9 @@ internal fun NetworkSettingsScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text("Split-Routing", style = MaterialTheme.typography.bodyMedium)
+                                    Text(uiStrings.getString(TextRes.string.split_routing), style = MaterialTheme.typography.bodyMedium)
                                     Text(
-                                        "Проксировать только Shikimori/MAL, видео напрямую",
+                                        uiStrings.getString(TextRes.string.aninya_use_proxy_for_shikimori_and_mal_only),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -450,14 +456,14 @@ internal fun NetworkSettingsScreen(
                                         host = proxyHost.trim(),
                                         port = proxyPort.toIntOrNull()?.coerceIn(1, 65535) ?: 1080,
                                         username = proxyUsername.trim(),
-                                        password = proxyPassword,
+                                        password = proxyPassword.text.toString(),
                                         splitRoutingEnabled = splitRouting,
                                     ),
                                 )
                             },
                             shape = RoundedCornerShape(999.dp),
                         ) {
-                            Text("Применить прокси")
+                            Text(uiStrings.getString(TextRes.string.aninya_apply_proxy))
                         }
                     }
                 }
@@ -474,13 +480,14 @@ internal fun AboutUpdatesScreen(
     onInstallUpdate: () -> Unit,
     onReopenOnboarding: () -> Unit = {},
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     val prefs = state.userPreferences
     val updater = state.updateState
     var updateRepoInput by rememberSaveable(prefs.githubUpdateRepo) {
         mutableStateOf(prefs.githubUpdateRepo.ifBlank { BuildConfig.GITHUB_UPDATE_REPO })
     }
 
-    SettingsSubScreenScaffold(title = "Обновления и о приложении", onBack = onBack) {
+    SettingsSubScreenScaffold(title = uiStrings.getString(TextRes.string.aninya_updates_and_about), onBack = onBack) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(16.dp),
@@ -503,7 +510,7 @@ internal fun AboutUpdatesScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("AniNya v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
                                 Text(
-                                    text = "Сборка: ${if (BuildConfig.HAS_EXTENSIONS) "full (GitHub)" else "store (F-Droid / RuStore)"} · Build ${BuildConfig.VERSION_CODE}",
+                                    text = uiStrings.getString(TextRes.string.aninya_version_build, if (BuildConfig.HAS_EXTENSIONS) "full (GitHub)" else "store (F-Droid / RuStore)", BuildConfig.VERSION_CODE),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -519,7 +526,7 @@ internal fun AboutUpdatesScreen(
                             OutlinedTextField(
                                 value = updateRepoInput,
                                 onValueChange = { updateRepoInput = it },
-                                label = { Text("GitHub-репозиторий (owner/repo)") },
+                                label = { Text(uiStrings.getString(TextRes.string.aninya_github_repository_owner_repo)) },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -537,7 +544,7 @@ internal fun AboutUpdatesScreen(
                                         )
                                         Spacer(Modifier.size(6.dp))
                                     }
-                                    Text("Проверить обновления")
+                                    Text(uiStrings.getString(TextRes.string.aninya_check_for_updates))
                                 }
 
                                 if (updater.availableUpdate != null) {
@@ -546,7 +553,7 @@ internal fun AboutUpdatesScreen(
                                         enabled = !updater.isDownloading,
                                         shape = RoundedCornerShape(999.dp),
                                     ) {
-                                        Text("Установить ${updater.availableUpdate.versionTag}")
+                                        Text(uiStrings.getString(TextRes.string.aninya_install, updater.availableUpdate.versionTag))
                                     }
                                 }
                             }
@@ -562,7 +569,7 @@ internal fun AboutUpdatesScreen(
                                 val shaBadge = if (!info.expectedSha256.isNullOrBlank()) {
                                     "SHA-256: ${info.expectedSha256.take(12)}..."
                                 } else {
-                                    "Без SHA256SUMS в релизе (установка заблокирована)"
+                                    uiStrings.getString(TextRes.string.aninya_installation_blocked_because_sha256sums_is_missing)
                                 }
                                 Text(
                                     text = "${info.releaseName} · $shaBadge",
@@ -587,7 +594,7 @@ internal fun AboutUpdatesScreen(
                             }
                         } else {
                             Text(
-                                text = "Сборка для магазинов приложений (RuStore / F-Droid). Обновления доставляются через магазин.",
+                                text = uiStrings.getString(TextRes.string.aninya_store_build_rustore_f_droid_updates_are),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -605,9 +612,9 @@ internal fun AboutUpdatesScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("Лицензии и стек", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
+                        Text(uiStrings.getString(TextRes.string.aninya_licenses_and_technologies), style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
                         Text(
-                            text = "• AniNya — GNU GPL-3.0 (open-source)\n• Плеер — libmpv (16 KB aligned)\n• Апскейл — Anime4K v4 (MIT)\n• Каталог — Shikimori GraphQL, AniLiberty API, AniList, trace.moe",
+                            text = uiStrings.getString(TextRes.string.aninya_aninya_gnu_gpl_3_0_open_source),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -615,7 +622,7 @@ internal fun AboutUpdatesScreen(
                             onClick = onReopenOnboarding,
                             shape = RoundedCornerShape(999.dp),
                         ) {
-                            Text("Пройти знакомство заново")
+                            Text(uiStrings.getString(TextRes.string.aninya_show_introduction_again))
                         }
                     }
                 }

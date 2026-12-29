@@ -1,5 +1,7 @@
 package com.aninya.core.player
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import com.aninya.core.model.Anime4kPreset
 import com.aninya.core.model.VideoStream
 import kotlinx.coroutines.flow.StateFlow
@@ -21,7 +23,7 @@ data class MediaTrack(
         get() = buildString {
             val main = title?.takeIf { it.isNotBlank() }
                 ?: lang?.uppercase()?.takeIf { it.isNotBlank() }
-                ?: if (type == TrackType.AUDIO) "Дорожка #$id" else "Субтитры #$id"
+                ?: if (type == TrackType.AUDIO) appText(TextRes.string.aninya_track, id) else appText(TextRes.string.aninya_subtitles, id)
             append(main)
             if (!title.isNullOrBlank() && !lang.isNullOrBlank() && !title.contains(lang, ignoreCase = true)) {
                 append(" (${lang.uppercase()})")
@@ -30,13 +32,15 @@ data class MediaTrack(
 }
 
 enum class VideoAspectMode(
-    val label: String,
+    private val labelRes: Int,
     val shortBadge: String,
 ) {
-    FIT("Вместить", "Fit"),
-    FILL("Заполнить (Zoom)", "Fill"),
-    STRETCH("Растянуть", "Stretch"),
-    WIDE_16_9("16:9", "16:9"),
+    FIT(TextRes.string.aninya_fit, "Fit"),
+    FILL(TextRes.string.aninya_fill_zoom, "Fill"),
+    STRETCH(TextRes.string.aninya_stretch, "Stretch"),
+    WIDE_16_9(TextRes.string.aninya_wide_aspect_ratio, "16:9");
+
+    val label: String get() = appText(labelRes)
 }
 
 data class PlayerState(
