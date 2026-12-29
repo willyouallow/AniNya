@@ -28,14 +28,15 @@ class OfflinePlaybackTest {
                 val base = "https://example.invalid/$name.m3u8"
                 val original = assets.open("playback/$name.m3u8").bufferedReader().use { it.readText() }
                 val media = HlsPlaylistParser.parseMediaPlaylist(original, base)
-                val remote = media.initSegmentUrls.single()
+                val remote = media.initSegments.single().url
                 check(media.segmentUrls.size >= 3 && media.segmentUrls.all { it == remote })
                 val local = "$name-local.mp4"
                 assets.open("playback/$name.mp4").use { input ->
                     File(dir, local).outputStream().use { input.copyTo(it) }
                 }
                 val rewritten = HlsPlaylistParser.rewriteForOffline(
-                    original, base, null, emptyMap(), media.segmentUrls.map { local }, mapOf(remote to local),
+                    original, base, null, emptyMap(), media.segmentUrls.map { local },
+                    mapKeyToLocalName = mapOf(remote to local), keepRanges = true,
                 )
                 return File(dir, "$name.m3u8").apply { writeText(rewritten) }.absolutePath
             }
