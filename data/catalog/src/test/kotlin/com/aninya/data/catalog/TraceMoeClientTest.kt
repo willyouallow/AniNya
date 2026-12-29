@@ -65,7 +65,7 @@ class TraceMoeClientTest {
         val matches = TraceMoeClient.parseSearchResponse(sample, json)
         assertEquals(2, matches.size)
         assertEquals(52991L, matches[0].malId)
-        assertEquals("shiki:52991", matches[0].animeId)
+        assertEquals("mal:52991", matches[0].animeId)
         assertEquals(1, matches[0].episode)
         assertEquals(94, matches[0].similarityPercent)
         assertEquals("02:05", matches[0].timecodeFormatted)

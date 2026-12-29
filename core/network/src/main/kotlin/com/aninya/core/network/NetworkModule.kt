@@ -1,5 +1,7 @@
 package com.aninya.core.network
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import android.content.Context
 import coil3.ImageLoader
 import coil3.disk.DiskCache
@@ -15,12 +17,10 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.CountDownLatch
+import java.io.IOException
 import kotlinx.serialization.json.Json
 import okhttp3.Authenticator
 import okhttp3.Credentials
@@ -85,16 +85,8 @@ object NetworkModule {
             client?.connectionPool?.evictAll()
         }
 
-        // Синхронно прогреваем стартовую конфигурацию DoH/прокси до первых сетевых запросов.
-        val initialSettings = runCatching {
-            runBlocking(Dispatchers.IO) {
-                withTimeoutOrNull(300L) { settingsRepository.networkSettings.first() }
-            }
-        }.getOrNull()
-        if (initialSettings != null) {
-            applyNetworkSettings(initialSettings, client = null)
-        }
-
+        // The first HTTP call waits on its I/O thread. Never race startup against a direct connection.
+        val configured = CountDownLatch(1)
         val proxyAuthenticator = Authenticator { _, response ->
             val cfg = dynamicProxySelector.current()
             if (!cfg.isActive || cfg.username.isBlank()) return@Authenticator null
@@ -106,6 +98,15 @@ object NetworkModule {
         }
 
         val okHttpClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                try {
+                    if (!configured.await(10, TimeUnit.SECONDS)) throw IOException(appText(TextRes.string.aninya_network_settings_are_unavailable))
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw IOException(appText(TextRes.string.aninya_request_interrupted), e)
+                }
+                chain.proceed(chain.request())
+            }
             .dns(dynamicDns)
             .proxySelector(dynamicProxySelector)
             .proxyAuthenticator(proxyAuthenticator)
@@ -117,7 +118,10 @@ object NetworkModule {
 
         // Реактивно применяем изменения DoH и прокси без пересоздания OkHttpClient, сбрасывая старый пул соединений.
         settingsRepository.networkSettings
-            .onEach { settings -> applyNetworkSettings(settings, okHttpClient) }
+            .onEach { settings ->
+                applyNetworkSettings(settings, okHttpClient)
+                configured.countDown()
+            }
             .launchIn(applicationScope)
 
         return okHttpClient

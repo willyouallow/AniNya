@@ -1,13 +1,18 @@
 package com.aninya.core.model
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import kotlinx.serialization.Serializable
 
 @Serializable
-enum class Anime4kPreset(val displayName: String, val badge: String) {
-    OFF("Выкл", "Off"),
-    FAST("Быстрый (Restore S)", "Anime4K: S"),
-    BALANCED("Сбалансированный (Mode A)", "Anime4K: A"),
-    HIGH("Максимальный (Mode A+A)", "Anime4K: A+"),
+enum class Anime4kPreset(private val displayNameRes: Int, private val shortName: String?) {
+    OFF(TextRes.string.aninya_off, null),
+    FAST(TextRes.string.aninya_fast_restore_s, "Anime4K: S"),
+    BALANCED(TextRes.string.aninya_balanced_mode_a, "Anime4K: A"),
+    HIGH(TextRes.string.aninya_maximum_mode_a_a, "Anime4K: A+");
+
+    val displayName: String get() = appText(displayNameRes)
+    val badge: String get() = shortName ?: displayName
 }
 
 @Serializable
@@ -99,6 +104,9 @@ data class UserPreferences(
     val torrServeUrl: String = "",
     val perAnimeOverrides: Map<String, AnimePlayerOverride> = emptyMap(),
     val onboardingCompleted: Boolean = false,
+    val seekStepSeconds: Int = 10,
+    val controlsTimeoutSeconds: Int = 4,
+    val autoplayNextEpisode: Boolean = false,
 ) {
     companion object {
         val DEFAULT_VOICEOVER_PRIORITY = listOf(

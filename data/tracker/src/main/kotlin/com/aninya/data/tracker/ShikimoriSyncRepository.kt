@@ -1,41 +1,34 @@
 package com.aninya.data.tracker
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import com.aninya.core.common.AppError
 import com.aninya.core.common.AppResult
-import com.aninya.core.common.ApplicationScope
+import androidx.room.withTransaction
+import com.aninya.core.database.AniNyaDatabase
 import com.aninya.core.database.dao.AnimeDao
 import com.aninya.core.database.dao.LibraryDao
 import com.aninya.core.database.dao.SyncQueueDao
 import com.aninya.core.database.entity.LibraryEntryEntity
 import com.aninya.core.database.entity.SyncQueueEntity
 import com.aninya.core.model.WatchStatus
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import java.net.ConnectException
-import java.net.NoRouteToHostException
-import java.net.SocketTimeoutException
-import java.net.UnknownHostException
 import java.time.Instant
 import java.time.OffsetDateTime
 import javax.inject.Inject
-import javax.inject.Singleton
 
 /**
  * Офлайн-очередь и двусторонняя синхронизация с Shikimori:
  * - Все локальные изменения сначала пишутся в Room + `sync_queue` (zero-latency, с коалесцингом по animeId).
  * - При слиянии используется стратегия `max(localEpisodes, remoteEpisodes)` и `lastModifiedWins` для статуса/оценки.
- * - Очередь выгружается пакетами по 50 записей (до 20 пакетов) и мгновенно прерывается при офлайне/401/429
- *   без сжигания `retryCount` и без деструктивной очистки очереди.
  */
-@Singleton
 class ShikimoriSyncRepository @Inject constructor(
     private val shikimoriClient: ShikimoriClient,
     private val catalogRepository: com.aninya.data.catalog.CatalogRepository,
@@ -43,26 +36,24 @@ class ShikimoriSyncRepository @Inject constructor(
     private val libraryDao: LibraryDao,
     private val syncQueueDao: SyncQueueDao,
     private val json: Json,
-    @ApplicationScope private val applicationScope: CoroutineScope,
+    private val database: AniNyaDatabase,
+    profile: com.aninya.core.common.LocalProfile,
 ) {
-    private val _account = MutableStateFlow(shikimoriClient.getSavedAccount())
+    private class Session(client: ShikimoriClient) {
+        val account = MutableStateFlow(client.getSavedAccount())
+        val lock = Mutex()
+    }
+    private val session = profile.shared(Session::class.java) { Session(shikimoriClient) }
+    private val _account = session.account
     val account: StateFlow<ShikimoriAccount?> = _account.asStateFlow()
-
-    private val syncMutex = Mutex()
+    private val syncMutex = session.lock
 
     val pendingSyncCount: Flow<Int> = syncQueueDao.observePendingCount()
-    val shikimoriPendingCount: Flow<Int> = syncQueueDao.observePendingCountByTracker(TRACKER_SHIKIMORI)
-    val failedSyncCount: Flow<Int> = syncQueueDao.observeFailedCount()
 
     val hasBuiltInCredentials: Boolean
         get() = shikimoriClient.hasBuiltInCredentials
 
-    fun getCustomClientCredentials(): Pair<String, String> = shikimoriClient.getCustomClientCredentials()
-
     fun getClientCredentials(): Pair<String, String> = shikimoriClient.getClientCredentials()
-
-    fun saveClientCredentials(clientId: String, clientSecret: String) =
-        shikimoriClient.saveClientCredentials(clientId, clientSecret)
 
     suspend fun buildAuthorizeUrl(clientId: String, redirectUri: String = ShikimoriClient.DEFAULT_REDIRECT_URI): String =
         shikimoriClient.buildAuthorizeUrl(clientId, redirectUri)
@@ -72,21 +63,16 @@ class ShikimoriSyncRepository @Inject constructor(
         clientId: String,
         clientSecret: String,
         redirectUri: String = ShikimoriClient.DEFAULT_REDIRECT_URI,
-        state: String? = null,
-    ): AppResult<ShikimoriAccount> {
-        val res = shikimoriClient.exchangeAuthorizationCode(code, clientId, clientSecret, redirectUri, state)
+    ): AppResult<ShikimoriAccount> = syncMutex.withLock {
+        val res = shikimoriClient.exchangeAuthorizationCode(code, clientId, clientSecret, redirectUri)
         if (res is AppResult.Success) {
             _account.value = res.data
         }
         return res
     }
 
-    fun logout() {
-        shikimoriClient.logout()
-        _account.value = null
-        applicationScope.launch {
-            runCatching { syncQueueDao.deleteByTracker(TRACKER_SHIKIMORI) }
-        }
+    suspend fun logout() = syncMutex.withLock {
+        shikimoriClient.logout().also { success -> if (success) _account.value = null }
     }
 
     suspend fun enqueueRateUpsert(
@@ -95,88 +81,54 @@ class ShikimoriSyncRepository @Inject constructor(
         status: WatchStatus,
         episodes: Int,
         score: Int = 0,
+        delete: Boolean = false,
         rewatchCount: Int = 0,
         userNote: String? = null,
     ) {
         // Не копим «мёртвую» очередь, если пользователь не авторизован в Shikimori.
-        if (_account.value == null && shikimoriClient.getSavedAccount() == null) return
+        val owner = _account.value?.userId ?: return
         if (shikimoriId == null || shikimoriId <= 0L) return
         val payload = SyncRatePayload(
             shikimoriId = shikimoriId,
             status = status,
             episodes = episodes.coerceAtLeast(0),
             score = score.coerceIn(0, 10),
-            rewatchCount = rewatchCount.coerceAtLeast(0),
-            userNote = userNote,
+            rewatchCount = rewatchCount, userNote = userNote,
         )
         // Коалесцируем очередь: оставляем только последнее состояние для данного аниме.
-        syncQueueDao.deleteByTrackerAndAnime(TRACKER_SHIKIMORI, animeId)
         syncQueueDao.enqueue(
             SyncQueueEntity(
                 tracker = TRACKER_SHIKIMORI,
                 animeId = animeId,
-                action = ACTION_UPSERT_RATE,
+                accountId = owner,
+                action = if (delete) ACTION_DELETE_RATE else ACTION_UPSERT_RATE,
                 payloadJson = json.encodeToString(payload),
                 createdAt = System.currentTimeMillis(),
             ),
         )
     }
 
+    internal suspend fun pushPending(): Boolean = syncMutex.withLock {
+        val userId = _account.value?.userId ?: return@withLock false
+        push(userId, manual = false).retry
+    }
+
+    private suspend fun push(userId: Long, manual: Boolean) =
+        syncQueueDao.drain(TRACKER_SHIKIMORI, userId, manual) { item ->
+            val payload = json.decodeFromString<SyncRatePayload>(item.payloadJson)
+            when (item.action) {
+                ACTION_UPSERT_RATE -> shikimoriClient.upsertUserRate(userId, payload)
+                ACTION_DELETE_RATE -> shikimoriClient.deleteUserRate(userId, payload.shikimoriId)
+                else -> AppResult.Error(AppError.Parsing(appText(TextRes.string.aninya_unknown_sync_operation)))
+            }
+        }
+
     suspend fun syncTwoWay(): AppResult<ShikimoriSyncSummary> = syncMutex.withLock {
         val acc = _account.value ?: shikimoriClient.getSavedAccount()?.also { _account.value = it }
-            ?: return@withLock AppResult.Error(AppError.Unauthorized("Аккаунт Shikimori не подключён"))
+            ?: return@withLock AppResult.Error(AppError.Unauthorized(appText(TextRes.string.aninya_shikimori_account_not_connected)))
 
-        // 1. Пакетно выгружаем всю локальную очередь sync_queue (до 20 пакетов по 50 записей)
-        var pushed = 0
-        var failed = 0
-        var abortError: AppError? = null
-        val attemptedIds = HashSet<Long>()
+        val (pushed, failed) = push(acc.userId, manual = true)
 
-        for (batchIndex in 0 until MAX_FLUSH_BATCHES) {
-            val rawBatch = syncQueueDao.peekBatch(TRACKER_SHIKIMORI, limit = FLUSH_BATCH_SIZE)
-            val batch = rawBatch.filterNot { it.id in attemptedIds }
-            if (batch.isEmpty()) break
-
-            val succeededIds = mutableListOf<Long>()
-            var aborted = false
-            for (item in batch) {
-                attemptedIds += item.id
-                if (item.action != ACTION_UPSERT_RATE) {
-                    succeededIds += item.id
-                    continue
-                }
-                val payload = runCatching { json.decodeFromString<SyncRatePayload>(item.payloadJson) }.getOrNull()
-                if (payload == null) {
-                    succeededIds += item.id
-                    continue
-                }
-                when (val pushRes = shikimoriClient.upsertUserRate(acc.userId, payload)) {
-                    is AppResult.Success -> {
-                        pushed++
-                        succeededIds += item.id
-                    }
-                    is AppResult.Error -> {
-                        if (isAbortableFlushError(pushRes.error)) {
-                            abortError = pushRes.error
-                            aborted = true
-                            break
-                        }
-                        failed++
-                        syncQueueDao.incrementRetry(item.id)
-                    }
-                }
-            }
-            if (succeededIds.isNotEmpty()) {
-                syncQueueDao.deleteByIds(succeededIds)
-            }
-            if (aborted) break
-        }
-
-        if (abortError != null) {
-            return@withLock AppResult.Error(abortError!!)
-        }
-
-        // 2. Подтягиваем ВЕСЬ удалённый список Shikimori и пакетно догружаем метаданные отсутствующих тайтлов
         when (val remoteRes = shikimoriClient.fetchUserRates(acc.userId)) {
             is AppResult.Error -> remoteRes
             is AppResult.Success -> {
@@ -187,20 +139,23 @@ class ShikimoriSyncRepository @Inject constructor(
                     val localAnimeId = idMap[remote.targetId]
                         ?: animeDao.getByShikimoriId(remote.targetId)?.id
                         ?: continue
-                    val local = libraryDao.getEntry(localAnimeId)
-                    val remoteUpdatedMs = parseIsoTimestampMs(remote.updatedAt)
-                    val merged = mergeEntry(
-                        animeId = localAnimeId,
-                        local = local,
-                        remoteStatus = remote.status.fromShikimoriStatus(),
-                        remoteEpisodes = remote.episodes,
-                        remoteScore = remote.score,
-                        remoteUpdatedAtMs = remoteUpdatedMs,
-                        remoteRewatchCount = remote.rewatches,
-                        remoteUserNote = remote.text,
-                    )
-                    libraryDao.upsert(merged)
-                    pulled++
+                    database.withTransaction {
+                        if (syncQueueDao.hasPending(TRACKER_SHIKIMORI, acc.userId, localAnimeId)) return@withTransaction
+                        val local = libraryDao.getEntry(localAnimeId)
+                        val remoteUpdatedMs = parseIsoTimestampMs(remote.updatedAt)
+                        if (libraryDao.supersedesRemote(localAnimeId, remoteUpdatedMs)) return@withTransaction
+                        val merged = mergeEntry(
+                            animeId = localAnimeId,
+                            local = local,
+                            remoteStatus = remote.status.fromShikimoriStatus(),
+                            remoteEpisodes = remote.episodes,
+                            remoteScore = remote.score,
+                            remoteUpdatedAtMs = remoteUpdatedMs,
+                            remoteRewatchCount = remote.rewatches, remoteUserNote = remote.text,
+                        )
+                        libraryDao.upsert(merged)
+                        pulled++
+                    }
                 }
                 AppResult.Success(ShikimoriSyncSummary(pushedCount = pushed, pulledCount = pulled, failedCount = failed))
             }
@@ -209,39 +164,13 @@ class ShikimoriSyncRepository @Inject constructor(
 
     companion object {
         const val TRACKER_SHIKIMORI = "SHIKIMORI"
+        const val ACTION_DELETE_RATE = "DELETE_RATE"
         const val ACTION_UPSERT_RATE = "UPSERT_RATE"
-        internal const val FLUSH_BATCH_SIZE = 50
-        internal const val MAX_FLUSH_BATCHES = 20
-
-        /**
-         * Определяет ошибки, при которых нужно немедленно прервать выгрузку `sync_queue`
-         * без инкремента `retryCount`: офлайн/разрыв соединения, HTTP 401 или HTTP 429.
-         */
-        internal fun isAbortableFlushError(error: AppError): Boolean {
-            if (error is AppError.Unauthorized || error is AppError.BlockedOrMirrorRequired) return true
-            if (error.message.contains("429")) return true
-            var cause: Throwable? = error.cause
-            var depth = 0
-            while (cause != null && depth < 6) {
-                if (
-                    cause is UnknownHostException ||
-                    cause is ConnectException ||
-                    cause is NoRouteToHostException ||
-                    cause is SocketTimeoutException
-                ) {
-                    return true
-                }
-                cause = cause.cause
-                depth++
-            }
-            return false
-        }
 
         /**
          * Разрешение конфликтов при 2-Way Sync:
-         * - Просмотренные серии и пересмотры: всегда `max(local, remote)` (прогресс никогда не откатывается назад).
-         * - Статус, оценка и заметка: `lastModifiedWins`, при этом пустая локальная оценка/заметка
-         *   дополняется непустым удалённым значением, а нулевая удалённая оценка не затирает локальную.
+         * - Просмотренные серии: всегда `max(local, remote)` (прогресс никогда не откатывается назад).
+         * - Статус и оценка: побеждает запись с более поздним `updatedAt` (`lastModifiedWins`).
          */
         internal fun mergeEntry(
             animeId: String,
@@ -293,4 +222,3 @@ class ShikimoriSyncRepository @Inject constructor(
         } ?: 0L
     }
 }
-

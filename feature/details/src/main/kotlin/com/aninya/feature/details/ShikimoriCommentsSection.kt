@@ -1,5 +1,6 @@
 package com.aninya.feature.details
 
+import com.aninya.core.common.R as TextRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -138,6 +139,7 @@ private fun InteractiveSpoilerBlock(
     label: String,
     content: String,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     var revealed by remember(label, content) { mutableStateOf(false) }
 
     Surface(
@@ -162,7 +164,7 @@ private fun InteractiveSpoilerBlock(
                     modifier = Modifier.size(16.dp),
                 )
                 Text(
-                    text = if (revealed) "$label (скрыть)" else "$label — нажми, чтобы раскрыть",
+                    text = if (revealed) uiStrings.getString(TextRes.string.aninya_hide, label) else uiStrings.getString(TextRes.string.aninya_tap_to_reveal, label),
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = AniNyaTokens.OpeningAmber,
                 )
@@ -186,6 +188,7 @@ internal fun ShikimoriCommentComposer(
     onOpenTrackers: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     if (!isSignedIn) {
         Surface(
             shape = RoundedCornerShape(14.dp),
@@ -231,7 +234,7 @@ internal fun ShikimoriCommentComposer(
         OutlinedTextField(
             value = draft,
             onValueChange = { draft = it },
-            placeholder = { Text("Написать комментарий (поддерживается [spoiler]...[/spoiler])") },
+            placeholder = { Text(uiStrings.getString(TextRes.string.aninya_write_a_comment_supports_spoiler_spoiler)) },
             maxLines = 3,
             modifier = Modifier.weight(1f),
         )
@@ -246,7 +249,7 @@ internal fun ShikimoriCommentComposer(
             if (isPosting) {
                 CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
             } else {
-                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Отправить", tint = MaterialTheme.colorScheme.primary)
+                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = uiStrings.getString(TextRes.string.aninya_send), tint = MaterialTheme.colorScheme.primary)
             }
         }
     }
@@ -258,6 +261,7 @@ internal fun LoadMoreCommentsButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     Box(
         modifier = modifier.fillMaxWidth(),
         contentAlignment = Alignment.Center,
@@ -266,7 +270,7 @@ internal fun LoadMoreCommentsButton(
             CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
         } else {
             OutlinedButton(onClick = onClick, shape = RoundedCornerShape(999.dp)) {
-                Text("Загрузить ещё комментарии")
+                Text(uiStrings.getString(TextRes.string.aninya_load_more_comments))
             }
         }
     }

@@ -1,28 +1,36 @@
 package com.aninya.core.model
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import kotlinx.serialization.Serializable
 
 @Serializable
-enum class CatalogSourceMode(val label: String) {
-    SHIKIMORI("Вся база"),
-    ANILIBERTY("AniLiberty"),
+enum class CatalogSourceMode(private val labelRes: Int) {
+    SHIKIMORI(TextRes.string.aninya_all_titles),
+    ANILIBERTY(TextRes.string.aninya_aniliberty);
+
+    val label: String get() = appText(labelRes)
 }
 
 @Serializable
-enum class CatalogSort(val label: String) {
-    POPULARITY("Популярные"),
-    RATING("Высокий рейтинг"),
-    FRESH("Новые релизы"),
-    YEAR_DESC("По году"),
-    NAME("По алфавиту"),
+enum class CatalogSort(private val labelRes: Int) {
+    POPULARITY(TextRes.string.aninya_popular),
+    RATING(TextRes.string.aninya_top_rated),
+    FRESH(TextRes.string.aninya_new_releases),
+    YEAR_DESC(TextRes.string.aninya_by_year),
+    NAME(TextRes.string.aninya_alphabetical);
+
+    val label: String get() = appText(labelRes)
 }
 
 @Serializable
-enum class CatalogSeason(val label: String, val apiValue: String) {
-    WINTER("Зима", "winter"),
-    SPRING("Весна", "spring"),
-    SUMMER("Лето", "summer"),
-    AUTUMN("Осень", "autumn"),
+enum class CatalogSeason(private val labelRes: Int, val apiValue: String) {
+    WINTER(TextRes.string.aninya_winter, "winter"),
+    SPRING(TextRes.string.aninya_spring, "spring"),
+    SUMMER(TextRes.string.aninya_summer, "summer"),
+    AUTUMN(TextRes.string.aninya_fall, "autumn");
+
+    val label: String get() = appText(labelRes)
 }
 
 @Serializable

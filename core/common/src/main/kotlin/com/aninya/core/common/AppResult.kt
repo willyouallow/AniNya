@@ -1,5 +1,6 @@
 package com.aninya.core.common
 
+import com.aninya.core.common.R as TextRes
 /**
  * Единая типизированная обёртка результата операций во всех слоях AniNya.
  */
@@ -19,18 +20,18 @@ sealed interface AppError {
 
     data class BlockedOrMirrorRequired(
         val host: String,
-        override val message: String = "Домен $host недоступен или заблокирован. Попробуйте сменить зеркало или включить DoH/прокси.",
+        override val message: String = appText(TextRes.string.aninya_is_unavailable_check_your_network_settings_or, host),
         override val cause: Throwable? = null,
     ) : AppError
 
     data class CloudflareChallenge(
         val url: String,
-        override val message: String = "Требуется прохождение проверки Cloudflare для $url",
+        override val message: String = appText(TextRes.string.aninya_cloudflare_verification_is_required_for, url),
         override val cause: Throwable? = null,
     ) : AppError
 
     data class Unauthorized(
-        override val message: String = "Требуется авторизация",
+        override val message: String = appText(TextRes.string.aninya_sign_in_required),
         override val cause: Throwable? = null,
     ) : AppError
 
@@ -60,5 +61,5 @@ inline fun <T> runAppCatching(block: () -> T): AppResult<T> = try {
     AppResult.Success(block())
 } catch (t: Throwable) {
     if (t is kotlinx.coroutines.CancellationException) throw t
-    AppResult.Error(AppError.Unknown(t.message ?: "Неизвестная ошибка", t))
+    AppResult.Error(AppError.Unknown(t.message ?: appText(TextRes.string.aninya_unknown_error), t))
 }

@@ -1,5 +1,6 @@
 package com.aninya.feature.player
 
+import com.aninya.core.common.R as TextRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -67,6 +68,7 @@ internal fun PlayerTracksDialog(
     onToggleAutoSkipEnding: (Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(24.dp),
@@ -93,7 +95,7 @@ internal fun PlayerTracksDialog(
                         color = Color.White,
                     )
                     IconButton(onClick = onDismiss) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Закрыть", tint = Color.White)
+                        Icon(Icons.Rounded.Close, contentDescription = uiStrings.getString(TextRes.string.aninya_close), tint = Color.White)
                     }
                 }
 
@@ -133,7 +135,7 @@ internal fun PlayerTracksDialog(
                 }
 
                 // Масштаб экрана (Fit / Fill / Stretch / 16:9)
-                Text("Масштаб видео", style = MaterialTheme.typography.labelLarge, color = Color(0xCCFFFFFF))
+                Text(uiStrings.getString(TextRes.string.aninya_video_scaling), style = MaterialTheme.typography.labelLarge, color = Color(0xCCFFFFFF))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -153,7 +155,7 @@ internal fun PlayerTracksDialog(
                 Text("Аудиодорожка потока", style = MaterialTheme.typography.labelLarge, color = Color(0xCCFFFFFF))
                 if (playerState.audioTracks.isEmpty()) {
                     Text(
-                        text = "В потоке одна встроенная аудиодорожка",
+                        text = uiStrings.getString(TextRes.string.aninya_one_embedded_audio_track),
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0x88FFFFFF),
                     )
@@ -182,13 +184,13 @@ internal fun PlayerTracksDialog(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = null)
-                    Text("Подключить внешнюю озвучку (.mka / .m4a / .mp3)")
+                    Text(uiStrings.getString(TextRes.string.aninya_add_an_external_audio_file_mka_m4a))
                 }
 
                 HorizontalDivider(color = Color(0x22FFFFFF))
 
                 // Субтитры (ASS / SRT / VTT)
-                Text("Субтитры (ASS / внешние)", style = MaterialTheme.typography.labelLarge, color = Color(0xCCFFFFFF))
+                Text(uiStrings.getString(TextRes.string.aninya_subtitles_ass_external), style = MaterialTheme.typography.labelLarge, color = Color(0xCCFFFFFF))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -196,7 +198,7 @@ internal fun PlayerTracksDialog(
                     FilterChip(
                         selected = playerState.selectedSubtitleId == null,
                         onClick = { onSelectSubtitle(null) },
-                        label = { Text("Выкл") },
+                        label = { Text(uiStrings.getString(TextRes.string.aninya_off)) },
                     )
                     playerState.subtitleTracks.forEach { track ->
                         FilterChip(
@@ -212,12 +214,12 @@ internal fun PlayerTracksDialog(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = null)
-                    Text("Подключить файл субтитров (.ass / .srt / .vtt)")
+                    Text(uiStrings.getString(TextRes.string.aninya_add_a_subtitle_file_ass_srt_vtt))
                 }
 
                 if (playerState.subtitleTracks.isNotEmpty()) {
                     Text(
-                        text = String.format(Locale.US, "Масштаб субтитров: %.2fx", playerState.subtitleScale),
+                        text = String.format(Locale.US, uiStrings.getString(TextRes.string.aninya_subtitle_scale_2fx), playerState.subtitleScale),
                         style = MaterialTheme.typography.labelMedium,
                         color = Color(0xBBFFFFFF),
                     )
@@ -235,7 +237,7 @@ internal fun PlayerTracksDialog(
                     }
 
                     Text(
-                        text = String.format(Locale.US, "Задержка субтитров: %+.1f сек", playerState.subtitleDelaySec),
+                        text = String.format(Locale.US, uiStrings.getString(TextRes.string.aninya_subtitle_delay_1f_s), playerState.subtitleDelaySec),
                         style = MaterialTheme.typography.labelMedium,
                         color = Color(0xBBFFFFFF),
                     )
@@ -251,7 +253,7 @@ internal fun PlayerTracksDialog(
                                     else onAdjustSubtitleDelay(delta)
                                 },
                                 label = {
-                                    Text(if (delta == 0.0) "Сброс" else String.format(Locale.US, "%+.1fs", delta))
+                                    Text(if (delta == 0.0) uiStrings.getString(TextRes.string.aninya_reset_812) else String.format(Locale.US, "%+.1fs", delta))
                                 },
                             )
                         }
@@ -266,7 +268,7 @@ internal fun PlayerTracksDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("Автопропуск опенинга", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                    Text(uiStrings.getString(TextRes.string.aninya_skip_opening_automatically), style = MaterialTheme.typography.bodyMedium, color = Color.White)
                     Switch(checked = autoSkipOpening, onCheckedChange = onToggleAutoSkipOpening)
                 }
                 Row(
@@ -274,7 +276,7 @@ internal fun PlayerTracksDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("Автопропуск эндинга", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                    Text(uiStrings.getString(TextRes.string.aninya_skip_ending_automatically), style = MaterialTheme.typography.bodyMedium, color = Color.White)
                     Switch(checked = autoSkipEnding, onCheckedChange = onToggleAutoSkipEnding)
                 }
             }

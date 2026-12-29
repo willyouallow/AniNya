@@ -1,5 +1,7 @@
 package com.aninya.data.tracker
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import android.util.Xml
 import com.aninya.core.common.AppError
 import com.aninya.core.common.AppResult
@@ -50,7 +52,6 @@ data class MalXmlImportSummary(
  * Использует потоковый `XmlPullParser`, поддерживает `my_times_watched` (`rewatchCount`) и `my_comments` (`userNote`).
  * Файл совместим с MyAnimeList, AniList, Shikimori, Kitsu и Simkl.
  */
-@Singleton
 class MalXmlExporter @Inject constructor(
     private val libraryDao: LibraryDao,
     private val animeDao: AnimeDao,
@@ -69,7 +70,7 @@ class MalXmlExporter @Inject constructor(
             var skipped = 0
             for (entry in entries) {
                 val anime = animeById[entry.animeId]
-                val malId = anime?.malId ?: anime?.shikimoriId
+                val malId = anime?.malId
                 if (anime == null || malId == null || malId <= 0L) {
                     skipped++
                     continue
@@ -99,7 +100,7 @@ class MalXmlExporter @Inject constructor(
         } catch (ce: kotlinx.coroutines.CancellationException) {
             throw ce
         } catch (e: Throwable) {
-            AppResult.Error(AppError.Unknown("Ошибка экспорта MAL XML: ${e.message}", e))
+            AppResult.Error(AppError.Unknown(appText(TextRes.string.aninya_could_not_export_mal_xml, e.message), e))
         }
     }
 
@@ -111,15 +112,20 @@ class MalXmlExporter @Inject constructor(
             val xmlText = decodeXmlOrGzipStream(input)
             val parsed = parseXml(xmlText)
             if (parsed.isEmpty()) {
-                error("В файле не найдено ни одной записи <anime>")
+                error(appText(TextRes.string.aninya_no_anime_entries_in_the_file))
             }
-            val idMap = catalogRepository.ensureShikimoriAnimesCached(parsed.map { it.malId })
+            val titles = catalogRepository.cacheAnimeList(
+                parsed.map {
+                    com.aninya.core.model.Anime(
+                        id = "mal:${it.malId}", malId = it.malId, titleRu = it.title,
+                        episodesTotal = it.totalEpisodes.takeIf { count -> count > 0 },
+                    )
+                },
+                metadataOnly = true,
+            )
             var imported = 0
-            for (item in parsed) {
-                val localId = idMap[item.malId]
-                    ?: animeDao.getByMalId(item.malId)?.id
-                    ?: animeDao.getByShikimoriId(item.malId)?.id
-                    ?: continue
+            for ((index, item) in parsed.withIndex()) {
+                val localId = titles[index].id
                 val existing = libraryDao.getEntry(localId)
                 // Для уже существующих тайтлов не перетираем более новый локальный статус устаревшим XML,
                 // но сохраняем max(local, xml) по сериям/пересмотрам и заполняем пустую оценку/заметку.
@@ -140,7 +146,7 @@ class MalXmlExporter @Inject constructor(
         } catch (ce: kotlinx.coroutines.CancellationException) {
             throw ce
         } catch (e: Throwable) {
-            AppResult.Error(AppError.Parsing("Ошибка импорта MAL XML: ${e.message}", e))
+            AppResult.Error(AppError.Parsing(appText(TextRes.string.aninya_could_not_import_mal_xml, e.message), e))
         }
     }
 

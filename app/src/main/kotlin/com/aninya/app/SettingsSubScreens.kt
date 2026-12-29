@@ -426,7 +426,7 @@ internal fun AppearancePlayerSettingsScreen(
                         )
                         if (prefs.autoNextEpisode) {
                             Text(
-                                text = "Таймер автоперехода: ${prefs.autoNextCountdownSec} сек.",
+                                text = if (prefs.autoplayNextEpisode) "Без таймера" else "Таймер автоперехода: ${prefs.autoNextCountdownSec} сек.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -434,9 +434,9 @@ internal fun AppearancePlayerSettingsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                listOf(3, 5, 8, 10).forEach { sec ->
+                                listOf(0, 3, 5, 8, 10).forEach { sec ->
                                     FilterChip(
-                                        selected = prefs.autoNextCountdownSec == sec,
+                                        selected = (if (prefs.autoplayNextEpisode) 0 else prefs.autoNextCountdownSec) == sec,
                                         onClick = { onSetAutoNextCountdownSec(sec) },
                                         label = { Text("${sec}с") },
                                     )
@@ -451,7 +451,7 @@ internal fun AppearancePlayerSettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            listOf(5, 10, 15, 30).forEach { sec ->
+                            listOf(5, 10, 15, 30, 60).forEach { sec ->
                                 FilterChip(
                                     selected = prefs.doubleTapSeekSec == sec,
                                     onClick = { onSetDoubleTapSeekSec(sec) },
@@ -459,6 +459,7 @@ internal fun AppearancePlayerSettingsScreen(
                                 )
                             }
                         }
+                        AdvancedPlaybackSettings(prefs)
                         Text(
                             text = "Скорость при удержании экрана: ${prefs.holdPlaybackSpeed}x",
                             style = MaterialTheme.typography.bodyMedium,

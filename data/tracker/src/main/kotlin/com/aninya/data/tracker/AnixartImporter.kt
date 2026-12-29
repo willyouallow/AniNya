@@ -1,5 +1,9 @@
 package com.aninya.data.tracker
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
+import androidx.room.withTransaction
+import com.aninya.core.database.AniNyaDatabase
 import com.aninya.core.common.AppError
 import com.aninya.core.common.AppResult
 import com.aninya.core.common.IoDispatcher
@@ -23,7 +27,6 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import javax.inject.Inject
-import javax.inject.Singleton
 
 data class AnixartRawItem(
     val title: String,
@@ -51,12 +54,12 @@ data class AnixartImportPreview(
  * Мастер импорта списков из Anixart:
  * - Парсит JSON-выгрузки (форматы anixart-to-shikimori, списки по статусам и плоский массив закладок).
  * - Сопоставляет тайтлы по `shikimoriId` / `malId`, локальному кэшу, AniLiberty и с фоллбэком на поиск Shikimori через Jaro-Winkler.
- * - Сохраняет настройки уведомлений, пересмотры и заметки существующих записей и умеет ставить импорт в очередь ВСЕХ подключённых трекеров.
+ * - Сохраняет настройки уведомлений, пересмотры и заметки существующих записей и умеет ставить импорт в очередь Shikimori.
  */
-@Singleton
 class AnixartImporter @Inject constructor(
+    private val database: AniNyaDatabase,
     private val catalogRepository: CatalogRepository,
-    private val multiTrackerSyncCoordinator: MultiTrackerSyncCoordinator,
+    private val shikimoriSyncRepository: ShikimoriSyncRepository,
     private val animeDao: AnimeDao,
     private val libraryDao: LibraryDao,
     private val json: Json,
@@ -67,10 +70,10 @@ class AnixartImporter @Inject constructor(
         onProgress: (processed: Int, total: Int) -> Unit = { _, _ -> },
     ): AppResult<AnixartImportPreview> = withContext(ioDispatcher) {
         val parsed = runCatching { parseAnixartJson(json, rawJson) }
-            .getOrElse { return@withContext AppResult.Error(AppError.Parsing("Не удалось прочитать JSON Anixart: ${it.message}", it)) }
+            .getOrElse { return@withContext AppResult.Error(AppError.Parsing(appText(TextRes.string.aninya_could_not_read_anixart_json, it.message), it)) }
 
         if (parsed.isEmpty()) {
-            return@withContext AppResult.Error(AppError.Parsing("В JSON не найдено ни одного тайтла Anixart"))
+            return@withContext AppResult.Error(AppError.Parsing(appText(TextRes.string.aninya_no_anixart_titles_found_in_json)))
         }
 
         // Предзагружаем все известные Shikimori/MAL ID пакетно в anime_cache.
@@ -155,43 +158,43 @@ class AnixartImporter @Inject constructor(
         preview: AnixartImportPreview,
         alsoSyncShikimori: Boolean = false,
     ): Int = withContext(ioDispatcher) {
-        val now = System.currentTimeMillis()
-        var imported = 0
-        for (item in preview.matched) {
-            val existing = libraryDao.getEntry(item.anime.id)
-            val mergedScore = if (item.raw.score > 0) item.raw.score.coerceIn(1, 10) else existing?.score ?: 0
-            val mergedEpisodes = maxOf(existing?.watchedEpisodesCount ?: 0, item.raw.episodesWatched)
-            libraryDao.upsert(
-                LibraryEntryEntity(
-                    animeId = item.anime.id,
-                    status = item.raw.status,
-                    score = mergedScore,
-                    watchedEpisodesCount = mergedEpisodes,
-                    preferredProviderId = existing?.preferredProviderId ?: "aniliberty",
-                    preferredVoiceover = existing?.preferredVoiceover ?: "AniLiberty",
-                    notifyNewEpisodes = existing?.notifyNewEpisodes ?: true,
-                    lastNotifiedEpisode = existing?.lastNotifiedEpisode ?: 0,
-                    rewatchCount = existing?.rewatchCount ?: 0,
-                    userNote = existing?.userNote,
-                    updatedAt = now,
-                ),
-            )
-            if (alsoSyncShikimori) {
-                multiTrackerSyncCoordinator.enqueueRateUpsertAll(
-                    animeId = item.anime.id,
-                    shikimoriId = item.anime.shikimoriId ?: item.raw.shikimoriId ?: item.raw.malId,
-                    malId = item.anime.malId ?: item.raw.malId ?: item.anime.shikimoriId ?: item.raw.shikimoriId,
-                    anilistId = item.anime.anilistId,
-                    status = item.raw.status,
-                    episodes = mergedEpisodes,
-                    score = mergedScore,
-                    rewatchCount = existing?.rewatchCount ?: 0,
-                    userNote = existing?.userNote,
+        database.withTransaction {
+            val now = System.currentTimeMillis()
+            var imported = 0
+            val titles = catalogRepository.cacheAnimeList(preview.matched.map { it.anime })
+            for ((index, item) in preview.matched.withIndex()) {
+                val anime = titles[index]
+                val existing = libraryDao.getEntry(anime.id)
+                val mergedScore = if (item.raw.score > 0) item.raw.score.coerceIn(1, 10) else existing?.score ?: 0
+                val mergedEpisodes = maxOf(existing?.watchedEpisodesCount ?: 0, item.raw.episodesWatched)
+                libraryDao.upsert(
+                    LibraryEntryEntity(
+                        animeId = anime.id,
+                        status = item.raw.status,
+                        score = mergedScore,
+                        watchedEpisodesCount = mergedEpisodes,
+                        preferredProviderId = existing?.preferredProviderId ?: "aniliberty",
+                        preferredVoiceover = existing?.preferredVoiceover ?: "AniLiberty",
+                        notifyNewEpisodes = existing?.notifyNewEpisodes ?: true,
+                        lastNotifiedEpisode = existing?.lastNotifiedEpisode ?: 0,
+                        rewatchCount = existing?.rewatchCount ?: 0, userNote = existing?.userNote,
+                        updatedAt = now,
+                    ),
                 )
+                if (alsoSyncShikimori) {
+                    shikimoriSyncRepository.enqueueRateUpsert(
+                        animeId = anime.id,
+                        shikimoriId = anime.shikimoriId ?: item.raw.shikimoriId,
+                        status = item.raw.status,
+                        episodes = mergedEpisodes,
+                        rewatchCount = existing?.rewatchCount ?: 0, userNote = existing?.userNote,
+                        score = mergedScore,
+                    )
+                }
+                imported++
             }
-            imported++
+            imported
         }
-        imported
     }
 
     private fun findBestMatch(item: AnixartRawItem, candidates: List<Anime>): Pair<Anime, Double>? =

@@ -190,17 +190,18 @@ class ProfileStatsViewModel @Inject constructor(
         libraryDao.observeAll(),
         episodeProgressDao.observeWatchHistory(limit = 500),
         accountFlow,
-    ) { entries, historyRows, accMeta ->
+        episodeProgressDao.observeViewingTotals(),
+    ) { entries, historyRows, accMeta, totals ->
         val countsByStatus = WatchStatus.entries.associateWith { st ->
             entries.count { it.status == st }
         }
-        val totalEpisodes = entries.sumOf { it.watchedEpisodesCount.coerceAtLeast(0) }
+        val totalEpisodes = totals.episodes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         val scored = entries.filter { it.score > 0 }
         val avgScore = if (scored.isNotEmpty()) {
             scored.map { it.score }.average().toFloat()
         } else null
 
-        val animeById = animeDao.getByIds(entries.map { it.animeId }.distinct())
+        val animeById = entries.map { it.animeId }.distinct().chunked(500).flatMap { animeDao.getByIds(it) }
             .associateBy { it.id }
 
         val genreFreq = LinkedHashMap<String, Int>()
@@ -275,7 +276,7 @@ class ProfileStatsViewModel @Inject constructor(
             statusMessage = accMeta.message,
             totalTitles = entries.size,
             totalEpisodesWatched = totalEpisodes,
-            estimatedMinutesWatched = totalEpisodes * 24L,
+            estimatedMinutesWatched = totals.minutes,
             averageScore = avgScore,
             scoredCount = scored.size,
             countsByStatus = countsByStatus,

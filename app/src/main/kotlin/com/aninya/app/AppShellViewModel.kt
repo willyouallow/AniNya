@@ -2,6 +2,8 @@ package com.aninya.app
 
 import android.content.Context
 import android.os.SystemClock
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aninya.app.updater.AppUpdateInfo
@@ -9,6 +11,15 @@ import com.aninya.app.updater.AppUpdater
 import com.aninya.app.widget.AniNyaWidgetProvider
 import com.aninya.core.common.AppResult
 import com.aninya.core.database.dao.EpisodeProgressDao
+import com.aninya.core.common.LocalProfile
+import com.aninya.core.common.LocalProfiles
+import com.aninya.core.common.IoDispatcher
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.distinctUntilChanged
+import javax.inject.Provider
 import com.aninya.core.database.dao.LibraryDao
 import com.aninya.core.datastore.SettingsRepository
 import com.aninya.core.model.Anime4kPreset
@@ -33,7 +44,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -57,7 +67,7 @@ data class ProfileSummaryUi(
     val connectedTrackersSummary: String? = null,
     val connectedTrackersCount: Int = 0,
     val totalTitles: Int = 0,
-    val totalEpisodes: Int = 0,
+    val totalEpisodes: Long = 0L,
 )
 
 data class AppShellUiState(
@@ -85,11 +95,14 @@ class AppShellViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val mirrorConfigManager: MirrorConfigManager,
     private val appUpdater: AppUpdater,
-    private val shikimoriSyncRepository: ShikimoriSyncRepository,
-    private val multiTrackerSyncCoordinator: MultiTrackerSyncCoordinator,
+    private val shikimoriSyncRepository: Provider<ShikimoriSyncRepository>,
+    private val multiTrackerSyncCoordinator: Provider<MultiTrackerSyncCoordinator>,
     private val libraryDao: LibraryDao,
     private val episodeProgressDao: EpisodeProgressDao,
     private val catalogRepository: CatalogRepository,
+    private val profiles: LocalProfiles,
+    private val profile: LocalProfile,
+    @IoDispatcher io: CoroutineDispatcher,
 ) : ViewModel() {
 
     private val probingState = MutableStateFlow(false)
@@ -110,12 +123,20 @@ class AppShellViewModel @Inject constructor(
         }
     }
 
-    private val profileSummaryFlow = combine(
-        shikimoriSyncRepository.account,
-        multiTrackerSyncCoordinator.aniListAccount,
-        multiTrackerSyncCoordinator.malAccount,
-        libraryDao.observeAll(),
-    ) { shiki, al, mal, entries ->
+    // Account constructors read Android Keystore. Resolve them off the main thread.
+    private val profileSummaryFlow = flow {
+        val (shikimori, trackers) = checkNotNull(profiles.forProfile(profile.id) {
+            shikimoriSyncRepository.get() to multiTrackerSyncCoordinator.get()
+        })
+        emitAll(observeSummary(shikimori, trackers))
+    }.flowOn(io)
+
+    private fun observeSummary(shikimori: ShikimoriSyncRepository, trackers: MultiTrackerSyncCoordinator) = combine(
+        shikimori.account,
+        trackers.aniListAccount,
+        trackers.malAccount,
+        libraryDao.observeTotals().distinctUntilChanged(),
+    ) { shiki, al, mal, totals ->
         val connected = buildList {
             if (shiki != null) add("Shikimori (${shiki.nickname})")
             if (al != null) add("AniList (${al.username})")
@@ -127,8 +148,8 @@ class AppShellViewModel @Inject constructor(
             avatarUrl = shiki?.avatarUrl ?: al?.avatarUrl ?: mal?.avatarUrl,
             connectedTrackersSummary = connected.takeIf { it.isNotEmpty() }?.joinToString(", "),
             connectedTrackersCount = connected.size,
-            totalTitles = entries.size,
-            totalEpisodes = entries.sumOf { it.watchedEpisodesCount.coerceAtLeast(0) },
+            totalTitles = totals.titles,
+            totalEpisodes = totals.episodes,
         )
     }
 
@@ -178,17 +199,19 @@ class AppShellViewModel @Inject constructor(
         forceOnboarding.value = true
     }
 
-    fun selectDoh(provider: DohProvider, customUrl: String = "") {
+    private val networkErrors = kotlinx.coroutines.flow.MutableSharedFlow<Unit>()
+    val networkSaveErrors: kotlinx.coroutines.flow.Flow<Unit> = networkErrors
+
+    private fun saveNetwork(change: suspend () -> Boolean) {
         viewModelScope.launch {
-            settingsRepository.setDohProvider(provider, customUrl)
+            if (!change()) networkErrors.emit(Unit)
         }
     }
 
-    fun saveProxy(config: ProxyConfig) {
-        viewModelScope.launch {
-            settingsRepository.setProxyConfig(config)
-        }
-    }
+    fun selectDoh(provider: DohProvider, customUrl: String = "") =
+        saveNetwork { settingsRepository.setDohProvider(provider, customUrl) }
+
+    fun saveProxy(config: ProxyConfig) = saveNetwork { settingsRepository.setProxyConfig(config) }
 
     fun toggleOled(enabled: Boolean) {
         viewModelScope.launch {

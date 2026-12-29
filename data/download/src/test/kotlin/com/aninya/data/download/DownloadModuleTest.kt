@@ -5,8 +5,23 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.aninya.core.model.DownloadStatus
 
 class DownloadModuleTest {
+    @Test
+    fun specialsUsePlaybackOrderInNotificationsAndPrefetch() {
+        val special = com.aninya.core.model.episodeKey(2.5)
+        val episodes = listOf(4, 1, special, 2, 4)
+        assertEquals(listOf(special, 4), upcomingEpisodes(episodes, 2, 3))
+        assertEquals(listOf(4), upcomingEpisodes(episodes, special, 2))
+        fun latest(numbers: List<Int>, previous: Int, count: Int) =
+            SmartNotifyWorker.findNewStudioEpisode(numbers, listOf("dub"), "dub", previous, count)
+        assertEquals(special, latest(listOf(special, 1, 2), 2, 3))
+        assertNull(latest(listOf(2, 1), special, 2))
+        assertNull(latest(episodes, special, 0))
+        assertEquals(4, latest(episodes, special, 4))
+    }
+
 
     @Test
     fun `hls parser selects highest variant from master playlist`() {
@@ -121,5 +136,85 @@ class DownloadModuleTest {
         assertTrue(DownloadEpisodeWorker.matchesPrefixSafely("${studioPrefix}_hls", studioPrefix))
         assertFalse(DownloadEpisodeWorker.matchesPrefixSafely("${studioPrefix}_Band.mp4", studioPrefix))
         assertFalse(DownloadEpisodeWorker.matchesPrefixSafely("${studioPrefix}_Band_hls", studioPrefix))
+    }
+
+    @Test
+    fun `season offset is independent from studio count`() {
+        assertEquals(16, SmartNotifyWorker.findNewStudioEpisode(
+            listOf(13, 14, 15, 16), listOf("V"), "V", 15, studioEpisodeCount = 4,
+        ))
+    }
+
+    @Test
+    fun `file identity includes voice quality and provider`() {
+        val keys = listOf(
+            downloadKey("a", 1, "p", "v", "720"),
+            downloadKey("a", 1, "q", "v", "720"),
+            downloadKey("a", 1, "p", "v", "1080"),
+            downloadKey("a", 1, "p", "v!", "720"),
+            downloadKey("a", 1, "p", "v?", "720"),
+        )
+        assertEquals(5, keys.distinct().size)
+    }
+
+    @Test
+    fun `throttle only intermediate download writes`() {
+        val status = DownloadStatus.DOWNLOADING
+        assertTrue(DownloadEpisodeWorker.shouldWriteProgress(status, null, 0))
+        assertFalse(DownloadEpisodeWorker.shouldWriteProgress(status, 1, 750))
+        assertTrue(DownloadEpisodeWorker.shouldWriteProgress(status, 1, 751))
+        assertTrue(DownloadEpisodeWorker.shouldWriteProgress(DownloadStatus.COMPLETED, 2, 3))
+        assertTrue(DownloadEpisodeWorker.shouldWriteProgress(DownloadStatus.FAILED, 2, 3))
+    }
+
+    @Test
+    fun `hls preserves byte ranges multi map and default alternate audio`() {
+        val base = "https://cdn.example/show/master.m3u8"
+        val master = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="dub",DEFAULT=NO,URI="other.m3u8"
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="dub",DEFAULT=YES,URI="default.m3u8"
+            #EXT-X-STREAM-INF:BANDWIDTH=4000,AUDIO="dub"
+            video.m3u8
+        """.trimIndent()
+        val variant = HlsPlaylistParser.parseMasterVariants(master, base).single()
+        assertEquals("https://cdn.example/show/default.m3u8", variant.audioPlaylistUrl)
+        val media = """
+            #EXTM3U
+            #EXT-X-MAP:URI="a.mp4",BYTERANGE="200@0"
+            #EXT-X-BYTERANGE:300@200
+            a.mp4
+            #EXT-X-DISCONTINUITY
+            #EXT-X-MAP:URI="b.mp4"
+            #EXT-X-BYTERANGE:400@100
+            b.mp4
+        """.trimIndent()
+        val parsed = HlsPlaylistParser.parseMediaPlaylist(media, variant.url)
+        assertEquals(2, parsed.initSegmentUrls.size)
+        val names = listOf("1.mp4", "2.mp4")
+        val local = HlsPlaylistParser.rewriteForOffline(
+            media, variant.url, null, emptyMap(), names, parsed.initSegmentUrls.zip(names).toMap(), keepRanges = true,
+        )
+        assertTrue(local.contains("#EXT-X-MAP:URI=\"1.mp4\",BYTERANGE=\"200@0\""))
+        assertTrue(local.contains("#EXT-X-MAP:URI=\"2.mp4\""))
+        assertTrue(local.contains("#EXT-X-BYTERANGE:400@100\n2.mp4"))
+    }
+
+    @Test
+    fun onlyResumeTheRequestedByteRange() {
+        assertEquals(900L, DownloadEpisodeWorker.validatedRangeTotal("bytes 100-899/900", 100, 800))
+        assertEquals(null, DownloadEpisodeWorker.validatedRangeTotal("bytes 99-899/900", 100, 801))
+        assertEquals(null, DownloadEpisodeWorker.validatedRangeTotal("bytes 100-899/900", 100, 799))
+        assertEquals(null, DownloadEpisodeWorker.validatedRangeTotal("bytes 100-900/900", 100, 801))
+        assertEquals(null, DownloadEpisodeWorker.validatedRangeTotal(null, 100, 800))
+    }
+
+    @Test
+    fun changedPlaylistInvalidatesSegmentsWithReusedUrls() {
+        val url = "https://cdn.example/show.m3u8"
+        val first = "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:1\na.ts"
+        val second = first.replace(":1", ":2")
+        assertFalse(DownloadEpisodeWorker.playlistFingerprint(first, url) ==
+            DownloadEpisodeWorker.playlistFingerprint(second, url))
     }
 }

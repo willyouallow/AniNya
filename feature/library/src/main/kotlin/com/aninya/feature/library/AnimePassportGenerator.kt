@@ -1,5 +1,7 @@
 package com.aninya.feature.library
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -482,19 +484,19 @@ class AnimePassportGenerator @Inject constructor(
             val watching = countsByStatus[WatchStatus.WATCHING] ?: 0
             val completed = countsByStatus[WatchStatus.COMPLETED] ?: 0
             return when {
-                totalEpisodes >= 1000 -> ViewerArchetype("⚡", "Легенда марафонов", "Более 1000 серий за плечами")
+                totalEpisodes >= 1000 -> ViewerArchetype("⚡", appText(TextRes.string.aninya_marathon_legend), appText(TextRes.string.aninya_more_than_1_000_episodes_watched))
                 averageScore != null && averageScore >= 8.7f && completed >= 5 ->
-                    ViewerArchetype("👑", "Эстет шедевров", "Смотрит только лучшее на 9+")
+                    ViewerArchetype("👑", appText(TextRes.string.aninya_masterpiece_collector), appText(TextRes.string.aninya_only_the_best_rated_9))
                 averageScore != null && averageScore <= 6.5f && completed >= 5 ->
-                    ViewerArchetype("🧐", "Суровый кинокритик", "Просто так десятку не ставит")
+                    ViewerArchetype("🧐", appText(TextRes.string.aninya_tough_critic), appText(TextRes.string.aninya_does_not_give_out_tens_easily))
                 planned > completed * 2 && planned >= 10 ->
-                    ViewerArchetype("📚", "Хранитель бэклога", "В планах больше, чем просмотрено")
+                    ViewerArchetype("📚", appText(TextRes.string.aninya_backlog_keeper), appText(TextRes.string.aninya_more_planned_than_watched))
                 watching >= 8 ->
-                    ViewerArchetype("📡", "Охотник за онгоингами", "Держит руку на пульсе сезона")
+                    ViewerArchetype("📡", appText(TextRes.string.aninya_seasonal_fan), appText(TextRes.string.aninya_keeps_up_with_this_season))
                 topGenre != null ->
-                    ViewerArchetype("✨", "Фанат: $topGenre", "Главный жанр твоей библиотеки")
+                    ViewerArchetype("✨", appText(TextRes.string.aninya_fan, topGenre), appText(TextRes.string.aninya_your_most_popular_genre))
                 else ->
-                    ViewerArchetype("🌸", "Путешественник AniNya", "История просмотров только начинается")
+                    ViewerArchetype("🌸", appText(TextRes.string.aninya_aninya_explorer), appText(TextRes.string.aninya_your_watch_history_is_just_beginning))
             }
         }
     }

@@ -1,5 +1,7 @@
 package com.aninya.data.tracker
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 /**
  * Узлы разобранного BBCode комментариев Shikimori.
  * Спойлеры выделяются в отдельные интерактивные блоки для скрытия по умолчанию.

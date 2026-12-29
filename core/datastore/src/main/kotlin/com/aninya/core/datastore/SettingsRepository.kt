@@ -19,6 +19,8 @@ import com.aninya.core.model.ThemeMode
 import com.aninya.core.model.ThemePalette
 import com.aninya.core.model.UserPreferences
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -28,13 +30,11 @@ import kotlinx.serialization.json.Json
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
-import javax.inject.Singleton
 
 private val Context.aninyaDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "aninya_preferences",
 )
 
-@Singleton
 class SettingsRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val secureTokenStore: SecureTokenStore,
@@ -49,12 +49,26 @@ class SettingsRepository @Inject constructor(
 
     private object Keys {
         val NETWORK_SETTINGS_JSON = stringPreferencesKey("network_settings_json")
-        val USER_PREFERENCES_JSON = stringPreferencesKey("user_preferences_json")
+        val DEVICE_PREFERENCES_JSON = stringPreferencesKey("user_preferences_json")
         val PROXY_CREDS_REVISION = longPreferencesKey("proxy_creds_revision")
         const val SECURE_PROXY_USERNAME = "proxy_username"
         const val SECURE_PROXY_PASSWORD = "proxy_password"
         const val SECURE_TORRSERVE_USER = "torrserve_username"
         const val SECURE_TORRSERVE_PASS = "torrserve_password"
+    }
+
+    private val userKey = stringPreferencesKey(secureTokenStore.profile.scopedName("user_preferences_json"))
+
+    private fun readPreferences(prefs: Preferences): UserPreferences {
+        val user = prefs[userKey]?.let { json.decodeFromString<UserPreferences>(it) } ?: UserPreferences()
+        if (userKey == Keys.DEVICE_PREFERENCES_JSON) return user
+        val device = prefs[Keys.DEVICE_PREFERENCES_JSON]?.let { json.decodeFromString<UserPreferences>(it) }
+            ?: UserPreferences()
+        return user.copy(
+            trustedExtensionSignatures = device.trustedExtensionSignatures,
+            extensionRepoUrls = device.extensionRepoUrls,
+            githubUpdateRepo = device.githubUpdateRepo,
+        )
     }
 
     val networkSettings: Flow<NetworkSettings> = context.aninyaDataStore.data
@@ -71,20 +85,18 @@ class SettingsRepository @Inject constructor(
             attachSecureProxyCredentials(decoded)
         }
         .distinctUntilChanged()
+        .flowOn(Dispatchers.IO)
 
     val userPreferences: Flow<UserPreferences> = context.aninyaDataStore.data
         .catch { e ->
             if (e is IOException) emit(androidx.datastore.preferences.core.emptyPreferences())
             else throw e
         }
-        .map { prefs -> prefs[Keys.USER_PREFERENCES_JSON] }
-        .distinctUntilChanged()
-        .map { raw ->
-            raw?.let {
-                runCatching { json.decodeFromString<UserPreferences>(it) }.getOrNull()
-            } ?: UserPreferences()
+        .map { prefs ->
+            runCatching { readPreferences(prefs) }.getOrDefault(UserPreferences())
         }
         .distinctUntilChanged()
+        .flowOn(Dispatchers.IO)
 
     private fun attachSecureProxyCredentials(settings: NetworkSettings): NetworkSettings {
         val storedUser = secureTokenStore.getSecret(Keys.SECURE_PROXY_USERNAME)
@@ -100,71 +112,73 @@ class SettingsRepository @Inject constructor(
     }
 
     private fun persistProxyCredentials(proxy: ProxyConfig): Boolean {
-        val userOk = if (proxy.username.isBlank()) {
-            secureTokenStore.removeSecret(Keys.SECURE_PROXY_USERNAME)
-            true
-        } else {
-            secureTokenStore.putSecret(Keys.SECURE_PROXY_USERNAME, proxy.username)
-        }
-        val passOk = if (proxy.password.isBlank()) {
-            secureTokenStore.removeSecret(Keys.SECURE_PROXY_PASSWORD)
-            true
-        } else {
-            secureTokenStore.putSecret(Keys.SECURE_PROXY_PASSWORD, proxy.password)
-        }
-        return userOk && passOk
+        val saved = secureTokenStore.putSecrets(
+            mapOf(
+                Keys.SECURE_PROXY_USERNAME to proxy.username.takeIf { it.isNotBlank() },
+                Keys.SECURE_PROXY_PASSWORD to proxy.password.takeIf { it.isNotBlank() },
+            ),
+        )
+        return saved
     }
 
-    suspend fun updateNetworkSettings(transform: (NetworkSettings) -> NetworkSettings) {
-        context.aninyaDataStore.edit { prefs ->
-            val raw = prefs[Keys.NETWORK_SETTINGS_JSON]
-            val currentDecoded = if (raw.isNullOrBlank()) {
-                NetworkSettings()
-            } else {
-                // Самовосстановление при повреждении JSON вместо вечной блокировки записи.
-                runCatching { json.decodeFromString<NetworkSettings>(raw) }.getOrDefault(NetworkSettings())
+    private suspend fun updateNetworkSettings(transform: (NetworkSettings) -> NetworkSettings): Boolean {
+        var success = false
+        try {
+            context.aninyaDataStore.edit { prefs ->
+                val raw = prefs[Keys.NETWORK_SETTINGS_JSON]
+                val currentDecoded = if (raw.isNullOrBlank()) {
+                    NetworkSettings()
+                } else {
+                    runCatching { json.decodeFromString<NetworkSettings>(raw) }.getOrNull() ?: return@edit
+                }
+                val current = attachSecureProxyCredentials(currentDecoded)
+                val updated = transform(current)
+                val credentialsChanged = updated.proxy.username != current.proxy.username ||
+                    updated.proxy.password != current.proxy.password
+                val legacyCredentials = currentDecoded.proxy.username.isNotEmpty() || currentDecoded.proxy.password.isNotEmpty()
+                if ((credentialsChanged || legacyCredentials) && !persistProxyCredentials(updated.proxy)) return@edit
+                // Не храним учётные данные прокси в открытом DataStore JSON.
+                val sanitized = updated.copy(proxy = updated.proxy.copy(username = "", password = ""))
+                prefs[Keys.NETWORK_SETTINGS_JSON] = json.encodeToString(sanitized)
+                prefs[Keys.PROXY_CREDS_REVISION] = System.currentTimeMillis()
+                success = true
             }
-            val updated = transform(attachSecureProxyCredentials(currentDecoded))
-            val storedSecurely = persistProxyCredentials(updated.proxy)
-            // Не храним учётные данные прокси в открытом DataStore JSON (если Keystore отработал штатно).
-            val sanitized = if (storedSecurely) {
-                updated.copy(proxy = updated.proxy.copy(username = "", password = ""))
-            } else {
-                updated
-            }
-            prefs[Keys.NETWORK_SETTINGS_JSON] = json.encodeToString(sanitized)
-            prefs[Keys.PROXY_CREDS_REVISION] = revisionCounter.incrementAndGet()
+        } catch (_: IOException) {
+            return false
         }
+        return success
     }
 
-    suspend fun setDohProvider(provider: DohProvider, customUrl: String = "") {
-        updateNetworkSettings { current ->
-            val nextCustomUrl = when {
-                provider == DohProvider.CUSTOM -> customUrl.trim()
-                customUrl.isNotBlank() -> customUrl.trim()
-                else -> current.customDohUrl
-            }
-            current.copy(dohProvider = provider, customDohUrl = nextCustomUrl)
-        }
-    }
+    suspend fun setDohProvider(provider: DohProvider, customUrl: String = ""): Boolean =
+        updateNetworkSettings { it.copy(dohProvider = provider, customDohUrl = customUrl) }
 
-    suspend fun setProxyConfig(proxy: ProxyConfig) {
+    suspend fun setProxyConfig(proxy: ProxyConfig): Boolean =
         updateNetworkSettings { it.copy(proxy = proxy) }
-    }
 
-    suspend fun setMirrorConfig(mirrors: MirrorConfig) {
+    suspend fun setMirrorConfig(mirrors: MirrorConfig): Boolean =
         updateNetworkSettings { it.copy(mirrors = mirrors) }
-    }
 
     suspend fun updateUserPreferences(transform: (UserPreferences) -> UserPreferences) {
         context.aninyaDataStore.edit { prefs ->
-            val raw = prefs[Keys.USER_PREFERENCES_JSON]
-            val current = if (raw.isNullOrBlank()) {
-                UserPreferences()
-            } else {
-                runCatching { json.decodeFromString<UserPreferences>(raw) }.getOrDefault(UserPreferences())
+            val current = runCatching { readPreferences(prefs) }.getOrNull() ?: return@edit
+            val updated = transform(current)
+            prefs[userKey] = json.encodeToString(updated)
+            if (userKey != Keys.DEVICE_PREFERENCES_JSON && (
+                updated.extensionRepoUrls != current.extensionRepoUrls ||
+                    updated.trustedExtensionSignatures != current.trustedExtensionSignatures ||
+                    updated.githubUpdateRepo != current.githubUpdateRepo
+                )
+            ) {
+                val device = prefs[Keys.DEVICE_PREFERENCES_JSON]?.let { json.decodeFromString<UserPreferences>(it) }
+                    ?: UserPreferences()
+                prefs[Keys.DEVICE_PREFERENCES_JSON] = json.encodeToString(
+                    device.copy(
+                        extensionRepoUrls = updated.extensionRepoUrls,
+                        trustedExtensionSignatures = updated.trustedExtensionSignatures,
+                        githubUpdateRepo = updated.githubUpdateRepo,
+                    ),
+                )
             }
-            prefs[Keys.USER_PREFERENCES_JSON] = json.encodeToString(transform(current))
         }
     }
 
@@ -196,12 +210,12 @@ class SettingsRepository @Inject constructor(
     suspend fun setBackgroundAudioEnabled(enabled: Boolean) = updateUserPreferences { it.copy(backgroundAudioEnabled = enabled) }
     suspend fun setAutoSkipOpening(enabled: Boolean) = updateUserPreferences { it.copy(autoSkipOpening = enabled) }
     suspend fun setAutoSkipEnding(enabled: Boolean) = updateUserPreferences { it.copy(autoSkipEnding = enabled) }
-    suspend fun setAutoNextEpisode(enabled: Boolean) = updateUserPreferences { it.copy(autoNextEpisode = enabled) }
+    suspend fun setAutoNextEpisode(enabled: Boolean) = updateUserPreferences { it.copy(autoNextEpisode = enabled, autoplayNextEpisode = false) }
     suspend fun setAutoNextCountdownSec(seconds: Int) = updateUserPreferences {
-        it.copy(autoNextCountdownSec = seconds.coerceIn(3, 15))
+        it.copy(autoNextCountdownSec = seconds.coerceIn(3, 15), autoplayNextEpisode = seconds == 0)
     }
     suspend fun setDoubleTapSeekSec(seconds: Int) = updateUserPreferences {
-        it.copy(doubleTapSeekSec = seconds.coerceIn(5, 30))
+        it.copy(doubleTapSeekSec = seconds.coerceIn(5, 60), seekStepSeconds = seconds.coerceIn(5, 60))
     }
     suspend fun setHoldPlaybackSpeed(speed: Float) = updateUserPreferences {
         it.copy(holdPlaybackSpeed = speed.coerceIn(1.25f, 3.0f))
@@ -241,16 +255,13 @@ class SettingsRepository @Inject constructor(
 
     suspend fun setTorrServeConfig(url: String, username: String = "", password: String = "") {
         val cleanUrl = url.trim().trimEnd('/')
-        if (username.isBlank()) {
-            secureTokenStore.removeSecret(Keys.SECURE_TORRSERVE_USER)
-        } else {
-            secureTokenStore.putSecret(Keys.SECURE_TORRSERVE_USER, username.trim())
-        }
-        if (password.isBlank()) {
-            secureTokenStore.removeSecret(Keys.SECURE_TORRSERVE_PASS)
-        } else {
-            secureTokenStore.putSecret(Keys.SECURE_TORRSERVE_PASS, password)
-        }
+        val saved = secureTokenStore.putSecrets(
+            mapOf(
+                Keys.SECURE_TORRSERVE_USER to username.trim().ifBlank { null },
+                Keys.SECURE_TORRSERVE_PASS to password.takeIf { it.isNotBlank() },
+            ),
+        )
+        if (!saved) return
         updateUserPreferences { it.copy(torrServeUrl = cleanUrl) }
     }
 

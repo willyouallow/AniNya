@@ -1,5 +1,8 @@
 package com.aninya.data.download
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
+import com.aninya.core.model.episodeLabel
 import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
@@ -30,18 +33,18 @@ object AniNyaNotificationHelper {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val downloadsChannel = NotificationChannel(
             CHANNEL_DOWNLOADS,
-            "Загрузки серий",
+            appText(TextRes.string.aninya_episode_downloads),
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Прогресс офлайн-загрузки и ремукса серий"
+            description = appText(TextRes.string.aninya_progress_of_episode_downloads_and_remuxing)
             setShowBadge(false)
         }
         val episodesChannel = NotificationChannel(
             CHANNEL_NEW_EPISODES,
-            "Новые серии (моя студия)",
+            appText(TextRes.string.aninya_new_episodes_from_my_studio),
             NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
-            description = "Уведомления о выходе новых серий онгоингов строго в выбранной озвучке"
+            description = appText(TextRes.string.aninya_notify_me_when_a_new_episode_is)
         }
         manager.createNotificationChannel(downloadsChannel)
         manager.createNotificationChannel(episodesChannel)
@@ -65,6 +68,21 @@ object AniNyaNotificationHelper {
             .build()
     }
 
+    fun canPostEpisodes(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+            if (!granted) return false
+        }
+
+        val manager = NotificationManagerCompat.from(context)
+        if (!manager.areNotificationsEnabled()) return false
+        if (manager.getNotificationChannel(CHANNEL_NEW_EPISODES)?.importance == NotificationManager.IMPORTANCE_NONE) {
+            return false
+        }
+        return true
+    }
+
     fun postNewEpisodeNotification(
         context: Context,
         animeId: String,
@@ -73,46 +91,44 @@ object AniNyaNotificationHelper {
         providerId: String,
         voiceover: String,
         posterBitmap: Bitmap? = null,
-    ) {
+        profileId: String = com.aninya.core.common.LocalProfile.DEFAULT_ID,
+    ): Boolean {
         ensureChannels(context)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-                PackageManager.PERMISSION_GRANTED
-            if (!granted) return
-        }
+        if (!canPostEpisodes(context)) return false
 
         val encAnime = URLEncoder.encode(animeId, "UTF-8")
         val encProvider = URLEncoder.encode(providerId, "UTF-8")
         val encVoice = URLEncoder.encode(voiceover, "UTF-8")
 
-        val watchUri = Uri.parse("aninya://watch?animeId=$encAnime&ep=$episodeNumber&provider=$encProvider&voiceover=$encVoice")
-        val downloadUri = Uri.parse("aninya://download?animeId=$encAnime&ep=$episodeNumber&provider=$encProvider&voiceover=$encVoice")
+        val watchUri = Uri.parse("aninya://watch?animeId=$encAnime&ep=$episodeNumber&provider=$encProvider&voiceover=$encVoice&profile=$profileId")
+        val downloadUri = Uri.parse("aninya://download?animeId=$encAnime&ep=$episodeNumber&provider=$encProvider&voiceover=$encVoice&profile=$profileId")
 
-        val notifId = ("$animeId:$episodeNumber:$voiceover").hashCode()
+        val notifId = ("$profileId:$animeId:$episodeNumber:$providerId:$voiceover").hashCode()
+        val activity = context.packageManager.getLaunchIntentForPackage(context.packageName)?.component ?: return false
         val watchIntent = PendingIntent.getActivity(
             context,
             notifId,
-            Intent(Intent.ACTION_VIEW, watchUri).setPackage(context.packageName)
+            Intent(Intent.ACTION_VIEW, watchUri).setComponent(activity)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val downloadIntent = PendingIntent.getActivity(
             context,
             notifId + 1,
-            Intent(Intent.ACTION_VIEW, downloadUri).setPackage(context.packageName)
+            Intent(Intent.ACTION_VIEW, downloadUri).setComponent(activity)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val bodyText = "Вышла $episodeNumber серия ($voiceover)"
+        val bodyText = appText(TextRes.string.aninya_episode_is_available, episodeNumber.episodeLabel(), voiceover)
         val builder = NotificationCompat.Builder(context, CHANNEL_NEW_EPISODES)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(animeTitle)
             .setContentText(bodyText)
             .setAutoCancel(true)
             .setContentIntent(watchIntent)
-            .addAction(android.R.drawable.ic_media_play, "Смотреть", watchIntent)
-            .addAction(android.R.drawable.stat_sys_download, "Скачать", downloadIntent)
+            .addAction(android.R.drawable.ic_media_play, appText(TextRes.string.aninya_watch), watchIntent)
+            .addAction(android.R.drawable.stat_sys_download, appText(TextRes.string.aninya_download), downloadIntent)
 
         if (posterBitmap != null) {
             builder.setLargeIcon(posterBitmap)
@@ -124,8 +140,13 @@ object AniNyaNotificationHelper {
             )
         }
 
-        runCatching {
-            NotificationManagerCompat.from(context).notify(notifId, builder.build())
+        val manager = NotificationManagerCompat.from(context)
+        return try {
+            manager.notify(notifId, builder.build())
+            true
+        } catch (_: SecurityException) {
+            // Permission may be revoked while the notification is being built.
+            false
         }
     }
 }

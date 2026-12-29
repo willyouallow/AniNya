@@ -2,23 +2,15 @@ package com.aninya.data.tracker
 
 import android.content.Context
 import androidx.hilt.work.HiltWorker
-import androidx.work.Constraints
 import androidx.work.CoroutineWorker
-import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.NetworkType
-import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import com.aninya.core.common.AppDiagnosticsLog
-import com.aninya.core.common.AppResult
 import com.aninya.core.datastore.SettingsRepository
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.first
-import java.util.concurrent.TimeUnit
 import javax.inject.Inject
-import javax.inject.Singleton
 
 /**
  * Фоновый воркер планового резервного копирования библиотеки, прогресса и настроек на WebDAV.
@@ -27,57 +19,34 @@ import javax.inject.Singleton
 class AutoBackupWorker @AssistedInject constructor(
     @Assisted appContext: Context,
     @Assisted workerParams: WorkerParameters,
-    private val backupManager: BackupManager,
-    private val settingsRepository: SettingsRepository,
+    private val migration: BackupScheduleMigration,
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result {
-        val prefs = runCatching { settingsRepository.userPreferences.first() }.getOrNull()
-            ?: return Result.success()
-        if (prefs.autoBackupIntervalDays <= 0) return Result.success()
-
-        val webDav = backupManager.getWebDavConfig()
-        if (!webDav.isConfigured) return Result.success()
-
-        return when (val res = backupManager.uploadToWebDav(webDav)) {
-            is AppResult.Success -> {
-                AppDiagnosticsLog.info("AutoBackup", "WebDAV backup succeeded (${res.data} B)")
-                Result.success()
-            }
-            is AppResult.Error -> {
-                AppDiagnosticsLog.warn("AutoBackup", "WebDAV backup failed: ${res.error.message}")
-                if (runAttemptCount < 2) Result.retry() else Result.failure()
-            }
-        }
+        return if (migration.run()) Result.success() else Result.retry()
     }
 }
 
-@Singleton
-class AutoBackupScheduler @Inject constructor(
+/** Move the old default-profile job once. Never infer consent from imported backups. */
+class BackupScheduleMigration @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val backupManager: BackupManager,
+    private val settingsRepository: SettingsRepository,
+    private val schedule: ScheduledBackup,
+    private val profile: com.aninya.core.common.LocalProfile,
 ) {
-    fun syncSchedule(intervalDays: Int, wifiOnly: Boolean) {
-        val wm = WorkManager.getInstance(context)
-        if (intervalDays <= 0) {
-            wm.cancelUniqueWork(UNIQUE_WORK_NAME)
-            return
+    suspend fun run(): Boolean {
+        if (!profile.isDefault) return true
+        val prefs = settingsRepository.userPreferences.first()
+        if (prefs.autoBackupIntervalDays <= 0) return true
+        if (schedule.destination() == null) {
+            val config = backupManager.getWebDavConfig()
+            if (config.isConfigured && !schedule.setDestination(
+                    config, prefs.autoBackupIntervalDays.coerceIn(1, 30), prefs.autoBackupWifiOnly,
+                )) return false
         }
-        val clampedDays = intervalDays.coerceIn(1, 30).toLong()
-        val constraints = Constraints.Builder()
-            .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
-            .setRequiresBatteryNotLow(true)
-            .build()
-        val request = PeriodicWorkRequestBuilder<AutoBackupWorker>(clampedDays, TimeUnit.DAYS)
-            .setConstraints(constraints)
-            .build()
-        wm.enqueueUniquePeriodicWork(
-            UNIQUE_WORK_NAME,
-            ExistingPeriodicWorkPolicy.UPDATE,
-            request,
-        )
-    }
-
-    companion object {
-        private const val UNIQUE_WORK_NAME = "aninya_auto_webdav_backup"
+        settingsRepository.setAutoBackupConfig(0, true)
+        WorkManager.getInstance(context).cancelUniqueWork("aninya_auto_webdav_backup")
+        return true
     }
 }

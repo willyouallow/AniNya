@@ -1,5 +1,7 @@
 package com.aninya.data.tracker
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import com.aninya.core.common.AppError
 import com.aninya.core.common.AppResult
 import com.aninya.core.common.IoDispatcher
@@ -13,12 +15,14 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.JsonNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import javax.inject.Inject
-import javax.inject.Singleton
 
 data class TrackerAccount(
     val trackerId: String,
@@ -37,8 +41,6 @@ data class RemoteAnimeRate(
     val rewatchCount: Int = 0,
     val userNote: String? = null,
     val title: String? = null,
-    val posterUrl: String? = null,
-    val episodesTotal: Int? = null,
 )
 
 @Serializable
@@ -89,30 +91,20 @@ private data class AniListEntryDto(
     val status: String? = null,
     val score: Double = 0.0,
     val progress: Int = 0,
+    val updatedAt: Long = 0L,
     val repeat: Int = 0,
     val notes: String? = null,
-    val updatedAt: Long = 0L,
     val media: AniListMediaRefDto? = null,
 )
+
+@Serializable
+private data class AniListTitleDto(val romaji: String? = null, val english: String? = null)
 
 @Serializable
 private data class AniListMediaRefDto(
     val id: Long = 0L,
     val idMal: Long? = null,
-    val episodes: Int? = null,
     val title: AniListTitleDto? = null,
-    val coverImage: AniListCoverImageDto? = null,
-)
-
-@Serializable
-private data class AniListTitleDto(
-    val romaji: String? = null,
-    val english: String? = null,
-)
-
-@Serializable
-private data class AniListCoverImageDto(
-    val large: String? = null,
 )
 
 @Serializable
@@ -126,38 +118,24 @@ private data class AniListMediaResolveData(
 )
 
 /**
- * Клиент трекера **AniList** (OAuth 2.0 Implicit Grant с CSRF `state` + GraphQL API v2).
+ * Клиент трекера **AniList** (OAuth 2.0 Implicit Grant + GraphQL API v2).
  * Токен хранится в зашифрованном `SecureTokenStore` (Android Keystore AES-256-GCM).
  */
-@Singleton
 class AniListTrackerClient @Inject constructor(
-    private val okHttpClient: OkHttpClient,
+    okHttpClient: OkHttpClient,
     private val secureTokenStore: SecureTokenStore,
     private val oauthConfig: AniListOAuthConfig,
     private val json: Json,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
-    @Volatile
-    private var pendingOAuthState: String? = null
+    private val okHttpClient = okHttpClient.newBuilder().followRedirects(false).followSslRedirects(false).build()
 
     val hasBuiltInClientId: Boolean
         get() = oauthConfig.isConfigured
 
-    fun getCustomClientId(): String =
-        secureTokenStore.getSecret(KEY_CLIENT_ID).orEmpty().trim()
-
     fun getClientId(): String =
-        getCustomClientId().takeIf { it.isNotBlank() }
+        secureTokenStore.getSecret(KEY_CLIENT_ID)?.takeIf { it.isNotBlank() }
             ?: oauthConfig.defaultClientId.trim()
-
-    fun saveClientId(clientId: String) {
-        val clean = clientId.trim()
-        if (clean.isBlank() || clean == oauthConfig.defaultClientId.trim()) {
-            secureTokenStore.removeSecret(KEY_CLIENT_ID)
-        } else {
-            secureTokenStore.putSecret(KEY_CLIENT_ID, clean)
-        }
-    }
 
     fun getSavedAccount(): TrackerAccount? {
         val uid = secureTokenStore.getSecret(KEY_USER_ID)?.toLongOrNull() ?: return null
@@ -168,58 +146,38 @@ class AniListTrackerClient @Inject constructor(
 
     fun buildAuthorizeUrl(clientId: String): String {
         val effective = clientId.trim().ifBlank { getClientId() }
-        val state = ShikimoriClient.generateOAuthState()
-        pendingOAuthState = state
-        secureTokenStore.putSecret(KEY_OAUTH_STATE, state)
-        return "https://anilist.co/api/v2/oauth/authorize?client_id=$effective&response_type=token&state=$state"
+        return "https://anilist.co/api/v2/oauth/authorize?client_id=${java.net.URLEncoder.encode(effective, "UTF-8")}&response_type=token"
     }
 
-    suspend fun completeTokenLogin(
-        rawTokenOrUri: String,
-        state: String? = null,
-    ): AppResult<TrackerAccount> = withContext(ioDispatcher) {
-        val oauthError = ShikimoriClient.extractOAuthError(rawTokenOrUri)
-        if (oauthError != null) {
-            return@withContext AppResult.Error(AppError.Unauthorized("Авторизация AniList отклонена: $oauthError"))
-        }
-        val receivedState = state?.takeIf { it.isNotBlank() }
-            ?: ShikimoriClient.extractQueryParam(rawTokenOrUri, "state")
-        if (!receivedState.isNullOrBlank()) {
-            val expected = pendingOAuthState ?: secureTokenStore.getSecret(KEY_OAUTH_STATE)
-            if (expected.isNullOrBlank() || expected != receivedState.trim()) {
-                return@withContext AppResult.Error(AppError.Unauthorized("Ошибка проверки OAuth state AniList (CSRF). Попробуйте снова."))
-            }
-        }
+    suspend fun completeTokenLogin(rawTokenOrUri: String, clientId: String = ""): AppResult<TrackerAccount> = withContext(ioDispatcher) {
         val token = extractAccessToken(rawTokenOrUri)
-            ?: return@withContext AppResult.Error(AppError.Unauthorized("Некорректный access_token AniList"))
-        secureTokenStore.putSecret(KEY_ACCESS_TOKEN, token)
+            ?: return@withContext AppResult.Error(AppError.Unauthorized(appText(TextRes.string.aninya_invalid_anilist_access_token)))
         when (val viewer = fetchViewer(token)) {
-            is AppResult.Error -> {
-                secureTokenStore.removeSecret(KEY_ACCESS_TOKEN)
-                viewer
-            }
+            is AppResult.Error -> viewer
             is AppResult.Success -> {
-                pendingOAuthState = null
-                secureTokenStore.removeSecret(KEY_OAUTH_STATE)
                 val acc = viewer.data
-                secureTokenStore.putSecret(KEY_USER_ID, acc.userId.toString())
-                secureTokenStore.putSecret(KEY_USERNAME, acc.username)
-                acc.avatarUrl?.let { secureTokenStore.putSecret(KEY_AVATAR, it) }
-                AppResult.Success(acc)
+                val saved = secureTokenStore.putSecrets(
+                    mapOf(
+                        KEY_CLIENT_ID to clientId.trim().ifBlank { getClientId() }.takeUnless {
+                            it == oauthConfig.defaultClientId.trim()
+                        },
+                        KEY_ACCESS_TOKEN to token, KEY_USER_ID to acc.userId.toString(),
+                        KEY_USERNAME to acc.username, KEY_AVATAR to acc.avatarUrl,
+                    ),
+                )
+                if (saved) viewer else AppResult.Error(AppError.Unknown(appText(TextRes.string.aninya_could_not_save_anilist_account)))
             }
         }
     }
 
-    fun logout() {
-        pendingOAuthState = null
-        listOf(KEY_ACCESS_TOKEN, KEY_USER_ID, KEY_USERNAME, KEY_AVATAR, KEY_OAUTH_STATE).forEach {
-            secureTokenStore.removeSecret(it)
-        }
+    fun logout(): Boolean {
+        val keys = listOf(KEY_ACCESS_TOKEN, KEY_USER_ID, KEY_USERNAME, KEY_AVATAR)
+        return secureTokenStore.putSecrets(keys.associateWith { null } + OAuthSessions.cleared("anilist"))
     }
 
     suspend fun fetchUserAnimeList(userId: Long): AppResult<List<RemoteAnimeRate>> = withContext(ioDispatcher) {
         val token = secureTokenStore.getSecret(KEY_ACCESS_TOKEN)
-            ?: return@withContext AppResult.Error(AppError.Unauthorized("Войдите в AniList"))
+            ?: return@withContext AppResult.Error(AppError.Unauthorized(appText(TextRes.string.aninya_sign_in_to_anilist)))
         val query = """
             query (${'$'}userId: Int) {
               MediaListCollection(userId: ${'$'}userId, type: ANIME) {
@@ -231,13 +189,7 @@ class AniListTrackerClient @Inject constructor(
                     repeat
                     notes
                     updatedAt
-                    media {
-                      id
-                      idMal
-                      episodes
-                      title { romaji english }
-                      coverImage { large }
-                    }
+                    media { id idMal title { romaji english } }
                   }
                 }
               }
@@ -255,24 +207,40 @@ class AniListTrackerClient @Inject constructor(
                         RemoteAnimeRate(
                             malId = media.idMal,
                             anilistId = media.id,
+                            title = media.title?.romaji ?: media.title?.english,
                             status = entry.status.fromAniListStatus(),
                             episodes = entry.progress.coerceAtLeast(0),
                             score = entry.score.toInt().coerceIn(0, 10),
+                            rewatchCount = entry.repeat.coerceAtLeast(0), userNote = entry.notes,
                             updatedAtMs = entry.updatedAt * 1000L,
-                            rewatchCount = entry.repeat.coerceAtLeast(0),
-                            userNote = entry.notes?.takeIf { it.isNotBlank() },
-                            title = media.title?.english?.takeIf { it.isNotBlank() }
-                                ?: media.title?.romaji?.takeIf { it.isNotBlank() },
-                            posterUrl = media.coverImage?.large,
-                            episodesTotal = media.episodes,
                         )
                     }
                     .distinctBy { it.anilistId ?: it.malId }
                 AppResult.Success(entries)
             }.getOrElse { e ->
-                AppResult.Error(AppError.Parsing("Ошибка разбора списка AniList: ${e.message}", e))
+                AppResult.Error(AppError.Parsing(appText(TextRes.string.aninya_could_not_parse_anilist_entries, e.message), e))
             }
         }
+    }
+
+    internal suspend fun deleteAnimeEntry(malId: Long?, anilistId: Long?): AppResult<Unit> = withContext(ioDispatcher) {
+        val token = secureTokenStore.getSecret(KEY_ACCESS_TOKEN)
+            ?: return@withContext AppResult.Error(AppError.Unauthorized(appText(TextRes.string.aninya_sign_in_to_anilist)))
+        val mediaId = anilistId?.takeIf { it > 0 } ?: malId?.let { resolveMediaIdByMalId(it, token) }
+            ?: return@withContext AppResult.Error(AppError.Unknown(appText(TextRes.string.aninya_anilist_id_not_found)))
+        val lookup = executeGraphQl("query { Media(id: $mediaId) { mediaListEntry { id } } }", null, token)
+        if (lookup is AppResult.Error) return@withContext lookup
+        val entry = json.parseToJsonElement((lookup as AppResult.Success).data).jsonObject
+            .getValue("data").jsonObject.getValue("Media").jsonObject.getValue("mediaListEntry")
+        if (entry == JsonNull) return@withContext AppResult.Success(Unit)
+        val entryId = entry.jsonObject.getValue("id").jsonPrimitive.content.toLong()
+        require(entryId > 0)
+        val result = executeGraphQl("mutation { DeleteMediaListEntry(id: $entryId) { deleted } }", null, token)
+        if (result is AppResult.Error) return@withContext result
+        val deleted = json.parseToJsonElement((result as AppResult.Success).data).jsonObject
+            .getValue("data").jsonObject.getValue("DeleteMediaListEntry").jsonObject.getValue("deleted")
+        if (deleted.jsonPrimitive.content == "true") AppResult.Success(Unit)
+        else AppResult.Error(AppError.Unknown(appText(TextRes.string.aninya_anilist_did_not_confirm_removal)))
     }
 
     suspend fun upsertAnimeEntry(
@@ -285,10 +253,10 @@ class AniListTrackerClient @Inject constructor(
         userNote: String? = null,
     ): AppResult<Unit> = withContext(ioDispatcher) {
         val token = secureTokenStore.getSecret(KEY_ACCESS_TOKEN)
-            ?: return@withContext AppResult.Error(AppError.Unauthorized("Войдите в AniList"))
+            ?: return@withContext AppResult.Error(AppError.Unauthorized(appText(TextRes.string.aninya_sign_in_to_anilist)))
         val targetMediaId = anilistId?.takeIf { it > 0L }
             ?: malId?.takeIf { it > 0L }?.let { resolveMediaIdByMalId(it, token) }
-            ?: return@withContext AppResult.Error(AppError.Unknown("Не найден AniList ID для синхронизации"))
+            ?: return@withContext AppResult.Error(AppError.Unknown(appText(TextRes.string.aninya_anilist_id_required_for_sync)))
 
         val varDecls = mutableListOf(
             "\$mediaId: Int",
@@ -341,8 +309,8 @@ class AniListTrackerClient @Inject constructor(
             is AppResult.Error -> res
             is AppResult.Success -> runCatching {
                 val viewer = json.decodeFromString<AniListViewerResponse>(res.data).data?.Viewer
-                    ?: error("AniList не вернул профиль Viewer")
-                if (viewer.id <= 0L) error("Пустой ID пользователя AniList")
+                    ?: error(appText(TextRes.string.aninya_anilist_returned_no_viewer_profile))
+                if (viewer.id <= 0L) error(appText(TextRes.string.aninya_missing_anilist_user_id))
                 TrackerAccount(
                     trackerId = TRACKER_ID,
                     userId = viewer.id,
@@ -351,7 +319,7 @@ class AniListTrackerClient @Inject constructor(
                 )
             }.fold(
                 onSuccess = { AppResult.Success(it) },
-                onFailure = { AppResult.Error(AppError.Unauthorized("Не удалось проверить токен AniList: ${it.message}", it)) },
+                onFailure = { AppResult.Error(AppError.Unauthorized(appText(TextRes.string.aninya_could_not_verify_anilist_token, it.message), it)) },
             )
         }
     }
@@ -394,19 +362,19 @@ class AniListTrackerClient @Inject constructor(
                                 val isAuthErr = graphQlError.contains("invalid token", ignoreCase = true) ||
                                     graphQlError.contains("unauthorized", ignoreCase = true)
                                 return if (isAuthErr) {
-                                    AppResult.Error(AppError.Unauthorized("Токен AniList недействителен: $graphQlError"))
+                                    AppResult.Error(AppError.Unauthorized(appText(TextRes.string.aninya_invalid_anilist_token, graphQlError)))
                                 } else {
                                     AppResult.Error(AppError.Network("AniList GraphQL: $graphQlError"))
                                 }
                             }
                             return AppResult.Success(body)
                         }
-                        resp.code == 401 -> return AppResult.Error(AppError.Unauthorized("Токен AniList истёк или недействителен"))
+                        resp.code == 401 -> return AppResult.Error(AppError.Unauthorized(appText(TextRes.string.aninya_anilist_token_has_expired_or_is_invalid)))
                         resp.code == 429 && attempt == 1 -> {
                             val waitSec = resp.header("Retry-After")?.toLongOrNull()?.coerceIn(1L, 5L) ?: 2L
                             waitSec * 1000L
                         }
-                        resp.code == 429 -> return AppResult.Error(AppError.Network("AniList временно ограничил запросы (HTTP 429)"))
+                        resp.code == 429 -> return AppResult.Error(AppError.Network(appText(TextRes.string.aninya_anilist_rate_limit_reached_http_429)))
                         else -> return AppResult.Error(AppError.Network("AniList HTTP ${resp.code}"))
                     }
                 }
@@ -414,10 +382,10 @@ class AniListTrackerClient @Inject constructor(
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 throw ce
             } catch (t: Throwable) {
-                return AppResult.Error(AppError.Network("Ошибка сети AniList: ${t.message}", t))
+                return AppResult.Error(AppError.Network(appText(TextRes.string.aninya_anilist_network_error, t.message), t))
             }
         }
-        return AppResult.Error(AppError.Network("AniList временно ограничил запросы (HTTP 429)"))
+        return AppResult.Error(AppError.Network(appText(TextRes.string.aninya_anilist_rate_limit_reached_http_429)))
     }
 
     private fun extractGraphQlError(body: String): String? = runCatching {
@@ -426,7 +394,7 @@ class AniListTrackerClient @Inject constructor(
         if (errors.isEmpty()) return null
         val first = errors.firstOrNull() as? JsonObject
         val msg = (first?.get("message") as? kotlinx.serialization.json.JsonPrimitive)?.content
-        msg?.takeIf { it.isNotBlank() } ?: "Ошибка ответа GraphQL"
+        msg?.takeIf { it.isNotBlank() } ?: appText(TextRes.string.aninya_invalid_graphql_response)
     }.getOrNull()
 
     companion object {
@@ -440,23 +408,13 @@ class AniListTrackerClient @Inject constructor(
         private const val KEY_USER_ID = "anilist_user_id"
         private const val KEY_USERNAME = "anilist_username"
         private const val KEY_AVATAR = "anilist_avatar"
-        private const val KEY_OAUTH_STATE = "anilist_oauth_state"
 
         internal fun extractAccessToken(raw: String): String? {
             val trimmed = raw.trim()
             if (trimmed.isBlank()) return null
-            // Отклоняем OAuth error-колбэки (?error=access_denied и т.п.)
-            if (ShikimoriClient.extractOAuthError(trimmed) != null) return null
-            val regex = Regex("(?:^|[?&#])access_token=([^&#\\s]+)")
+            val regex = Regex("access_token=([^&\\s]+)")
             val fromUri = regex.find(trimmed)?.groupValues?.getOrNull(1)
-            if (fromUri != null) {
-                return fromUri.takeIf { it.length >= 12 && !it.contains(' ') }
-            }
-            // Если это URI или query/fragment-строка без access_token — НЕ принимаем её как сырой токен!
-            if (trimmed.contains("://") || trimmed.contains('?') || trimmed.contains('#') || trimmed.contains('&') || trimmed.contains('=')) {
-                return null
-            }
-            return trimmed.takeIf { it.length >= 12 && !it.contains(' ') }
+            return (fromUri ?: trimmed).takeIf { it.length >= 12 && !it.contains(' ') }
         }
 
         internal fun WatchStatus.toAniListStatus(): String = when (this) {
@@ -477,4 +435,3 @@ class AniListTrackerClient @Inject constructor(
         }
     }
 }
-

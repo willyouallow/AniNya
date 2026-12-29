@@ -1,5 +1,9 @@
 package com.aninya.app.updater
 
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -68,7 +72,7 @@ class GitHubAppUpdater @Inject constructor(
     ): AppResult<AppUpdateInfo?> = withContext(ioDispatcher) {
         val slug = ReleaseUpdateLogic.normalizeRepoSlug(repoSlug)
             ?: return@withContext AppResult.Error(
-                AppError.Unknown("Укажите репозиторий GitHub в формате owner/repo"),
+                AppError.Unknown(appText(TextRes.string.aninya_enter_a_github_repository_in_owner_repo)),
             )
 
         val updatesDir = updatesCacheDir()
@@ -172,7 +176,7 @@ class GitHubAppUpdater @Inject constructor(
         val updatesDir = updatesCacheDir()
         val safeName = sanitizeFileName(update.apkName)
         val targetFile = File(updatesDir, safeName)
-        val tmpFile = File(updatesDir, "$safeName.part")
+        val tmpFile = File(updatesDir, "${java.util.UUID.randomUUID()}.apk")
 
         pruneOldUpdates(updatesDir, keepFileName = safeName)
 
@@ -260,9 +264,8 @@ class GitHubAppUpdater @Inject constructor(
                 }
             }
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                !context.packageManager.canRequestPackageInstalls()
-            ) {
+            require(matchesInstalledPackage(targetFile)) { appText(TextRes.string.invalid_apk) }
+            if (!context.packageManager.canRequestPackageInstalls()) {
                 val settingsIntent = Intent(
                     Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     Uri.parse("package:${context.packageName}"),
@@ -289,6 +292,25 @@ class GitHubAppUpdater @Inject constructor(
             tmpFile.delete()
             AppResult.Error(AppError.Unknown(e.message ?: "Ошибка установки обновления", e))
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun matchesInstalledPackage(apk: File): Boolean {
+        val pm = context.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else PackageManager.GET_SIGNATURES
+        val current = pm.getPackageInfo(context.packageName, flags)
+        val candidate = pm.getPackageArchiveInfo(apk.absolutePath, flags) ?: return false
+        fun PackageInfo.signers(): Set<String> {
+            val certs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                signingInfo?.apkContentsSigners
+            } else signatures
+            return certs.orEmpty().map { it.toCharsString() }.toSet()
+        }
+        return ReleaseUpdateLogic.acceptsPackage(
+            context.packageName, current.signers(), candidate.packageName, candidate.signers(),
+        )
     }
 
     private fun updatesCacheDir(): File = File(context.cacheDir, "updates").apply { mkdirs() }

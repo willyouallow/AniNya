@@ -1,5 +1,7 @@
 package com.aninya.data.catalog
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import com.aninya.core.model.Anime
 
 data class RelatedAnimeItem(
@@ -16,7 +18,7 @@ data class AnimeCharacterItem(
     val id: String,
     val nameRu: String,
     val nameOriginal: String? = null,
-    val roleRu: String = "Второстепенный",
+    val roleRu: String = appText(TextRes.string.aninya_supporting),
     val isMain: Boolean = false,
     val imageUrl: String? = null,
     val seiyuuName: String? = null,

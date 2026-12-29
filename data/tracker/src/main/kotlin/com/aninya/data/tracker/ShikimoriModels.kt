@@ -1,5 +1,7 @@
 package com.aninya.data.tracker
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import com.aninya.core.model.WatchStatus
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -86,7 +88,7 @@ internal data class ShikimoriCommentDto(
 
 @Serializable
 internal data class ShikimoriCommentUserDto(
-    val nickname: String = "Аноним",
+    val nickname: String = appText(TextRes.string.aninya_anonymous),
     val avatar: String? = null,
 )
 

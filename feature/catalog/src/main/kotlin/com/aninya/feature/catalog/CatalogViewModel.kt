@@ -1,5 +1,7 @@
 package com.aninya.feature.catalog
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aninya.core.common.AppResult
@@ -24,9 +26,11 @@ import kotlinx.coroutines.launch
 import java.time.LocalDate
 import javax.inject.Inject
 
-enum class CatalogTab(val title: String) {
-    CATALOG("Каталог"),
-    SCHEDULE("Календарь"),
+enum class CatalogTab(private val titleRes: Int) {
+    CATALOG(TextRes.string.aninya_catalog),
+    SCHEDULE(TextRes.string.aninya_schedule);
+
+    val title: String get() = appText(titleRes)
 }
 
 data class CatalogUiState(
@@ -52,6 +56,7 @@ data class CatalogUiState(
 @HiltViewModel
 class CatalogViewModel @Inject constructor(
     private val catalogRepository: CatalogRepository,
+    private val sync: com.aninya.data.tracker.MultiTrackerSyncCoordinator,
     private val settingsRepository: SettingsRepository,
 ) : ViewModel() {
 
@@ -197,7 +202,7 @@ class CatalogViewModel @Inject constructor(
 
     fun quickSetWatchStatus(anime: Anime, status: WatchStatus) {
         viewModelScope.launch {
-            catalogRepository.setWatchStatus(anime = anime, status = status)
+            sync.updateLibrary(anime = anime, status = status)
             val label = when (status) {
                 WatchStatus.PLANNED -> "В планах"
                 WatchStatus.WATCHING -> "Смотрю"

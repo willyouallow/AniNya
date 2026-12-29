@@ -1,5 +1,7 @@
 package com.aninya.data.catalog
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import com.aninya.core.common.AppError
 import com.aninya.core.common.AppResult
 import com.aninya.core.common.IoDispatcher
@@ -15,7 +17,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import javax.inject.Inject
-import javax.inject.Singleton
 import kotlin.math.roundToInt
 
 data class TraceMoeMatch(
@@ -74,10 +75,10 @@ internal data class TraceMoeTitleDto(
  * Клиент открытого сервиса распознавания аниме по кадру / скриншоту **trace.moe**
  * с автоматическим обогащением русских названий и постеров через [ShikimoriCatalogClient].
  */
-@Singleton
 class TraceMoeClient @Inject constructor(
     private val okHttpClient: OkHttpClient,
     private val shikimoriCatalogClient: ShikimoriCatalogClient,
+    private val catalogRepository: CatalogRepository,
     private val json: Json,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
@@ -86,7 +87,7 @@ class TraceMoeClient @Inject constructor(
         mimeType: String = "image/jpeg",
     ): AppResult<List<TraceMoeMatch>> = withContext(ioDispatcher) {
         if (imageBytes.isEmpty()) {
-            return@withContext AppResult.Error(AppError.Unknown("Пустое изображение"))
+            return@withContext AppResult.Error(AppError.Unknown(appText(TextRes.string.aninya_empty_image)))
         }
         runCatching {
             val request = Request.Builder()
@@ -110,30 +111,37 @@ class TraceMoeClient @Inject constructor(
             val malIds = rawMatches.mapNotNull { it.malId }.distinct()
             val shikiByMalId: Map<Long, Anime> = if (malIds.isNotEmpty()) {
                 when (val res = shikimoriCatalogClient.fetchByIds(malIds)) {
-                    is AppResult.Success -> res.data.associateBy { it.malId ?: it.shikimoriId ?: 0L }
+                    is AppResult.Success -> res.data.mapNotNull { item -> item.malId?.let { it to item } }.toMap()
                     is AppResult.Error -> emptyMap()
                 }
             } else {
                 emptyMap()
             }
 
-            rawMatches.map { match ->
-                val shiki = match.malId?.let { shikiByMalId[it] }
-                if (shiki != null) {
-                    match.copy(
-                        animeId = shiki.id,
-                        title = shiki.titleRu.ifBlank { match.title },
-                        posterUrl = shiki.posterUrl ?: match.posterUrl,
-                    )
-                } else {
-                    match.copy(
-                        animeId = match.malId?.let { "shiki:$it" },
-                    )
-                }
+            // The numeric namespaces can overlap. Only use a Shikimori result with a confirmed MAL link.
+            val titles = rawMatches.map { match ->
+                val verified = match.malId?.let { shikiByMalId[it] }
+                    ?.takeIf { it.anilistId == null || it.anilistId == match.anilistId }
+                verified?.copy(anilistId = match.anilistId) ?: Anime(
+                    id = requireNotNull(match.animeId), anilistId = match.anilistId, malId = match.malId,
+                    titleRu = match.title, posterUrl = match.posterUrl,
+                )
+            }
+            val cached = catalogRepository.cacheAnimeList(titles, metadataOnly = true)
+            rawMatches.mapIndexed { i, match ->
+                val anime = cached[i]
+                match.copy(
+                    animeId = anime.id,
+                    title = anime.titleRu.ifBlank { match.title },
+                    posterUrl = anime.posterUrl ?: match.posterUrl,
+                )
             }
         }.fold(
             onSuccess = { AppResult.Success(it) },
-            onFailure = { e -> AppResult.Error(AppError.Network("Ошибка поиска по кадру: ${e.message}", e)) },
+            onFailure = { e ->
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                AppResult.Error(AppError.Network(appText(TextRes.string.aninya_screenshot_search_failed, e.message), e))
+            },
         )
     }
 
@@ -159,8 +167,8 @@ class TraceMoeClient @Inject constructor(
 
                 matches += TraceMoeMatch(
                     anilistId = ani.id,
-                    malId = ani.idMal,
-                    animeId = ani.idMal?.let { "shiki:$it" },
+                    malId = ani.idMal?.takeIf { it > 0 },
+                    animeId = ani.idMal?.takeIf { it > 0 }?.let { "mal:$it" } ?: "anilist:${ani.id}",
                     title = fallbackTitle,
                     titleNative = ani.title?.native,
                     posterUrl = null,

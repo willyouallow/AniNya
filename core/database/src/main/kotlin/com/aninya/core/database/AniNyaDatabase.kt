@@ -21,6 +21,7 @@ import com.aninya.core.database.entity.CollectionAnimeCrossRef
 import com.aninya.core.database.entity.DownloadEntryEntity
 import com.aninya.core.database.entity.EpisodeProgressEntity
 import com.aninya.core.database.entity.LibraryEntryEntity
+import com.aninya.core.database.entity.LibraryRevisionEntity
 import com.aninya.core.database.entity.SourceTitleMappingEntity
 import com.aninya.core.database.entity.SyncQueueEntity
 import com.aninya.core.database.entity.UserCollectionEntity
@@ -33,7 +34,6 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
-import javax.inject.Singleton
 
 class AniNyaTypeConverters {
     @TypeConverter fun fromAnimeStatus(v: AnimeStatus): String = v.name
@@ -54,6 +54,7 @@ class AniNyaTypeConverters {
         AnimeEntity::class,
         AnimeFtsEntity::class,
         LibraryEntryEntity::class,
+        LibraryRevisionEntity::class,
         EpisodeProgressEntity::class,
         SourceTitleMappingEntity::class,
         SyncQueueEntity::class,
@@ -61,7 +62,7 @@ class AniNyaTypeConverters {
         UserCollectionEntity::class,
         CollectionAnimeCrossRef::class,
     ],
-    version = 4,
+    version = 8,
     exportSchema = true,
 )
 @TypeConverters(AniNyaTypeConverters::class)
@@ -75,6 +76,74 @@ abstract class AniNyaDatabase : RoomDatabase() {
     abstract fun collectionDao(): CollectionDao
 
     companion object {
+        private fun hasColumn(db: SupportSQLiteDatabase, table: String, column: String): Boolean =
+            db.query("PRAGMA table_info(`$table`)").use { cursor ->
+                val nameIndex = cursor.getColumnIndexOrThrow("name")
+                while (cursor.moveToNext()) {
+                    if (cursor.getString(nameIndex) == column) return@use true
+                }
+                false
+            }
+
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Preview 4–7 does not have the title-level fields added by stable.
+                if (!hasColumn(db, "library_entry", "rewatchCount")) {
+                    MIGRATION_3_4.migrate(db)
+                }
+            }
+        }
+
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS library_revision (animeId TEXT NOT NULL, changedAt INTEGER NOT NULL, PRIMARY KEY(animeId))")
+                db.execSQL("INSERT INTO library_revision SELECT animeId, MAX(createdAt) FROM sync_queue GROUP BY animeId")
+            }
+        }
+
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE episode_progress ADD COLUMN nextEpisodeNumber INTEGER")
+                db.execSQL("ALTER TABLE episode_progress ADD COLUMN rewatching INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE episode_progress ADD COLUMN repeatCount INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // The two branches shipped different version-4 schemas. Only stable
+                // needs the offline columns and the new composite download key.
+                if (!hasColumn(db, "episode_progress", "showInHistory")) {
+                    db.execSQL("ALTER TABLE episode_progress ADD COLUMN showInHistory INTEGER NOT NULL DEFAULT 1")
+                    db.execSQL(
+                        """
+                        CREATE TABLE download_entry_new (
+                            animeId TEXT NOT NULL, episodeNumber INTEGER NOT NULL, providerId TEXT NOT NULL,
+                            voiceover TEXT NOT NULL, quality TEXT NOT NULL, localFilePath TEXT,
+                            status TEXT NOT NULL, progress REAL NOT NULL, totalBytes INTEGER NOT NULL,
+                            workId TEXT, updatedAt INTEGER NOT NULL,
+                            PRIMARY KEY(animeId, episodeNumber, providerId, voiceover, quality)
+                        )
+                        """.trimIndent(),
+                    )
+                    db.execSQL(
+                        """
+                        INSERT INTO download_entry_new
+                        SELECT animeId, episodeNumber, providerId, voiceover, quality, localFilePath,
+                               status, progress, totalBytes, NULL, updatedAt FROM download_entry
+                        """.trimIndent(),
+                    )
+                    db.execSQL("DROP TABLE download_entry")
+                    db.execSQL("ALTER TABLE download_entry_new RENAME TO download_entry")
+                    db.execSQL("CREATE INDEX index_download_entry_status ON download_entry(status)")
+                }
+                // Older jobs have no reliable owner. Keep them for explicit user confirmation.
+                db.execSQL("ALTER TABLE sync_queue ADD COLUMN accountId INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("DELETE FROM sync_queue WHERE id NOT IN (SELECT MAX(id) FROM sync_queue GROUP BY tracker, animeId)")
+                db.execSQL("CREATE UNIQUE INDEX index_sync_queue_tracker_accountId_animeId ON sync_queue(tracker, accountId, animeId)")
+            }
+        }
+
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
@@ -139,15 +208,24 @@ abstract class AniNyaDatabase : RoomDatabase() {
 object DatabaseModule {
 
     @Provides
-    @Singleton
-    fun provideDatabase(@ApplicationContext context: Context): AniNyaDatabase =
-        Room.databaseBuilder(context, AniNyaDatabase::class.java, "aninya.db")
+    fun provideDatabase(
+        @ApplicationContext context: Context,
+        profile: com.aninya.core.common.LocalProfile,
+    ): AniNyaDatabase = profile.shared(AniNyaDatabase::class.java) {
+        openDatabase(context, profile.scopedName("aninya.db"))
+    }
+
+    internal fun openDatabase(context: Context, name: String): AniNyaDatabase =
+        Room.databaseBuilder(context, AniNyaDatabase::class.java, name)
             .addMigrations(
                 AniNyaDatabase.MIGRATION_1_2,
                 AniNyaDatabase.MIGRATION_2_3,
                 AniNyaDatabase.MIGRATION_3_4,
+                AniNyaDatabase.MIGRATION_4_5,
+                AniNyaDatabase.MIGRATION_5_6,
+                AniNyaDatabase.MIGRATION_6_7,
+                AniNyaDatabase.MIGRATION_7_8,
             )
-            .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
             .build()
 
     @Provides fun provideAnimeDao(db: AniNyaDatabase): AnimeDao = db.animeDao()

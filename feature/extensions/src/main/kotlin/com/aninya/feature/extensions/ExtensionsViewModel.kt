@@ -3,6 +3,8 @@ package com.aninya.feature.extensions
 import android.content.Context
 import android.os.Build
 import android.os.SystemClock
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aninya.core.common.AppError
@@ -260,7 +262,7 @@ class ExtensionsViewModel @Inject constructor(
     fun trustExtension(ext: InstalledExtension) {
         viewModelScope.launch {
             extensionManager.trustExtension(ext.pkg, ext.signatureSha256)
-            statusMessage.value = "${ext.name} добавлено в доверенные"
+            statusMessage.value = appText(TextRes.string.aninya_is_now_trusted, ext.name)
         }
     }
 
@@ -717,13 +719,13 @@ class ExtensionsViewModel @Inject constructor(
         if (trimmed.isEmpty()) return
         val current = uiState.value.voiceoverPriority.toMutableList()
         if (current.any { it.equals(trimmed, ignoreCase = true) }) {
-            statusMessage.value = "Студия «$trimmed» уже есть в списке"
+            statusMessage.value = appText(TextRes.string.aninya_is_already_in_your_list, trimmed)
             return
         }
         current.add(0, trimmed)
         viewModelScope.launch {
             settingsRepository.setVoiceoverPriority(current)
-            statusMessage.value = "⭐ «$trimmed» добавлена на 1-е место приоритета"
+            statusMessage.value = appText(TextRes.string.aninya_is_now_first_in_your_priority_list, trimmed)
         }
     }
 

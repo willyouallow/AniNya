@@ -32,7 +32,6 @@ import java.net.Proxy
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
-import javax.inject.Singleton
 
 data class TorrServeFile(
     val id: Int,
@@ -65,7 +64,6 @@ data class TorrServeTorrent(
  * Клиент TorrServe (MatriX API) для прямого стриминга BDRip / HEVC / FLAC / .ass раздач в libmpv.
  * Автоматически обходит прокси/DoH для локального LAN-подключения к TorrServe.
  */
-@Singleton
 class TorrServeClient @Inject constructor(
     baseOkHttpClient: OkHttpClient,
     private val settingsRepository: SettingsRepository,

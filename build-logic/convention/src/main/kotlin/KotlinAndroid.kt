@@ -14,10 +14,23 @@ internal val Project.libs: VersionCatalog
 internal fun Project.configureKotlinAndroid(commonExtension: CommonExtension) {
     val sdkMajor = libs.findVersion("compileSdk").get().toString().toInt()
     val sdkMinor = libs.findVersion("compileSdkMinor").get().toString().toInt()
+    val project = this
     commonExtension.apply {
         compileSdk {
             version = release(sdkMajor) {
                 minorApiLevel = sdkMinor
+            }
+        }
+        if (project.file("src/test").isDirectory) {
+            val fixture = project.rootProject.file("testing/messages")
+            sourceSets.getByName("test").apply {
+                kotlin.directories.add(fixture.resolve("kotlin").absolutePath)
+                resources.directories.add(fixture.resolve("resources").absolutePath)
+            }
+            val strings = project.rootProject.file("core/common/src/main/res/values")
+            project.tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+                inputs.dir(strings)
+                systemProperty("aninya.strings", strings.absolutePath)
             }
         }
         defaultConfig.minSdk = libs.findVersion("minSdk").get().toString().toInt()

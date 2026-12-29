@@ -5,6 +5,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -86,12 +88,12 @@ import com.aninya.core.model.WatchStatus
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 
-private val STATUS_LABELS = mapOf(
-    WatchStatus.WATCHING to "Смотрю",
-    WatchStatus.PLANNED to "В планах",
-    WatchStatus.COMPLETED to "Просмотрено",
-    WatchStatus.ON_HOLD to "Отложено",
-    WatchStatus.DROPPED to "Брошено",
+private val STATUS_LABELS get() = mapOf(
+    WatchStatus.WATCHING to appText(TextRes.string.aninya_watching),
+    WatchStatus.PLANNED to appText(TextRes.string.aninya_plan_to_watch_391),
+    WatchStatus.COMPLETED to appText(TextRes.string.aninya_completed),
+    WatchStatus.ON_HOLD to appText(TextRes.string.aninya_on_hold),
+    WatchStatus.DROPPED to appText(TextRes.string.aninya_dropped),
 )
 
 private val LIBRARY_COLLECTION_EMOJIS = listOf("📁", "❤️", "🔥", "🌙", "👑", "🤝", "☕", "🎬")
@@ -103,6 +105,7 @@ fun LibraryScreen(
     onOpenSyncAndBackup: () -> Unit,
     viewModel: LibraryViewModel = hiltViewModel(),
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var createCollectionDialogOpen by remember { mutableStateOf(false) }
@@ -186,7 +189,7 @@ fun LibraryScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        text = "Новая коллекция",
+                        text = uiStrings.getString(TextRes.string.aninya_new_collection),
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     )
                     FlowRow(
@@ -204,7 +207,7 @@ fun LibraryScreen(
                     OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
-                        placeholder = { Text("Например: Уютные тайтлы") },
+                        placeholder = { Text(uiStrings.getString(TextRes.string.aninya_for_example_cozy_titles)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -221,7 +224,7 @@ fun LibraryScreen(
                             },
                             enabled = name.isNotBlank(),
                         ) {
-                            Text("Создать")
+                            Text(uiStrings.getString(TextRes.string.aninya_create))
                         }
                     }
                 }
@@ -241,12 +244,12 @@ fun LibraryScreen(
             OutlinedTextField(
                 value = state.searchQuery,
                 onValueChange = viewModel::updateSearchQuery,
-                placeholder = { Text("Поиск по моим спискам…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                placeholder = { Text(uiStrings.getString(TextRes.string.aninya_search_my_library), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                 trailingIcon = {
                     if (state.searchQuery.isNotEmpty()) {
                         IconButton(onClick = { viewModel.updateSearchQuery("") }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Очистить")
+                            Icon(Icons.Rounded.Close, contentDescription = uiStrings.getString(TextRes.string.aninya_clear))
                         }
                     }
                 },
@@ -273,7 +276,7 @@ fun LibraryScreen(
                     } else {
                         Icon(
                             Icons.Rounded.Sync,
-                            contentDescription = if (state.hasAnyConnectedTracker) "Синхронизировать" else "Подключить трекер",
+                            contentDescription = if (state.hasAnyConnectedTracker) uiStrings.getString(TextRes.string.aninya_sync) else uiStrings.getString(TextRes.string.aninya_connect_a_tracker),
                         )
                     }
                 }
@@ -284,7 +287,7 @@ fun LibraryScreen(
                     onClick = { sortMenuExpanded = true },
                     modifier = Modifier.size(48.dp),
                 ) {
-                    Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Сортировка")
+                    Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = uiStrings.getString(TextRes.string.aninya_sort_by))
                 }
                 DropdownMenu(
                     expanded = sortMenuExpanded,
@@ -487,7 +490,7 @@ fun LibraryScreen(
                         {
                             Icon(
                                 imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = "Удалить папку",
+                                contentDescription = uiStrings.getString(TextRes.string.aninya_delete_folder),
                                 modifier = Modifier
                                     .size(16.dp)
                                     .clickable { pendingDeleteCollection = col },
@@ -520,9 +523,9 @@ fun LibraryScreen(
                             state.smartFilter != LibrarySmartFilter.ALL ->
                                 "Нет тайтлов под фильтр «${state.smartFilter.label}»."
                             activeCollection != null ->
-                                "В папке «${activeCollection.emoji} ${activeCollection.name}» пока пусто.\nДобавляй тайтлы через кнопку «📁 В коллекцию» в карточке аниме."
+                                uiStrings.getString(TextRes.string.aninya_is_empty_use_add_to_collection_on, activeCollection.emoji, activeCollection.name)
                             else ->
-                                "В списке «${STATUS_LABELS[state.selectedStatus]}» пока пусто.\nДобавляй тайтлы через закладку или синхронизируй аккаунт Shikimori."
+                                uiStrings.getString(TextRes.string.aninya_is_empty_bookmark_a_title_or_sync, STATUS_LABELS[state.selectedStatus])
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -571,6 +574,7 @@ private fun LibraryEntryCard(
     onLongClick: () -> Unit,
     onIncrementEpisode: () -> Unit,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     val context = LocalContext.current
     val posterUrl = item.anime?.posterUrl
     val thumbRequest = remember(posterUrl) {

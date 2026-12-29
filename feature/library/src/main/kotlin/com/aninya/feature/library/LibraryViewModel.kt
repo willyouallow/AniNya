@@ -1,6 +1,8 @@
 package com.aninya.feature.library
 
 import android.net.Uri
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aninya.core.common.AppResult
@@ -39,10 +41,12 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
-enum class LibrarySort(val label: String) {
-    RECENT("Недавние"),
-    TITLE("По названию"),
-    SCORE("По оценке"),
+enum class LibrarySort(private val labelRes: Int) {
+    RECENT(TextRes.string.aninya_recent),
+    TITLE(TextRes.string.aninya_by_title),
+    SCORE(TextRes.string.aninya_by_rating);
+
+    val label: String get() = appText(labelRes)
 }
 
 enum class LibrarySmartFilter(val label: String) {
@@ -319,7 +323,7 @@ class LibraryViewModel @Inject constructor(
                 UserCollectionEntity(name = trimmed, emoji = emoji.ifBlank { "📁" }),
             )
             selectedCollectionId.value = id
-            syncMessage.value = "Создана коллекция «$trimmed»"
+            syncMessage.value = appText(TextRes.string.aninya_created_collection, trimmed)
         }
     }
 
@@ -329,7 +333,7 @@ class LibraryViewModel @Inject constructor(
             if (selectedCollectionId.value == collectionId) {
                 selectedCollectionId.value = null
             }
-            syncMessage.value = "Коллекция удалена"
+            syncMessage.value = appText(TextRes.string.aninya_collection_deleted)
         }
     }
 
@@ -368,7 +372,7 @@ class LibraryViewModel @Inject constructor(
             try {
                 val results = multiTrackerSyncCoordinator.syncAllConnected()
                 syncMessage.value = if (results.isEmpty()) {
-                    "Нет подключённых трекеров"
+                    appText(TextRes.string.aninya_no_trackers_connected)
                 } else {
                     results.joinToString(" · ")
                 }
@@ -392,24 +396,13 @@ class LibraryViewModel @Inject constructor(
         }
 
         viewModelScope.launch {
-            catalogRepository.updateLibraryEntryDetails(
+            multiTrackerSyncCoordinator.updateLibrary(
                 anime = anime,
                 status = nextStatus,
                 score = item.entry.score,
                 watchedEpisodes = nextCount,
                 preferredProviderId = item.entry.preferredProviderId ?: "aniliberty",
                 preferredVoiceover = item.entry.preferredVoiceover ?: "AniLiberty",
-            )
-            multiTrackerSyncCoordinator.enqueueRateUpsertAll(
-                animeId = anime.id,
-                shikimoriId = anime.shikimoriId ?: anime.malId,
-                malId = anime.malId ?: anime.shikimoriId,
-                anilistId = anime.anilistId,
-                status = nextStatus,
-                episodes = nextCount,
-                score = item.entry.score,
-                rewatchCount = item.entry.rewatchCount,
-                userNote = item.entry.userNote,
             )
         }
     }
@@ -450,18 +443,7 @@ class LibraryViewModel @Inject constructor(
                 val item = itemsById[animeId]
                 val anime = item?.anime
                 if (anime != null) {
-                    catalogRepository.setWatchStatus(anime, newStatus)
-                    multiTrackerSyncCoordinator.enqueueRateUpsertAll(
-                        animeId = anime.id,
-                        shikimoriId = anime.shikimoriId ?: anime.malId,
-                        malId = anime.malId ?: anime.shikimoriId,
-                        anilistId = anime.anilistId,
-                        status = newStatus,
-                        episodes = item.entry.watchedEpisodesCount,
-                        score = item.entry.score,
-                        rewatchCount = item.entry.rewatchCount,
-                        userNote = item.entry.userNote,
-                    )
+                    multiTrackerSyncCoordinator.updateLibrary(anime, newStatus)
                     updated++
                 }
             }

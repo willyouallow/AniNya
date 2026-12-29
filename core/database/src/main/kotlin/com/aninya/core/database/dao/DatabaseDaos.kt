@@ -52,6 +52,22 @@ interface AnimeDao {
     @Query("SELECT * FROM anime_cache WHERE anilistId = :anilistId LIMIT 1")
     suspend fun getByAnilistId(anilistId: Long): AnimeEntity?
 
+    @Query("SELECT * FROM anime_cache WHERE shikimoriId IN (:ids) ORDER BY id ASC")
+    suspend fun getByShikimoriIds(ids: List<Long>): List<AnimeEntity>
+
+    @Query(
+        """
+        SELECT a.* FROM anime_cache a
+        LEFT JOIN library_entry l ON l.animeId = a.id
+        WHERE a.id IN (:ids) OR a.shikimoriId IN (:shiki) OR a.anilibertyId IN (:liberty)
+           OR a.malId IN (:mal) OR a.anilistId IN (:aniList)
+        ORDER BY (l.animeId IS NULL), a.id
+        """,
+    )
+    suspend fun findIdentities(
+        ids: List<String>, shiki: List<Long>, liberty: List<Long>, mal: List<Long>, aniList: List<Long>,
+    ): List<AnimeEntity>
+
     @Query("SELECT * FROM anime_cache WHERE id IN (:ids)")
     suspend fun getByIdsRaw(ids: List<String>): List<AnimeEntity>
 
@@ -87,8 +103,40 @@ interface AnimeDao {
     suspend fun searchLibraryFtsIds(ftsQuery: String, limit: Int = 200): List<String>
 }
 
+data class LibraryTotals(val titles: Int, val episodes: Long)
+
+data class LibraryStatRow(
+    val status: WatchStatus,
+    val score: Int,
+    val updatedAt: Long,
+    val titleRu: String?,
+    val genresJson: String?,
+    val posterUrl: String?,
+)
+
+data class ViewingTotals(val episodes: Long, val repeats: Long, val minutes: Long)
+
 @Dao
 interface LibraryDao {
+    @Query(
+        """SELECT COUNT(*) AS titles, COALESCE(SUM(MAX(0, watchedEpisodesCount)), 0) AS episodes
+           FROM library_entry""",
+    )
+    fun observeTotals(): Flow<LibraryTotals>
+
+    @Query(
+        """SELECT l.status, l.score, l.updatedAt, a.titleRu, a.genresJson, a.posterUrl
+           FROM library_entry l LEFT JOIN anime_cache a ON a.id = l.animeId
+           ORDER BY l.updatedAt DESC, l.animeId""",
+    )
+    fun observeLibraryStats(): Flow<List<LibraryStatRow>>
+
+    @Query("INSERT OR REPLACE INTO library_revision(animeId, changedAt) VALUES (:animeId, :changedAt)")
+    suspend fun recordLocalEdit(animeId: String, changedAt: Long)
+
+    @Query("SELECT EXISTS(SELECT 1 FROM library_revision WHERE animeId = :animeId AND changedAt >= :remoteTime)")
+    suspend fun supersedesRemote(animeId: String, remoteTime: Long): Boolean
+
     @Upsert
     suspend fun upsert(entry: LibraryEntryEntity)
 
@@ -141,15 +189,43 @@ interface LibraryDao {
     @Query("SELECT * FROM library_entry WHERE status = 'WATCHING' AND notifyNewEpisodes = 1")
     suspend fun getNotificationCandidates(): List<LibraryEntryEntity>
 
-    @Query("UPDATE library_entry SET lastNotifiedEpisode = :episodeNumber WHERE animeId = :animeId")
-    suspend fun updateLastNotifiedEpisode(animeId: String, episodeNumber: Int)
-
     @Query("UPDATE library_entry SET notifyNewEpisodes = :enabled WHERE animeId = :animeId")
     suspend fun updateNotifyNewEpisodes(animeId: String, enabled: Boolean)
+
+    @Query(
+        """UPDATE library_entry SET lastNotifiedEpisode = :episodeNumber WHERE animeId = :animeId
+           AND lastNotifiedEpisode = :previous AND updatedAt = :revision
+           AND status = 'WATCHING' AND notifyNewEpisodes = 1""",
+    )
+    suspend fun updateLastNotifiedEpisode(animeId: String, episodeNumber: Int, previous: Int, revision: Long)
 }
 
 @Dao
 interface EpisodeProgressDao {
+    // Imported totals contain numbered episodes only. Specials and repeats are counted separately.
+    // A hidden history row still represents a viewing. Estimate missing durations as 24 minutes.
+    @Query(
+        """
+        WITH recorded AS (
+            SELECT COUNT(*) AS watched, COALESCE(SUM(MAX(0, repeatCount)), 0) AS repeats,
+                   TOTAL((CASE WHEN durationMs > 0 THEN durationMs ELSE 1440000 END)
+                         * (1 + MAX(0, repeatCount))) AS elapsed
+            FROM episode_progress WHERE isWatched = 1
+        ), imported AS (
+            SELECT COALESCE(SUM(MAX(0, l.watchedEpisodesCount - COALESCE(p.numbered, 0))), 0) AS missing
+            FROM library_entry l LEFT JOIN (
+                SELECT animeId, COUNT(*) AS numbered
+                FROM episode_progress WHERE isWatched = 1 AND episodeNumber > 0
+                GROUP BY animeId
+            ) p ON p.animeId = l.animeId
+        )
+        SELECT watched + repeats + missing AS episodes, repeats,
+               CAST(elapsed / 60000 AS INTEGER) + 24 * missing AS minutes
+        FROM recorded CROSS JOIN imported
+        """,
+    )
+    fun observeViewingTotals(): Flow<ViewingTotals>
+
     @Upsert
     suspend fun upsert(progress: EpisodeProgressEntity)
 
@@ -161,6 +237,9 @@ interface EpisodeProgressDao {
 
     @Query("SELECT * FROM episode_progress")
     fun observeAll(): Flow<List<EpisodeProgressEntity>>
+
+    @Query("SELECT * FROM episode_progress WHERE animeId = :animeId AND episodeNumber BETWEEN 1 AND :last")
+    suspend fun getThrough(animeId: String, last: Int): List<EpisodeProgressEntity>
 
     @Query("SELECT * FROM episode_progress WHERE animeId = :animeId ORDER BY episodeNumber ASC")
     fun observeForAnime(animeId: String): Flow<List<EpisodeProgressEntity>>
@@ -183,7 +262,8 @@ interface EpisodeProgressDao {
             ep.animeId AS ep_animeId, ep.episodeNumber AS ep_episodeNumber,
             ep.positionMs AS ep_positionMs, ep.durationMs AS ep_durationMs,
             ep.isWatched AS ep_isWatched, ep.lastProviderId AS ep_lastProviderId,
-            ep.lastVoiceover AS ep_lastVoiceover, ep.watchedAt AS ep_watchedAt
+            ep.lastVoiceover AS ep_lastVoiceover, ep.watchedAt AS ep_watchedAt, ep.showInHistory AS ep_showInHistory,
+            ep.nextEpisodeNumber AS ep_nextEpisodeNumber, ep.rewatching AS ep_rewatching, ep.repeatCount AS ep_repeatCount
         FROM episode_progress ep
         INNER JOIN anime_cache a ON a.id = ep.animeId
         WHERE ep.watchedAt = (
@@ -194,11 +274,13 @@ interface EpisodeProgressDao {
             WHERE ep3.animeId = ep.animeId AND ep3.watchedAt = ep.watchedAt
         )
         AND NOT (
-            ep.isWatched = 1 AND a.episodesTotal IS NOT NULL AND a.episodesTotal > 0 AND ep.episodeNumber >= a.episodesTotal
+            ep.isWatched = 1 AND ep.rewatching = 0 AND ep.nextEpisodeNumber IS NULL AND a.episodesTotal IS NOT NULL AND a.episodesTotal > 0 AND ep.episodeNumber >= a.episodesTotal
         )
+        AND NOT (ep.isWatched = 1 AND ep.rewatching = 0 AND ep.nextEpisodeNumber IS NULL AND a.status = 'ONGOING' AND a.episodesAired IS NOT NULL AND ep.episodeNumber >= a.episodesAired)
+        AND NOT (ep.isWatched = 1 AND ep.rewatching = 0 AND ep.episodeNumber <= 0 AND ep.nextEpisodeNumber IS NULL)
         AND NOT EXISTS (
             SELECT 1 FROM library_entry le
-            WHERE le.animeId = ep.animeId AND le.status IN ('COMPLETED', 'DROPPED')
+            WHERE le.animeId = ep.animeId AND (le.status = 'DROPPED' OR (le.status = 'COMPLETED' AND ep.rewatching = 0))
         )
         ORDER BY ep.watchedAt DESC
         LIMIT :limit
@@ -221,16 +303,18 @@ interface EpisodeProgressDao {
             ep.animeId AS ep_animeId, ep.episodeNumber AS ep_episodeNumber,
             ep.positionMs AS ep_positionMs, ep.durationMs AS ep_durationMs,
             ep.isWatched AS ep_isWatched, ep.lastProviderId AS ep_lastProviderId,
-            ep.lastVoiceover AS ep_lastVoiceover, ep.watchedAt AS ep_watchedAt
+            ep.lastVoiceover AS ep_lastVoiceover, ep.watchedAt AS ep_watchedAt, ep.showInHistory AS ep_showInHistory,
+            ep.nextEpisodeNumber AS ep_nextEpisodeNumber, ep.rewatching AS ep_rewatching, ep.repeatCount AS ep_repeatCount
         FROM episode_progress ep
         INNER JOIN anime_cache a ON a.id = ep.animeId
+        WHERE ep.showInHistory = 1
         ORDER BY ep.watchedAt DESC
         LIMIT :limit
         """,
     )
     fun observeWatchHistory(limit: Int = 50): Flow<List<ContinueWatchingRow>>
 
-    @Query("DELETE FROM episode_progress")
+    @Query("UPDATE episode_progress SET showInHistory = 0 WHERE showInHistory = 1")
     suspend fun clearHistory()
 }
 
@@ -263,32 +347,38 @@ interface SyncQueueDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun enqueue(item: SyncQueueEntity): Long
 
-    @Query("SELECT COUNT(*) FROM sync_queue WHERE retryCount < :maxRetries")
-    fun observePendingCount(maxRetries: Int = 5): Flow<Int>
+    @Query("SELECT COUNT(*) FROM sync_queue")
+    fun observePendingCount(): Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM sync_queue WHERE tracker = :tracker AND retryCount < :maxRetries")
-    fun observePendingCountByTracker(tracker: String, maxRetries: Int = 5): Flow<Int>
+    @Query("SELECT COUNT(*) FROM sync_queue WHERE retryCount >= 5 AND accountId != 0")
+    fun observeFailedCount(): Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM sync_queue WHERE retryCount >= :maxRetries")
-    fun observeFailedCount(maxRetries: Int = 5): Flow<Int>
+    @Query("SELECT COUNT(*) FROM sync_queue WHERE accountId = 0")
+    fun observeLegacyCount(): Flow<Int>
 
-    @Query("UPDATE sync_queue SET retryCount = 0 WHERE retryCount >= :maxRetries")
-    suspend fun resetFailedRetries(maxRetries: Int = 5)
+    @Query("SELECT MAX(id) FROM sync_queue WHERE accountId != 0 AND retryCount = 0")
+    fun observeNewWork(): Flow<Long?>
 
-    @Query("SELECT * FROM sync_queue WHERE tracker = :tracker AND retryCount < :maxRetries ORDER BY createdAt ASC LIMIT :limit")
-    suspend fun peekBatch(tracker: String, limit: Int = 50, maxRetries: Int = 5): List<SyncQueueEntity>
+    @Query("UPDATE OR IGNORE sync_queue SET accountId = :accountId, retryCount = 0 WHERE tracker = :tracker AND accountId = 0")
+    suspend fun claimLegacy(tracker: String, accountId: Long)
 
-    @Query("DELETE FROM sync_queue WHERE id IN (:ids)")
-    suspend fun deleteByIds(ids: List<Long>)
+    @Query("DELETE FROM sync_queue WHERE tracker = :tracker AND accountId = 0 AND animeId IN (SELECT animeId FROM sync_queue WHERE tracker = :tracker AND accountId = :accountId)")
+    suspend fun discardSupersededLegacy(tracker: String, accountId: Long)
 
-    @Query("DELETE FROM sync_queue WHERE tracker = :tracker")
-    suspend fun deleteByTracker(tracker: String)
+    @Query("SELECT * FROM sync_queue WHERE tracker = :tracker AND accountId = :accountId AND retryCount < 5 AND id > :afterId ORDER BY id LIMIT :limit")
+    suspend fun peekBatch(tracker: String, accountId: Long, afterId: Long, limit: Int = 50): List<SyncQueueEntity>
 
-    @Query("DELETE FROM sync_queue WHERE tracker = :tracker AND animeId = :animeId")
-    suspend fun deleteByTrackerAndAnime(tracker: String, animeId: String)
+    @Query("SELECT EXISTS(SELECT 1 FROM sync_queue WHERE tracker = :tracker AND accountId IN (0, :accountId) AND animeId = :animeId)")
+    suspend fun hasPending(tracker: String, accountId: Long, animeId: String): Boolean
 
-    @Query("DELETE FROM sync_queue WHERE retryCount >= :maxRetries")
-    suspend fun purgePoisoned(maxRetries: Int = 5)
+    @Query("SELECT EXISTS(SELECT 1 FROM sync_queue WHERE id = :id AND tracker = :tracker AND accountId = :accountId)")
+    suspend fun isCurrent(id: Long, tracker: String, accountId: Long): Boolean
+
+    @Query("DELETE FROM sync_queue WHERE id = :id")
+    suspend fun acknowledge(id: Long)
+
+    @Query("UPDATE sync_queue SET retryCount = 0 WHERE tracker = :tracker AND accountId = :accountId AND retryCount >= 5")
+    suspend fun retryFailed(tracker: String, accountId: Long)
 
     @Query("UPDATE sync_queue SET retryCount = retryCount + 1 WHERE id = :id")
     suspend fun incrementRetry(id: Long)
@@ -305,28 +395,53 @@ interface DownloadDao {
     @Query("SELECT * FROM download_entry WHERE animeId = :animeId ORDER BY episodeNumber ASC")
     fun observeForAnime(animeId: String): Flow<List<DownloadEntryEntity>>
 
-    @Query("SELECT * FROM download_entry WHERE animeId = :animeId AND episodeNumber = :episodeNumber AND voiceover = :voiceover LIMIT 1")
-    suspend fun getEntry(animeId: String, episodeNumber: Int, voiceover: String): DownloadEntryEntity?
-
     @Query(
-        """
-        SELECT * FROM download_entry
-        WHERE animeId = :animeId AND episodeNumber = :episodeNumber AND status = 'COMPLETED'
-        ORDER BY
-            CASE WHEN :preferredVoiceover IS NOT NULL AND LOWER(voiceover) = LOWER(:preferredVoiceover) THEN 0 ELSE 1 END,
-            updatedAt DESC
-        LIMIT 1
-        """,
+        """SELECT * FROM download_entry
+           WHERE animeId = :animeId AND episodeNumber = :episodeNumber AND providerId = :providerId
+           AND (:voiceover IS NULL OR voiceover = :voiceover)
+           AND (:quality IS NULL OR quality = :quality)
+           ORDER BY (status = 'COMPLETED') DESC, updatedAt DESC LIMIT 1""",
     )
-    suspend fun getCompletedForEpisode(
-        animeId: String,
-        episodeNumber: Int,
-        preferredVoiceover: String? = null,
+    suspend fun getEntry(
+        animeId: String, episodeNumber: Int, providerId: String, voiceover: String?, quality: String? = null,
     ): DownloadEntryEntity?
 
     @Query("SELECT * FROM download_entry WHERE status = :status")
     suspend fun getByStatus(status: DownloadStatus): List<DownloadEntryEntity>
 
-    @Query("DELETE FROM download_entry WHERE animeId = :animeId AND episodeNumber = :episodeNumber AND voiceover = :voiceover")
-    suspend fun delete(animeId: String, episodeNumber: Int, voiceover: String)
+    // A worker that was cancelled, replaced or deleted can never recreate its row.
+    @Query(
+        """UPDATE download_entry SET status = :status, progress = :progress, localFilePath = :path,
+           totalBytes = :bytes, updatedAt = :now
+           WHERE animeId = :animeId AND episodeNumber = :episodeNumber AND providerId = :providerId
+           AND voiceover = :voiceover AND quality = :quality AND workId IS :workId
+           AND status NOT IN ('PAUSED', 'COMPLETED')""",
+    )
+    suspend fun updateWork(
+        animeId: String, episodeNumber: Int, providerId: String, voiceover: String, quality: String,
+        workId: String?, status: DownloadStatus, progress: Float, path: String?, bytes: Long, now: Long,
+    ): Int
+
+    @Query(
+        """UPDATE download_entry SET status = 'PAUSED', updatedAt = :now
+           WHERE animeId = :animeId AND episodeNumber = :episodeNumber AND providerId = :providerId
+           AND voiceover = :voiceover AND quality = :quality AND workId IS :workId AND status != 'COMPLETED'""",
+    )
+    suspend fun pause(
+        animeId: String, episodeNumber: Int, providerId: String, voiceover: String,
+        quality: String, workId: String?, now: Long,
+    ): Int
+
+    @Query("SELECT EXISTS(SELECT 1 FROM download_entry WHERE localFilePath = :path)")
+    suspend fun usesFile(path: String): Boolean
+
+    @Query(
+        """DELETE FROM download_entry WHERE animeId = :animeId AND episodeNumber = :episodeNumber
+           AND providerId = :providerId AND voiceover = :voiceover AND quality = :quality
+           AND workId IS :workId AND localFilePath IS :path""",
+    )
+    suspend fun delete(
+        animeId: String, episodeNumber: Int, providerId: String, voiceover: String, quality: String,
+        workId: String?, path: String?,
+    ): Int
 }

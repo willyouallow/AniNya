@@ -27,6 +27,7 @@ val shikimoriClientId = resolveSecret("aninyaShikimoriClientId", "aninya.shikimo
 val shikimoriClientSecret = resolveSecret("aninyaShikimoriClientSecret", "aninya.shikimori.clientSecret", "SHIKIMORI_CLIENT_SECRET")
 val aniListClientId = resolveSecret("aninyaAniListClientId", "aninya.anilist.clientId", "ANILIST_CLIENT_ID")
 val malClientId = resolveSecret("aninyaMalClientId", "aninya.mal.clientId", "MAL_CLIENT_ID")
+val isolatedTestApp = providers.gradleProperty("isolatedTestApp").orNull.toBoolean()
 
 val releaseKeystorePath = (findProperty("aninyaKeystorePath") as? String)
     ?: System.getenv("ANINYA_KEYSTORE_PATH")
@@ -47,9 +48,13 @@ android {
     namespace = "com.aninya.app"
 
     defaultConfig {
-        applicationId = "com.aninya.app"
-        versionCode = 11
-        versionName = "0.6.0"
+        applicationId = if (isolatedTestApp) "com.aninya.app.verification" else "com.aninya.app"
+        // A test install alongside a real account must not receive its OAuth callbacks.
+        for (scheme in listOf("aninya", "aniyomi", "tachiyomi")) {
+            manifestPlaceholders["${scheme}Scheme"] = if (isolatedTestApp) "$scheme-verification" else scheme
+        }
+        versionCode = 12
+        versionName = "0.7.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GITHUB_UPDATE_REPO", "\"$githubUpdateRepo\"")
         buildConfigField("String", "SHIKIMORI_CLIENT_ID", "\"$shikimoriClientId\"")
@@ -80,15 +85,16 @@ android {
     flavorDimensions += "distribution"
     productFlavors {
         create("full") {
+            proguardFile("proguard-full.pro")
             dimension = "distribution"
             buildConfigField("boolean", "HAS_EXTENSIONS", "true")
-            resValue("string", "app_name", "AniNya")
+            resValue("string", "app_name", if (isolatedTestApp) "AniNya Test" else "AniNya")
         }
         create("store") {
             dimension = "distribution"
             applicationIdSuffix = ".store"
             buildConfigField("boolean", "HAS_EXTENSIONS", "false")
-            resValue("string", "app_name", "AniNya Store")
+            resValue("string", "app_name", if (isolatedTestApp) "AniNya Store Test" else "AniNya Store")
         }
     }
 
@@ -122,6 +128,10 @@ android {
                 "proguard-rules.pro",
             )
         }
+    }
+
+    lint {
+        checkDependencies = true
     }
 
     packaging {
@@ -174,10 +184,14 @@ dependencies {
     implementation(libs.androidx.hilt.navigation.compose)
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.androidx.hilt.work)
+    ksp(libs.androidx.hilt.compiler)
     implementation(libs.androidx.profileinstaller)
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
 
+    androidTestImplementation(libs.junit4)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.room.runtime)
     testImplementation(libs.junit4)
     testImplementation(libs.kotlinx.coroutines.test)
 }

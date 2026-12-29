@@ -1,5 +1,7 @@
 package com.aninya.provider.aniliberty
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import com.aninya.core.common.AppError
 import com.aninya.core.common.AppResult
 import com.aninya.core.common.IoDispatcher
@@ -89,7 +91,7 @@ class AniLibertyApi @Inject constructor(
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
-            AppResult.Error(AppError.Network(e.message ?: "Ошибка сети AniLiberty", e))
+            AppResult.Error(AppError.Network(e.message ?: appText(TextRes.string.aninya_aniliberty_network_error), e))
         }
     }
 
@@ -123,7 +125,7 @@ class AniLibertyApi @Inject constructor(
                 json.decodeFromString<List<AniLibertyReleaseDto>>(res.data).map { it.toDomainAnime(origin) }
             }.fold(
                 onSuccess = { AppResult.Success(it) },
-                onFailure = { AppResult.Error(AppError.Parsing("Ошибка разбора AniLiberty latest: ${it.message}", it)) },
+                onFailure = { AppResult.Error(AppError.Parsing(appText(TextRes.string.aninya_could_not_parse_latest_aniliberty_releases, it.message), it)) },
             )
         }
     }
@@ -144,7 +146,7 @@ class AniLibertyApi @Inject constructor(
                     .also { cachedGenres = it }
             }.fold(
                 onSuccess = { AppResult.Success(it) },
-                onFailure = { AppResult.Error(AppError.Parsing("Ошибка разбора жанров AniLiberty: ${it.message}", it)) },
+                onFailure = { AppResult.Error(AppError.Parsing(appText(TextRes.string.aninya_could_not_parse_aniliberty_genres, it.message), it)) },
             )
         }
     }
@@ -158,7 +160,7 @@ class AniLibertyApi @Inject constructor(
                 json.decodeFromString<List<AniLibertyReleaseDto>>(res.data).map { it.toDomainAnime(origin) }
             }.fold(
                 onSuccess = { AppResult.Success(it) },
-                onFailure = { AppResult.Error(AppError.Parsing("Ошибка разбора случайных релизов AniLiberty: ${it.message}", it)) },
+                onFailure = { AppResult.Error(AppError.Parsing(appText(TextRes.string.aninya_could_not_parse_random_aniliberty_releases, it.message), it)) },
             )
         }
     }
@@ -240,7 +242,7 @@ class AniLibertyApi @Inject constructor(
                 }
             }.fold(
                 onSuccess = { AppResult.Success(it) },
-                onFailure = { AppResult.Error(AppError.Parsing("Ошибка разбора каталога AniLiberty: ${it.message}", it)) },
+                onFailure = { AppResult.Error(AppError.Parsing(appText(TextRes.string.aninya_could_not_parse_aniliberty_catalog, it.message), it)) },
             )
         }
     }
@@ -257,7 +259,7 @@ class AniLibertyApi @Inject constructor(
                 json.decodeFromString<List<AniLibertyReleaseDto>>(res.data).map { it.toDomainAnime(origin) }
             }.fold(
                 onSuccess = { AppResult.Success(it) },
-                onFailure = { AppResult.Error(AppError.Parsing("Ошибка разбора поиска AniLiberty: ${it.message}", it)) },
+                onFailure = { AppResult.Error(AppError.Parsing(appText(TextRes.string.aninya_could_not_parse_aniliberty_search_results, it.message), it)) },
             )
         }
     }
@@ -275,7 +277,7 @@ class AniLibertyApi @Inject constructor(
                 )
             }.fold(
                 onSuccess = { AppResult.Success(it) },
-                onFailure = { AppResult.Error(AppError.Parsing("Ошибка разбора расписания AniLiberty: ${it.message}", it)) },
+                onFailure = { AppResult.Error(AppError.Parsing(appText(TextRes.string.aninya_could_not_parse_aniliberty_schedule, it.message), it)) },
             )
         }
     }
@@ -320,7 +322,7 @@ class AniLibertyApi @Inject constructor(
                 )
             }.fold(
                 onSuccess = { AppResult.Success(it) },
-                onFailure = { AppResult.Error(AppError.Parsing("Ошибка разбора релиза AniLiberty #$releaseId: ${it.message}", it)) },
+                onFailure = { AppResult.Error(AppError.Parsing(appText(TextRes.string.aninya_could_not_parse_aniliberty_release, releaseId, it.message), it)) },
             )
         }
     }
@@ -339,7 +341,7 @@ class AniLibertyApi @Inject constructor(
             malId = mal?.id,
             anilistId = null,
             anilibertyId = id,
-            titleRu = name.main.ifBlank { name.english ?: "Без названия" },
+            titleRu = name.main.ifBlank { name.english ?: appText(TextRes.string.aninya_untitled) },
             titleEn = name.english,
             titleRomaji = name.alternative,
             synonyms = listOfNotNull(name.english, name.alternative).distinct(),
@@ -459,8 +461,8 @@ class AniLibertyProvider @Inject constructor(
 
     override suspend fun getVoiceovers(remoteIdOrUrl: String): AppResult<List<VoiceoverOption>> {
         val releaseId = remoteIdOrUrl.toLongOrNull()
-            ?: return AppResult.Error(AppError.Parsing("Некорректный ID релиза AniLiberty: $remoteIdOrUrl"))
-        return when (val res = getReleaseCached(releaseId)) {
+            ?: return AppResult.Error(AppError.Parsing(appText(TextRes.string.aninya_invalid_aniliberty_release_id, remoteIdOrUrl)))
+        return when (val res = api.getReleaseDetails(releaseId)) {
             is AppResult.Error -> res
             is AppResult.Success -> AppResult.Success(
                 listOf(
@@ -483,8 +485,8 @@ class AniLibertyProvider @Inject constructor(
         voiceover: String?,
     ): AppResult<List<Episode>> {
         val releaseId = remoteIdOrUrl.toLongOrNull()
-            ?: return AppResult.Error(AppError.Parsing("Некорректный ID релиза AniLiberty: $remoteIdOrUrl"))
-        return when (val res = getReleaseCached(releaseId)) {
+            ?: return AppResult.Error(AppError.Parsing(appText(TextRes.string.aninya_invalid_aniliberty_release_id, remoteIdOrUrl)))
+        return when (val res = api.getReleaseDetails(releaseId)) {
             is AppResult.Error -> res
             is AppResult.Success -> AppResult.Success(res.data.episodes.map { it.copy(animeId = animeId) })
         }
@@ -496,8 +498,8 @@ class AniLibertyProvider @Inject constructor(
         voiceover: String?,
     ): AppResult<List<VideoStream>> {
         val releaseId = remoteIdOrUrl.toLongOrNull()
-            ?: return AppResult.Error(AppError.Parsing("Некорректный ID релиза AniLiberty: $remoteIdOrUrl"))
-        return when (val res = getReleaseCached(releaseId)) {
+            ?: return AppResult.Error(AppError.Parsing(appText(TextRes.string.aninya_invalid_aniliberty_release_id, remoteIdOrUrl)))
+        return when (val res = api.getReleaseDetails(releaseId)) {
             is AppResult.Error -> res
             is AppResult.Success -> AppResult.Success(res.data.streamsByEpisode[episodeNumber].orEmpty())
         }

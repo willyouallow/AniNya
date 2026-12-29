@@ -101,7 +101,8 @@ class AniyomiExtensionManager @Inject constructor(
     private val okHttpClient: OkHttpClient,
     private val json: Json,
     private val settingsRepository: SettingsRepository,
-    private val sourceMappingDao: SourceMappingDao,
+    private val mappingDao: javax.inject.Provider<SourceMappingDao>,
+    private val profiles: com.aninya.core.common.LocalProfiles,
     private val bridgeInitializer: AniyomiBridgeInitializer,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
     @ApplicationScope private val applicationScope: CoroutineScope,
@@ -437,9 +438,14 @@ class AniyomiExtensionManager @Inject constructor(
     private suspend fun clearProviderMappings(providerIds: List<String>) {
         if (providerIds.isEmpty()) return
         withContext(ioDispatcher) {
-            for (providerId in providerIds) {
-                runCatching { sourceMappingDao.deleteByProvider(providerId) }
-                    .onFailure { err -> Log.w(TAG, "Failed to clear mappings for $providerId", err) }
+            // Extensions are shared across profiles. A singleton must never capture
+            // the first profile’s DAO and use it after another profile is selected.
+            for (profile in profiles.list()) {
+                val dao = profiles.forProfile(profile.id) { mappingDao.get() } ?: continue
+                for (providerId in providerIds) {
+                    runCatching { dao.deleteByProvider(providerId) }
+                        .onFailure { err -> Log.w(TAG, "Failed to clear mappings for $providerId", err) }
+                }
             }
         }
     }

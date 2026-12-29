@@ -1,5 +1,7 @@
 package com.aninya.feature.catalog
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -31,7 +33,7 @@ import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Undo
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -91,52 +93,54 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 enum class MoodPreset(
-    val title: String,
+    private val titleRes: Int,
     val emoji: String,
     val filter: CatalogFilter,
     val maxEpisodesHint: Int? = null,
 ) {
     MASTERPIECES(
-        title = "Шедевры 8.5+",
+        titleRes = TextRes.string.aninya_top_rated_8_5,
         emoji = "👑",
         filter = CatalogFilter(sort = CatalogSort.RATING, minScore = 8),
     ),
     ONE_EVENING(
-        title = "На один вечер",
+        titleRes = TextRes.string.aninya_one_evening,
         emoji = "🌙",
         filter = CatalogFilter(sort = CatalogSort.RATING, minScore = 7, kind = AnimeKind.TV),
         maxEpisodesHint = 13,
     ),
     COZY(
-        title = "Уютно перед сном",
+        titleRes = TextRes.string.aninya_cozy_bedtime,
         emoji = "☕",
         filter = CatalogFilter(sort = CatalogSort.RATING, genreIds = setOf("36"), minScore = 7),
     ),
     THRILLER(
-        title = "Мрачный триллер",
+        titleRes = TextRes.string.aninya_dark_thriller,
         emoji = "🕵️",
         filter = CatalogFilter(sort = CatalogSort.RATING, genreIds = setOf("41", "40"), minScore = 7),
     ),
     COMEDY(
-        title = "Поржать",
+        titleRes = TextRes.string.aninya_comedy,
         emoji = "😂",
         filter = CatalogFilter(sort = CatalogSort.POPULARITY, genreIds = setOf("4"), minScore = 7),
     ),
     ROMANCE(
-        title = "Романтика",
+        titleRes = TextRes.string.aninya_romance,
         emoji = "💗",
         filter = CatalogFilter(sort = CatalogSort.RATING, genreIds = setOf("22"), minScore = 7),
     ),
     ACTION(
-        title = "Экшен и сёнен",
+        titleRes = TextRes.string.aninya_action_and_shonen,
         emoji = "🔥",
         filter = CatalogFilter(sort = CatalogSort.POPULARITY, genreIds = setOf("1", "27"), minScore = 7),
     ),
     MOVIES(
-        title = "Полнометражки",
+        titleRes = TextRes.string.aninya_feature_films,
         emoji = "🎬",
         filter = CatalogFilter(sort = CatalogSort.RATING, kind = AnimeKind.MOVIE, minScore = 7),
-    ),
+    );
+
+    val title: String get() = appText(titleRes)
 }
 
 data class MoodSwiperUiState(
@@ -196,24 +200,15 @@ class MoodSwiperViewModel @Inject constructor(
         _uiState.update {
             it.copy(
                 plannedThisSession = it.plannedThisSession + 1,
-                lastActionHint = "«${anime.titleRu}» → В планах ❤️",
+                lastActionHint = appText(TextRes.string.aninya_added_to_plan_to_watch, anime.titleRu),
             )
         }
         viewModelScope.launch {
-            catalogRepository.updateLibraryEntryDetails(
+            multiTrackerSyncCoordinator.updateLibrary(
                 anime = anime,
                 status = WatchStatus.PLANNED,
                 score = 0,
                 watchedEpisodes = 0,
-            )
-            multiTrackerSyncCoordinator.enqueueRateUpsertAll(
-                animeId = anime.id,
-                shikimoriId = anime.shikimoriId,
-                malId = anime.malId,
-                anilistId = anime.anilistId,
-                status = WatchStatus.PLANNED,
-                episodes = 0,
-                score = 0,
             )
         }
     }
@@ -228,7 +223,7 @@ class MoodSwiperViewModel @Inject constructor(
         seenIds.remove(last.anime.id)
         if (last.wasPlanned) {
             viewModelScope.launch {
-                catalogRepository.setWatchStatus(last.anime, status = null)
+                multiTrackerSyncCoordinator.updateLibrary(last.anime, status = null)
             }
         }
         _uiState.update { st ->
@@ -341,6 +336,7 @@ fun MoodSwiperScreen(
     onOpenAnime: (String) -> Unit,
     viewModel: MoodSwiperViewModel = hiltViewModel(),
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var isAnimatingCard by remember { mutableStateOf(false) }
@@ -365,18 +361,18 @@ fun MoodSwiperScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Назад")
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = uiStrings.getString(TextRes.string.aninya_back))
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Что посмотреть?",
+                        text = uiStrings.getString(TextRes.string.aninya_what_to_watch),
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                     )
                     Text(
                         text = if (state.plannedThisSession > 0) {
-                            "Вправо — в планы • добавлено: +${state.plannedThisSession}"
+                            uiStrings.getString(TextRes.string.aninya_swipe_right_to_plan_added, state.plannedThisSession)
                         } else {
-                            "Свайп вправо — в планы, влево — пропустить, вверх — смотреть"
+                            uiStrings.getString(TextRes.string.aninya_swipe_right_to_plan_left_to_skip)
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -385,7 +381,7 @@ fun MoodSwiperScreen(
                     )
                 }
                 IconButton(onClick = viewModel::reload) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Обновить колоду")
+                    Icon(Icons.Rounded.Refresh, contentDescription = uiStrings.getString(TextRes.string.aninya_refresh_deck))
                 }
             }
 
@@ -419,7 +415,7 @@ fun MoodSwiperScreen(
                         ) {
                             CircularProgressIndicator()
                             Text(
-                                text = "Подбираем тайтлы под настроение...",
+                                text = uiStrings.getString(TextRes.string.aninya_finding_titles_for_your_mood),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -431,12 +427,12 @@ fun MoodSwiperScreen(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Text(
-                                text = state.error ?: "Колода пуста",
+                                text = state.error ?: uiStrings.getString(TextRes.string.aninya_no_cards_left),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Button(onClick = { viewModel.selectMood(state.selectedMood) }) {
-                                Text("Загрузить ещё")
+                                Text(uiStrings.getString(TextRes.string.aninya_load_more))
                             }
                         }
                     }
@@ -525,7 +521,7 @@ fun MoodSwiperScreen(
 
                             if (swipeRightProgress > 0.15f) {
                                 SwipeStampOverlay(
-                                    label = "В ПЛАНЫ",
+                                    label = uiStrings.getString(TextRes.string.aninya_plan),
                                     color = Color(0xFF22C55E),
                                     alpha = swipeRightProgress,
                                     modifier = Modifier
@@ -536,7 +532,7 @@ fun MoodSwiperScreen(
                             }
                             if (swipeLeftProgress > 0.15f) {
                                 SwipeStampOverlay(
-                                    label = "ПРОПУСТИТЬ",
+                                    label = uiStrings.getString(TextRes.string.aninya_skip_369),
                                     color = Color(0xFFEF4444),
                                     alpha = swipeLeftProgress,
                                     modifier = Modifier
@@ -547,7 +543,7 @@ fun MoodSwiperScreen(
                             }
                             if (swipeUpProgress > 0.2f && swipeRightProgress < 0.3f && swipeLeftProgress < 0.3f) {
                                 SwipeStampOverlay(
-                                    label = "СМОТРЕТЬ",
+                                    label = uiStrings.getString(TextRes.string.aninya_watch_370),
                                     color = MaterialTheme.colorScheme.primary,
                                     alpha = swipeUpProgress,
                                     modifier = Modifier
@@ -588,7 +584,7 @@ fun MoodSwiperScreen(
                     enabled = state.canUndo && !isAnimatingCard,
                     modifier = Modifier.size(48.dp),
                 ) {
-                    Icon(Icons.Rounded.Undo, contentDescription = "Отменить")
+                    Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = uiStrings.getString(TextRes.string.aninya_undo))
                 }
                 FilledIconButton(
                     onClick = { top?.let(viewModel::swipeLeftSkip) },
@@ -599,7 +595,7 @@ fun MoodSwiperScreen(
                     ),
                     modifier = Modifier.size(60.dp),
                 ) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Пропустить", modifier = Modifier.size(30.dp))
+                    Icon(Icons.Rounded.Close, contentDescription = uiStrings.getString(TextRes.string.aninya_skip), modifier = Modifier.size(30.dp))
                 }
                 FilledIconButton(
                     onClick = { top?.let { onOpenAnime(it.id) } },
@@ -610,7 +606,7 @@ fun MoodSwiperScreen(
                     ),
                     modifier = Modifier.size(64.dp),
                 ) {
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Открыть и смотреть", modifier = Modifier.size(34.dp))
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = uiStrings.getString(TextRes.string.aninya_open_and_watch), modifier = Modifier.size(34.dp))
                 }
                 FilledIconButton(
                     onClick = { top?.let(viewModel::swipeRightPlan) },
@@ -621,7 +617,7 @@ fun MoodSwiperScreen(
                     ),
                     modifier = Modifier.size(60.dp),
                 ) {
-                    Icon(Icons.Rounded.BookmarkAdd, contentDescription = "В планы", modifier = Modifier.size(28.dp))
+                    Icon(Icons.Rounded.BookmarkAdd, contentDescription = uiStrings.getString(TextRes.string.aninya_plan_to_watch), modifier = Modifier.size(28.dp))
                 }
             }
         }
@@ -630,6 +626,7 @@ fun MoodSwiperScreen(
 
 @Composable
 private fun SwiperCardContent(anime: Anime) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     Card(
         shape = RoundedCornerShape(28.dp),
         elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
@@ -678,7 +675,7 @@ private fun SwiperCardContent(anime: Anime) {
                 )
                 val meta = buildList {
                     anime.year?.let { add(it.toString()) }
-                    anime.episodesTotal?.let { add("$it сер.") }
+                    anime.episodesTotal?.let { add(uiStrings.getString(TextRes.string.aninya_ep, it)) }
                     addAll(anime.genres.take(3))
                 }.joinToString(" • ")
                 if (meta.isNotBlank()) {

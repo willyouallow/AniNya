@@ -3,6 +3,8 @@ package com.aninya.feature.catalog
 import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.ExperimentalFoundationApi
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -67,7 +69,8 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -107,24 +110,24 @@ import java.time.LocalDate
 import java.time.Year
 import java.util.Locale
 
-private val DAY_LABELS = mapOf(
-    1 to "Понедельник",
-    2 to "Вторник",
-    3 to "Среда",
-    4 to "Четверг",
-    5 to "Пятница",
-    6 to "Суббота",
-    7 to "Воскресенье",
+private val DAY_LABELS get() = mapOf(
+    1 to appText(TextRes.string.aninya_monday),
+    2 to appText(TextRes.string.aninya_tuesday),
+    3 to appText(TextRes.string.aninya_wednesday),
+    4 to appText(TextRes.string.aninya_thursday),
+    5 to appText(TextRes.string.aninya_friday),
+    6 to appText(TextRes.string.aninya_saturday),
+    7 to appText(TextRes.string.aninya_sunday),
 )
 
-private val DAY_SHORT_LABELS = listOf(
-    1 to "Пн",
-    2 to "Вт",
-    3 to "Ср",
-    4 to "Чт",
-    5 to "Пт",
-    6 to "Сб",
-    7 to "Вс",
+private val DAY_SHORT_LABELS get() = listOf(
+    1 to appText(TextRes.string.aninya_mon),
+    2 to appText(TextRes.string.aninya_tue),
+    3 to appText(TextRes.string.aninya_wed),
+    4 to appText(TextRes.string.aninya_thu),
+    5 to appText(TextRes.string.aninya_fri),
+    6 to appText(TextRes.string.aninya_sat),
+    7 to appText(TextRes.string.aninya_sun),
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -276,7 +279,7 @@ private fun CatalogQuickActionSheet(
     onSetWatching: () -> Unit,
     onShareDeepLink: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -349,6 +352,7 @@ private fun CatalogBrowseContent(
     onAnimeClick: (String) -> Unit,
     onAnimeLongClick: (Anime) -> Unit,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     val focusManager = LocalFocusManager.current
     val searchFocusRequester = remember { FocusRequester() }
     val gridState = rememberLazyGridState()
@@ -400,9 +404,9 @@ private fun CatalogBrowseContent(
                 placeholder = {
                     Text(
                         if (filter.sourceMode == CatalogSourceMode.SHIKIMORI) {
-                            "Поиск по всей базе Shikimori..."
+                            uiStrings.getString(TextRes.string.aninya_search_all_shikimori_titles)
                         } else {
-                            "Поиск по каталогу AniLiberty..."
+                            uiStrings.getString(TextRes.string.aninya_search_the_aniliberty_catalog)
                         },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -412,13 +416,13 @@ private fun CatalogBrowseContent(
                 trailingIcon = {
                     if (filter.query.isNotEmpty()) {
                         IconButton(onClick = { onQueryChange("") }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Очистить")
+                            Icon(Icons.Rounded.Close, contentDescription = uiStrings.getString(TextRes.string.aninya_clear))
                         }
                     } else {
                         IconButton(onClick = onOpenTraceSearch) {
                             Icon(
                                 Icons.Rounded.ImageSearch,
-                                contentDescription = "Поиск по скриншоту",
+                                contentDescription = uiStrings.getString(TextRes.string.aninya_search_by_screenshot),
                                 tint = MaterialTheme.colorScheme.primary,
                             )
                         }
@@ -449,7 +453,7 @@ private fun CatalogBrowseContent(
                     onClick = onOpenFilterSheet,
                     modifier = Modifier.size(52.dp),
                 ) {
-                    Icon(Icons.Rounded.Tune, contentDescription = "Фильтры")
+                    Icon(Icons.Rounded.Tune, contentDescription = uiStrings.getString(TextRes.string.aninya_filters))
                 }
             }
         }
@@ -470,21 +474,21 @@ private fun CatalogBrowseContent(
                 FilterChip(
                     selected = filter.status == AnimeStatus.ONGOING,
                     onClick = onToggleOngoing,
-                    label = { Text("Онгоинги") },
+                    label = { Text(uiStrings.getString(TextRes.string.aninya_airing_now)) },
                 )
             }
             item(key = "top_chip") {
                 FilterChip(
                     selected = filter.minScore == 8 && filter.sort == CatalogSort.RATING,
                     onClick = onToggleTopRated,
-                    label = { Text("Топ 8+") },
+                    label = { Text(uiStrings.getString(TextRes.string.aninya_rated_8)) },
                 )
             }
             item(key = "movies_chip") {
                 FilterChip(
                     selected = filter.kind == AnimeKind.MOVIE,
                     onClick = onToggleMovies,
-                    label = { Text("Фильмы") },
+                    label = { Text(uiStrings.getString(TextRes.string.aninya_movies)) },
                 )
             }
             items(quickYears, key = { "qyear_$it" }) { year ->
@@ -497,7 +501,7 @@ private fun CatalogBrowseContent(
             if (filter.activeFiltersCount > 0) {
                 item(key = "reset_chip") {
                     TextButton(onClick = onResetFilters) {
-                        Text("Сбросить")
+                        Text(uiStrings.getString(TextRes.string.aninya_reset))
                     }
                 }
             }
@@ -537,7 +541,7 @@ private fun CatalogBrowseContent(
                 }
                 item(key = "clear_hist") {
                     TextButton(onClick = onClearHistory) {
-                        Text("Очистить", style = MaterialTheme.typography.labelSmall)
+                        Text(uiStrings.getString(TextRes.string.aninya_clear), style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
@@ -567,7 +571,7 @@ private fun CatalogBrowseContent(
                         ) {
                             Text(state.catalogError, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Button(onClick = onRefresh, shape = RoundedCornerShape(999.dp)) {
-                                Text("Повторить")
+                                Text(uiStrings.getString(TextRes.string.aninya_retry))
                             }
                         }
                     }
@@ -583,19 +587,19 @@ private fun CatalogBrowseContent(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Text("Ничего не найдено", style = MaterialTheme.typography.titleMedium)
+                            Text(uiStrings.getString(TextRes.string.aninya_no_results), style = MaterialTheme.typography.titleMedium)
                             Text(
                                 text = if (filter.sourceMode == CatalogSourceMode.ANILIBERTY) {
-                                    "Попробуй переключиться на «Вся база» (Shikimori) или сбросить фильтры."
+                                    uiStrings.getString(TextRes.string.aninya_select_all_titles_shikimori_or_reset_the)
                                 } else {
-                                    "Попробуй изменить запрос или сбросить фильтры."
+                                    uiStrings.getString(TextRes.string.aninya_try_a_different_search_or_reset_the)
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             if (filter.activeFiltersCount > 0) {
                                 OutlinedButton(onClick = onResetFilters, shape = RoundedCornerShape(999.dp)) {
-                                    Text("Сбросить фильтры")
+                                    Text(uiStrings.getString(TextRes.string.aninya_reset_filters))
                                 }
                             }
                         }
@@ -604,7 +608,9 @@ private fun CatalogBrowseContent(
                 else -> {
                     LazyVerticalGrid(
                         state = gridState,
-                        columns = GridCells.Adaptive(minSize = 112.dp),
+                        columns = GridCells.Adaptive(
+                            minSize = if (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 720) 156.dp else 112.dp,
+                        ),
                         contentPadding = PaddingValues(16.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -651,7 +657,7 @@ private fun CatalogBrowseContent(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                     OutlinedButton(onClick = onLoadNextPage, shape = RoundedCornerShape(999.dp)) {
-                                        Text("Загрузить ещё")
+                                        Text(uiStrings.getString(TextRes.string.aninya_load_more))
                                     }
                                 }
                             }
@@ -671,7 +677,11 @@ private fun CatalogFilterBottomSheet(
     onDismiss: () -> Unit,
     onApply: (CatalogFilter) -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
     var draft by remember(initialFilter) { mutableStateOf(initialFilter) }
     val filterYears = remember { (Year.now().value downTo 1980).toList() }
 
@@ -693,11 +703,11 @@ private fun CatalogFilterBottomSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "Фильтры и сортировка",
+                    text = uiStrings.getString(TextRes.string.aninya_filter_and_sort),
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                 )
                 TextButton(onClick = { draft = draft.resetFilters() }) {
-                    Text("Сбросить")
+                    Text(uiStrings.getString(TextRes.string.aninya_reset))
                 }
             }
 
@@ -707,7 +717,7 @@ private fun CatalogFilterBottomSheet(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                FilterSectionTitle("Сортировка")
+                FilterSectionTitle(uiStrings.getString(TextRes.string.aninya_sort_by))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -721,16 +731,16 @@ private fun CatalogFilterBottomSheet(
                     }
                 }
 
-                FilterSectionTitle("Статус")
+                FilterSectionTitle(uiStrings.getString(TextRes.string.aninya_status))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     listOf(
-                        null to "Любой",
-                        AnimeStatus.ONGOING to "Онгоинг",
-                        AnimeStatus.RELEASED to "Вышло",
-                        AnimeStatus.ANONS to "Анонс",
+                        null to uiStrings.getString(TextRes.string.aninya_any),
+                        AnimeStatus.ONGOING to uiStrings.getString(TextRes.string.aninya_airing),
+                        AnimeStatus.RELEASED to uiStrings.getString(TextRes.string.aninya_released),
+                        AnimeStatus.ANONS to uiStrings.getString(TextRes.string.aninya_announced),
                     ).forEach { (status, label) ->
                         FilterChip(
                             selected = draft.status == status,
@@ -740,18 +750,18 @@ private fun CatalogFilterBottomSheet(
                     }
                 }
 
-                FilterSectionTitle("Тип")
+                FilterSectionTitle(uiStrings.getString(TextRes.string.aninya_type))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     listOf(
-                        null to "Любой",
-                        AnimeKind.TV to "TV Сериал",
-                        AnimeKind.MOVIE to "Фильм",
+                        null to uiStrings.getString(TextRes.string.aninya_any),
+                        AnimeKind.TV to uiStrings.getString(TextRes.string.aninya_tv_series),
+                        AnimeKind.MOVIE to uiStrings.getString(TextRes.string.aninya_movie),
                         AnimeKind.OVA to "OVA",
                         AnimeKind.ONA to "ONA",
-                        AnimeKind.SPECIAL to "Спешл",
+                        AnimeKind.SPECIAL to uiStrings.getString(TextRes.string.aninya_special),
                     ).forEach { (kind, label) ->
                         FilterChip(
                             selected = draft.kind == kind,
@@ -761,9 +771,9 @@ private fun CatalogFilterBottomSheet(
                     }
                 }
 
-                FilterSectionTitle("Минимальный рейтинг")
+                FilterSectionTitle(uiStrings.getString(TextRes.string.aninya_minimum_rating))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(null to "Любой", 7 to "7+", 8 to "8+", 9 to "9+").forEach { (score, label) ->
+                    listOf(null to uiStrings.getString(TextRes.string.aninya_any), 7 to "7+", 8 to "8+", 9 to "9+").forEach { (score, label) ->
                         FilterChip(
                             selected = draft.minScore == score,
                             onClick = { draft = draft.copy(minScore = score) },
@@ -772,12 +782,12 @@ private fun CatalogFilterBottomSheet(
                     }
                 }
 
-                FilterSectionTitle("Сезон")
+                FilterSectionTitle(uiStrings.getString(TextRes.string.aninya_season))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = draft.season == null,
                         onClick = { draft = draft.copy(season = null) },
-                        label = { Text("Любой") },
+                        label = { Text(uiStrings.getString(TextRes.string.aninya_any)) },
                     )
                     CatalogSeason.entries.forEach { season ->
                         FilterChip(
@@ -788,13 +798,13 @@ private fun CatalogFilterBottomSheet(
                     }
                 }
 
-                FilterSectionTitle("Год выхода")
+                FilterSectionTitle(uiStrings.getString(TextRes.string.aninya_release_year))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item {
                         FilterChip(
                             selected = draft.year == null,
                             onClick = { draft = draft.copy(year = null) },
-                            label = { Text("Любой") },
+                            label = { Text(uiStrings.getString(TextRes.string.aninya_any)) },
                         )
                     }
                     items(filterYears, key = { "fyear_$it" }) { year ->
@@ -807,7 +817,7 @@ private fun CatalogFilterBottomSheet(
                 }
 
                 if (availableGenres.isNotEmpty()) {
-                    FilterSectionTitle("Жанры (${draft.genreIds.size})")
+                    FilterSectionTitle(uiStrings.getString(TextRes.string.aninya_genres, draft.genreIds.size))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -838,7 +848,7 @@ private fun CatalogFilterBottomSheet(
                     shape = RoundedCornerShape(999.dp),
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text("Отмена")
+                    Text(uiStrings.getString(TextRes.string.aninya_cancel))
                 }
                 Button(
                     onClick = { onApply(draft) },
@@ -846,8 +856,8 @@ private fun CatalogFilterBottomSheet(
                     modifier = Modifier.weight(1.5f),
                 ) {
                     Text(
-                        if (draft.activeFiltersCount > 0) "Применить (${draft.activeFiltersCount})"
-                        else "Применить",
+                        if (draft.activeFiltersCount > 0) uiStrings.getString(TextRes.string.aninya_apply, draft.activeFiltersCount)
+                        else uiStrings.getString(TextRes.string.aninya_apply_342),
                     )
                 }
             }
@@ -877,6 +887,7 @@ private fun ScheduleContent(
     onRetry: () -> Unit,
     onAnimeClick: (String) -> Unit,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     val today = remember { LocalDate.now().dayOfWeek.value }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -888,7 +899,7 @@ private fun ScheduleContent(
                 FilterChip(
                     selected = selectedDay == today,
                     onClick = { onSelectDay(today) },
-                    label = { Text("Сегодня (${DAY_SHORT_LABELS.firstOrNull { it.first == today }?.second.orEmpty()})") },
+                    label = { Text(uiStrings.getString(TextRes.string.aninya_today, DAY_SHORT_LABELS.firstOrNull { it.first == today }?.second.orEmpty())) },
                 )
             }
             items(DAY_SHORT_LABELS, key = { "chip_${it.first}" }) { (dayNum, shortLabel) ->
@@ -904,7 +915,7 @@ private fun ScheduleContent(
                 FilterChip(
                     selected = selectedDay == 0,
                     onClick = { onSelectDay(0) },
-                    label = { Text("Вся неделя") },
+                    label = { Text(uiStrings.getString(TextRes.string.aninya_full_week)) },
                 )
             }
         }
@@ -951,7 +962,7 @@ private fun ScheduleContent(
             if (!hasAny) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
-                        text = "На этот день выходов онгоингов пока нет",
+                        text = uiStrings.getString(TextRes.string.aninya_no_new_episodes_scheduled_for_this_day),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -968,8 +979,8 @@ private fun ScheduleContent(
                     if (releases.isNotEmpty()) {
                         item(key = "day_$day") {
                             val title = buildString {
-                                append(DAY_LABELS[day] ?: "День $day")
-                                if (day == today) append(" · Сегодня")
+                                append(DAY_LABELS[day] ?: uiStrings.getString(TextRes.string.aninya_day, day))
+                                if (day == today) append(uiStrings.getString(TextRes.string.aninya_today_347))
                                 append(" (${releases.size})")
                             }
                             Text(
@@ -1008,7 +1019,7 @@ private fun ScheduleContent(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     val sub = buildList {
-                                        anime.episodesAired?.let { add("Серий: $it") }
+                                        anime.episodesAired?.let { add(uiStrings.getString(TextRes.string.aninya_episodes, it)) }
                                         anime.genres.take(2).takeIf { it.isNotEmpty() }?.let { add(it.joinToString(", ")) }
                                     }.joinToString(" • ")
                                     if (sub.isNotBlank()) {
@@ -1040,6 +1051,7 @@ private fun CatalogGridCard(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     val context = LocalContext.current
     val posterRequest = remember(anime.posterUrl) {
         ImageRequest.Builder(context)
@@ -1078,7 +1090,7 @@ private fun CatalogGridCard(
                         .padding(6.dp),
                 ) {
                     Text(
-                        text = "ОНГОИНГ",
+                        text = uiStrings.getString(TextRes.string.aninya_airing_574),
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                         color = Color.Black,
                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
@@ -1105,10 +1117,10 @@ private fun CatalogGridCard(
                 add(
                     when (anime.kind) {
                         AnimeKind.TV -> "TV"
-                        AnimeKind.MOVIE -> "Фильм"
+                        AnimeKind.MOVIE -> uiStrings.getString(TextRes.string.aninya_movie)
                         AnimeKind.OVA -> "OVA"
                         AnimeKind.ONA -> "ONA"
-                        AnimeKind.SPECIAL -> "Спешл"
+                        AnimeKind.SPECIAL -> uiStrings.getString(TextRes.string.aninya_special)
                         AnimeKind.UNKNOWN -> ""
                     },
                 )

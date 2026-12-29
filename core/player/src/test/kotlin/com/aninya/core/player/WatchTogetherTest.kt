@@ -14,23 +14,41 @@ class WatchTogetherTest {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     @Test
-    fun `room code generation and normalization follow NYA-XXXX format`() {
+    fun `room invitations contain 130 bits and are separate from the public topic`() {
         val generated = WatchTogetherClient.generateRoomCode()
         assertTrue(generated.startsWith("NYA-"))
-        assertEquals(8, generated.length)
+        assertEquals(30, generated.length)
+        assertTrue(WatchTogetherClient.isValidRoomCode(generated))
+        assertEquals(generated, WatchTogetherClient.normalizeRoomCode(generated.lowercase()))
+        assertFalse(WatchTogetherClient.isValidRoomCode("NYA-4821"))
+        assertFalse(WatchTogetherClient.topicForRoomCode(generated).contains(generated))
+    }
 
-        assertEquals("NYA-4821", WatchTogetherClient.normalizeRoomCode("nya 4821"))
-        assertEquals("NYA-ABCD", WatchTogetherClient.normalizeRoomCode("abcd"))
-        assertEquals("aninya-sync-v1-nya-4821", WatchTogetherClient.topicForRoomCode("NYA-4821"))
+    @Test
+    fun `room rejects wrong keys tampered messages plaintext and replay`() {
+        val code = WatchTogetherClient.generateRoomCode()
+        val writer = RoomCipher(code)
+        val reader = RoomCipher(code)
+        val text = "Private chat 🔒"
+        val first = writer.seal(text)
+        assertFalse(first.contains(text))
+        assertFalse(first == writer.seal(text))
+        assertEquals(null, reader.open(text))
+        assertEquals(null, RoomCipher(WatchTogetherClient.generateRoomCode()).open(first))
+        val modified = first.replaceRange(20, 21, if (first[20] == 'A') "B" else "A")
+        assertEquals(null, reader.open(modified))
+        assertEquals(text, reader.open(first))
+        assertEquals(null, reader.open(first))
     }
 
     @Test
     fun `invite link and drift correction work as expected`() {
-        val link = WatchTogetherClient.buildInviteLink("nya-9912", "shiki:52991", 3)
-        assertEquals("aninya://room/NYA-9912?animeId=shiki:52991&ep=3", link)
+        val code = WatchTogetherClient.generateRoomCode()
+        val link = WatchTogetherClient.buildInviteLink(code, "shiki:52991", 3)
+        assertEquals("aninya://room/$code?animeId=shiki:52991&ep=3", link)
 
         val fullLink = WatchTogetherClient.buildInviteLink(
-            roomCode = "nya-9912",
+            roomCode = code,
             animeId = "shiki:52991",
             episodeNumber = 3,
             providerId = "aniyomi:ru.kodik",
@@ -65,20 +83,16 @@ class WatchTogetherTest {
     @Test
     fun `AES-256-GCM room payload encryption round-trips and rejects wrong key or tampering`() {
         val plain = """{"type":"CHAT","senderId":"u1","nickname":"Fern","text":"Привет!"}"""
-        val enc1 = WatchTogetherClient.encryptPayload("NYA-4821", plain)
-        val enc2 = WatchTogetherClient.encryptPayload("NYA-4821", plain)
-
-        assertTrue(enc1.startsWith("enc2:"))
-        // Случайный 12-байтный IV гарантирует разный шифротекст при повторном шифровании
-        assertNotEquals(enc1, enc2)
-        assertEquals(plain, WatchTogetherClient.decryptPayload("NYA-4821", enc1))
-        assertEquals(plain, WatchTogetherClient.decryptPayload("nya-4821", enc2))
-
-        // Другой код комнаты не расшифровывает
-        assertNull(WatchTogetherClient.decryptPayload("NYA-9999", enc1))
-        // Подмена данных ломает GCM auth tag
-        val tampered = enc1.dropLast(2) + "AA"
-        assertNull(WatchTogetherClient.decryptPayload("NYA-4821", tampered))
+        val code = WatchTogetherClient.generateRoomCode()
+        val sender = RoomCipher(code)
+        val receiver = RoomCipher(code.lowercase())
+        val first = sender.seal(plain)
+        val second = sender.seal(plain)
+        assertNotEquals(first, second)
+        assertEquals(plain, receiver.open(first))
+        assertEquals(plain, receiver.open(second))
+        assertNull(RoomCipher(WatchTogetherClient.generateRoomCode()).open(first))
+        assertNull(receiver.open(first))
     }
 
     @Test

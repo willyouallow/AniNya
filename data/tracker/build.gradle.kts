@@ -5,6 +5,7 @@ plugins {
 }
 
 android {
+    defaultConfig.testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     namespace = "com.aninya.data.tracker"
 }
 
@@ -25,6 +26,9 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
 
+    androidTestImplementation(libs.junit4)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.work.testing)
     testImplementation(libs.junit4)
     testImplementation(libs.kotlinx.coroutines.test)
 }

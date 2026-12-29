@@ -1,5 +1,7 @@
 package com.aninya.feature.player
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import android.app.Activity
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
@@ -9,7 +11,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.graphics.Rect
 import android.graphics.drawable.Icon
+import androidx.core.content.ContextCompat
 import android.os.Build
 import android.util.Rational
 
@@ -39,7 +43,7 @@ object PlayerPipHelper {
                 context,
                 if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
             )
-            val playPauseTitle = if (isPlaying) "Пауза" else "Играть"
+            val playPauseTitle = if (isPlaying) appText(TextRes.string.aninya_pause) else appText(TextRes.string.aninya_play)
             val playPauseIntent = PendingIntent.getBroadcast(
                 context,
                 1001,
@@ -56,7 +60,7 @@ object PlayerPipHelper {
                     Intent(ACTION_PIP_NEXT_EPISODE).setPackage(context.packageName),
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 )
-                add(RemoteAction(nextIcon, "След.", "Следующая серия", nextIntent))
+                add(RemoteAction(nextIcon, appText(TextRes.string.aninya_next_766), appText(TextRes.string.aninya_next_episode), nextIntent))
             }
         }
 
@@ -66,6 +70,10 @@ object PlayerPipHelper {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setAutoEnterEnabled(autoEnterEnabled)
+            val bounds = Rect()
+            if ((context as? Activity)?.window?.decorView?.getGlobalVisibleRect(bounds) == true) {
+                builder.setSourceRectHint(bounds)
+            }
             builder.setSeamlessResizeEnabled(true)
         }
         return builder.build()
@@ -133,12 +141,7 @@ object PlayerPipHelper {
             addAction(ACTION_PIP_TOGGLE_PLAY)
             addAction(ACTION_PIP_NEXT_EPISODE)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            @Suppress("DEPRECATION")
-            context.registerReceiver(receiver, filter)
-        }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         return receiver
     }
 

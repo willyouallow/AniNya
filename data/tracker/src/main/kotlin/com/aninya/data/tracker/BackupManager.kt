@@ -1,5 +1,7 @@
 package com.aninya.data.tracker
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import androidx.room.withTransaction
 import com.aninya.core.common.AppError
 import com.aninya.core.common.AppResult
@@ -20,18 +22,22 @@ import com.aninya.core.datastore.SecureTokenStore
 import com.aninya.core.datastore.SettingsRepository
 import com.aninya.core.model.AnimeKind
 import com.aninya.core.model.AnimeStatus
-import com.aninya.core.model.NetworkSettings
 import com.aninya.core.model.UserPreferences
 import com.aninya.core.model.WatchStatus
-import com.aninya.data.download.SmartNotifyScheduler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
+import kotlinx.serialization.ExperimentalSerializationApi
+import dagger.hilt.android.qualifiers.ApplicationContext
+import android.content.Context
+import java.io.FilterInputStream
 import kotlinx.serialization.json.Json
 import okhttp3.Credentials
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -40,18 +46,15 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
-import java.io.PushbackInputStream
-import java.nio.charset.StandardCharsets
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import javax.inject.Inject
-import javax.inject.Singleton
 
 @Serializable
 data class AniNyaBackupSnapshot(
-    val schemaVersion: Int = 3,
+    @kotlinx.serialization.Required val schemaVersion: Int = 4,
     val createdAt: Long = System.currentTimeMillis(),
-    val appVersion: String = "0.5.0",
+    val appVersion: String = "unknown",
     val animeCache: List<BackupAnimeDto> = emptyList(),
     val libraryEntries: List<BackupLibraryEntryDto> = emptyList(),
     val episodeProgress: List<BackupEpisodeProgressDto> = emptyList(),
@@ -59,7 +62,6 @@ data class AniNyaBackupSnapshot(
     val userCollections: List<BackupCollectionDto> = emptyList(),
     val collectionRefs: List<BackupCollectionRefDto> = emptyList(),
     val userPreferences: UserPreferences = UserPreferences(),
-    val networkSettings: NetworkSettings? = null,
 )
 
 @Serializable
@@ -111,9 +113,9 @@ data class BackupLibraryEntryDto(
     val preferredProviderId: String? = null,
     val preferredVoiceover: String? = null,
     val notifyNewEpisodes: Boolean = true,
-    val lastNotifiedEpisode: Int = 0,
     val rewatchCount: Int = 0,
     val userNote: String? = null,
+    val lastNotifiedEpisode: Int = 0,
     val updatedAt: Long = 0L,
 )
 
@@ -127,6 +129,10 @@ data class BackupEpisodeProgressDto(
     val lastProviderId: String? = null,
     val lastVoiceover: String? = null,
     val watchedAt: Long = 0L,
+    val showInHistory: Boolean = true,
+    val nextEpisodeNumber: Int? = null,
+    val rewatching: Boolean = false,
+    val repeatCount: Int = 0,
 )
 
 @Serializable
@@ -147,28 +153,28 @@ data class BackupRestoreSummary(
     val collectionCount: Int = 0,
 )
 
+@Serializable
 data class WebDavConfig(
     val baseUrl: String = "",
     val username: String = "",
     val password: String = "",
 ) {
-    val normalizedUrl: String
-        get() = baseUrl.trim()
-
     val isConfigured: Boolean
-        get() = normalizedUrl.startsWith("http://", ignoreCase = true) ||
-            normalizedUrl.startsWith("https://", ignoreCase = true)
+        get() = baseUrl.trim().toHttpUrlOrNull()?.let { url ->
+            url.isHttps && url.username.isEmpty() && url.password.isEmpty() &&
+                url.query == null && url.fragment == null
+        } == true
+
+    override fun toString(): String = "WebDavConfig(configured=$isConfigured)"
 }
 
 /**
  * Экспорт и импорт полного снимка AniNya в компактный `.anibackup.json.gz`:
- * - Экспортирует только реально используемые записи `anime_cache` (без мусора каталога) и без паролей прокси.
- * - Потоково распаковывает GZIP на `Dispatchers.IO` с защитным лимитом 50 МБ.
- * - Безопасно переназначает ID пользовательских коллекций по `(name, emoji)` и проверяет FK.
- * - Облачная синхронизация через **WebDAV** (UTF-8 Basic Auth, автосоздание папки `MKCOL`, проверка перед сохранением).
+ * - Локальные файлы через Android SAF (`OutputStream` / `InputStream`).
+ * - Облачная синхронизация через **WebDAV** (Яндекс.Диск, Nextcloud, Synology и др.) поверх единого OkHttpClient.
  */
-@Singleton
 class BackupManager @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val database: AniNyaDatabase,
     private val animeDao: AnimeDao,
     private val libraryDao: LibraryDao,
@@ -177,74 +183,53 @@ class BackupManager @Inject constructor(
     private val collectionDao: CollectionDao,
     private val settingsRepository: SettingsRepository,
     private val secureTokenStore: SecureTokenStore,
-    private val smartNotifyScheduler: SmartNotifyScheduler,
     private val okHttpClient: OkHttpClient,
     private val json: Json,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
+    fun backupFilename(automatic: Boolean): String {
+        val stem = if (automatic) "aninya-automatic" else "aninya-backup"
+        return secureTokenStore.profile.scopedName(stem) + ".anibackup.json.gz"
+    }
+
     fun getWebDavConfig(): WebDavConfig = WebDavConfig(
         baseUrl = secureTokenStore.getSecret(KEY_WEBDAV_URL).orEmpty(),
         username = secureTokenStore.getSecret(KEY_WEBDAV_USER).orEmpty(),
         password = secureTokenStore.getSecret(KEY_WEBDAV_PASS).orEmpty(),
     )
 
-    fun saveWebDavConfig(config: WebDavConfig) {
-        secureTokenStore.putSecret(KEY_WEBDAV_URL, config.baseUrl.trim())
-        secureTokenStore.putSecret(KEY_WEBDAV_USER, config.username.trim())
-        secureTokenStore.putSecret(KEY_WEBDAV_PASS, config.password)
-    }
+    fun saveWebDavConfig(config: WebDavConfig): Boolean = secureTokenStore.putSecrets(
+        mapOf(
+            KEY_WEBDAV_URL to config.baseUrl.trim(), KEY_WEBDAV_USER to config.username.trim(),
+            KEY_WEBDAV_PASS to config.password,
+        ),
+    )
 
     suspend fun createSnapshot(): AniNyaBackupSnapshot = withContext(ioDispatcher) {
         val prefs = settingsRepository.userPreferences.first()
-        val rawNetwork = settingsRepository.networkSettings.first()
-        // Исключаем учётные данные прокси из экспорта (никогда не выгружаем секреты в бекап).
-        val sanitizedNetwork = rawNetwork.copy(
-            proxy = rawNetwork.proxy.copy(username = "", password = ""),
-        )
-
-        val libraryEntries = libraryDao.getAll()
-        val episodeProgress = episodeProgressDao.getAll()
-        val sourceMappings = sourceMappingDao.getAll()
-        val collections = collectionDao.getAllCollections()
-        val collectionRefs = collectionDao.getAllCrossRefs()
-
-        // Экспортируем ТОЛЬКО записи anime_cache, на которые ссылаются пользовательские таблицы.
-        val referencedIds = buildSet {
-            libraryEntries.forEach { add(it.animeId) }
-            episodeProgress.forEach { add(it.animeId) }
-            sourceMappings.forEach { add(it.animeId) }
-            collectionRefs.forEach { add(it.animeId) }
-        }.toList()
-        val referencedAnimes = if (referencedIds.isEmpty()) {
-            emptyList()
-        } else {
-            animeDao.getByIds(referencedIds)
+        database.withTransaction {
+            AniNyaBackupSnapshot(
+                schemaVersion = 4,
+                appVersion = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty(),
+                animeCache = animeDao.getAll().map { it.toBackupDto() },
+                libraryEntries = libraryDao.getAll().map { it.toBackupDto() },
+                episodeProgress = episodeProgressDao.getAll().map { it.toBackupDto() },
+                sourceMappings = sourceMappingDao.getAll().map { it.toBackupDto() },
+                userCollections = collectionDao.getAllCollections().map {
+                    BackupCollectionDto(id = it.id, name = it.name, emoji = it.emoji, createdAt = it.createdAt)
+                },
+                collectionRefs = collectionDao.getAllCrossRefs().map {
+                    BackupCollectionRefDto(collectionId = it.collectionId, animeId = it.animeId, addedAt = it.addedAt)
+                },
+                userPreferences = portablePreferences(prefs),
+            )
         }
-
-        AniNyaBackupSnapshot(
-            schemaVersion = 3,
-            appVersion = "0.5.0",
-            animeCache = referencedAnimes.map { it.toBackupDto() },
-            libraryEntries = libraryEntries.map { it.toBackupDto() },
-            episodeProgress = episodeProgress.map { it.toBackupDto() },
-            sourceMappings = sourceMappings.map { it.toBackupDto() },
-            userCollections = collections.map {
-                BackupCollectionDto(id = it.id, name = it.name, emoji = it.emoji, createdAt = it.createdAt)
-            },
-            collectionRefs = collectionRefs.map {
-                BackupCollectionRefDto(collectionId = it.collectionId, animeId = it.animeId, addedAt = it.addedAt)
-            },
-            userPreferences = prefs,
-            networkSettings = sanitizedNetwork,
-        )
     }
 
     suspend fun exportToStream(output: OutputStream): AppResult<BackupRestoreSummary> = withContext(ioDispatcher) {
         try {
             val snapshot = createSnapshot()
-            GZIPOutputStream(output).bufferedWriter(StandardCharsets.UTF_8).use { writer ->
-                writer.write(json.encodeToString(snapshot))
-            }
+            writeGzip(json, snapshot, output)
             AppResult.Success(
                 BackupRestoreSummary(
                     animeCount = snapshot.animeCache.size,
@@ -257,92 +242,52 @@ class BackupManager @Inject constructor(
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            AppResult.Error(AppError.Unknown("Ошибка сохранения бекапа: ${t.message}", t))
+            AppResult.Error(AppError.Unknown(appText(TextRes.string.aninya_could_not_save_backup, t.message), t))
         }
     }
 
     suspend fun importFromStream(input: InputStream): AppResult<BackupRestoreSummary> = withContext(ioDispatcher) {
         try {
-            val snapshot = decodeGzipStream(json, input)
+            val snapshot = readBackup(json, input)
             AppResult.Success(restoreSnapshot(snapshot))
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            AppResult.Error(AppError.Parsing("Не удалось прочитать файл бекапа: ${t.message}", t))
+            AppResult.Error(AppError.Parsing(appText(TextRes.string.aninya_could_not_read_backup_file, t.message), t))
         }
     }
 
-    suspend fun testWebDavConnection(config: WebDavConfig): AppResult<Unit> = withContext(ioDispatcher) {
-        if (!config.isConfigured) {
-            return@withContext AppResult.Error(AppError.Network("Укажите корректный URL WebDAV-сервера"))
-        }
-        try {
-            val targetUrl = resolveWebDavTargetUrl(config.baseUrl)
-            val parentUrl = targetUrl.substringBeforeLast('/')
-            val req = Request.Builder()
-                .url(parentUrl)
-                .method("OPTIONS", null)
-                .header("User-Agent", WEBDAV_USER_AGENT)
-                .applyBasicAuth(config)
-                .build()
-            okHttpClient.newCall(req).execute().use { resp ->
-                when {
-                    resp.code == 401 || resp.code == 403 ->
-                        AppResult.Error(AppError.Unauthorized("WebDAV отклонил авторизацию (HTTP ${resp.code})"))
-                    resp.isSuccessful || resp.code == 404 || resp.code == 405 ->
-                        AppResult.Success(Unit)
-                    else ->
-                        AppResult.Error(AppError.Network("WebDAV проверка вернула HTTP ${resp.code}"))
-                }
-            }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (t: Throwable) {
-            AppResult.Error(AppError.Network("Не удалось подключиться к WebDAV: ${t.message}", t))
-        }
+    private val davClient by lazy {
+        okHttpClient.newBuilder().followRedirects(false).followSslRedirects(false).build()
     }
 
-    suspend fun uploadToWebDav(config: WebDavConfig): AppResult<BackupRestoreSummary> = withContext(ioDispatcher) {
+    suspend fun uploadToWebDav(
+        config: WebDavConfig,
+        automatic: Boolean = false,
+    ): AppResult<BackupRestoreSummary> = withContext(ioDispatcher) {
         if (!config.isConfigured) {
-            return@withContext AppResult.Error(AppError.Network("Укажите корректный URL WebDAV-сервера"))
+            return@withContext AppResult.Error(AppError.Network(appText(TextRes.string.aninya_enter_an_https_webdav_folder_url_without)))
+        }
+        if (!automatic && !saveWebDavConfig(config)) {
+            return@withContext AppResult.Error(AppError.Unknown(appText(TextRes.string.aninya_could_not_save_webdav_settings)))
         }
         try {
             val snapshot = createSnapshot()
             val bytes = encodeGzip(json, snapshot)
-            val targetUrl = resolveWebDavTargetUrl(config.baseUrl)
-
-            fun buildPutRequest(): Request = Request.Builder()
+            val filename = backupFilename(automatic)
+            val targetUrl = "${config.baseUrl.trim().trimEnd('/')}/$filename"
+            val reqBuilder = Request.Builder()
                 .url(targetUrl)
                 .put(bytes.toRequestBody("application/gzip".toMediaType()))
-                .header("User-Agent", WEBDAV_USER_AGENT)
-                .applyBasicAuth(config)
-                .build()
-
-            var statusCode = okHttpClient.newCall(buildPutRequest()).execute().use { it.code }
-            // Если родительская папка ещё не создана — создаём её через MKCOL и повторяем PUT.
-            if (statusCode == 404 || statusCode == 409) {
-                val parentUrl = targetUrl.substringBeforeLast('/')
-                if (parentUrl.startsWith("http://", ignoreCase = true) || parentUrl.startsWith("https://", ignoreCase = true)) {
-                    val mkcolReq = Request.Builder()
-                        .url(parentUrl)
-                        .method("MKCOL", ByteArray(0).toRequestBody(null))
-                        .header("User-Agent", WEBDAV_USER_AGENT)
-                        .applyBasicAuth(config)
-                        .build()
-                    runCatching { okHttpClient.newCall(mkcolReq).execute().close() }
+                .header("User-Agent", "AniNya-Android/0.4")
+            if (config.username.isNotBlank()) {
+                reqBuilder.header("Authorization", Credentials.basic(config.username, config.password))
+            }
+            davClient.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException(appText(TextRes.string.aninya_webdav_put_returned_http, resp.code))
                 }
-                statusCode = okHttpClient.newCall(buildPutRequest()).execute().use { it.code }
             }
-
-            if (statusCode == 401 || statusCode == 403) {
-                return@withContext AppResult.Error(AppError.Unauthorized("WebDAV отклонил авторизацию (HTTP $statusCode)"))
-            }
-            if (statusCode !in 200..299) {
-                throw IllegalStateException("WebDAV PUT вернул HTTP $statusCode")
-            }
-
-            // Сохраняем конфиг только после успешного подключения/выгрузки.
-            saveWebDavConfig(config)
             AppResult.Success(
                 BackupRestoreSummary(
                     animeCount = snapshot.animeCache.size,
@@ -355,38 +300,42 @@ class BackupManager @Inject constructor(
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            AppResult.Error(AppError.Network(t.message ?: "Ошибка загрузки на WebDAV", t))
+            AppResult.Error(AppError.Network(t.message ?: appText(TextRes.string.aninya_webdav_upload_failed), t))
         }
     }
 
-    suspend fun downloadFromWebDav(config: WebDavConfig): AppResult<BackupRestoreSummary> = withContext(ioDispatcher) {
+    suspend fun downloadFromWebDav(
+        config: WebDavConfig,
+        automatic: Boolean = false,
+        filename: String = backupFilename(automatic),
+    ): AppResult<BackupRestoreSummary> = withContext(ioDispatcher) {
         if (!config.isConfigured) {
-            return@withContext AppResult.Error(AppError.Network("Укажите корректный URL WebDAV-сервера"))
+            return@withContext AppResult.Error(AppError.Network(appText(TextRes.string.aninya_enter_an_https_webdav_folder_url_without)))
+        }
+        if (!automatic && !saveWebDavConfig(config)) {
+            return@withContext AppResult.Error(AppError.Unknown(appText(TextRes.string.aninya_could_not_save_webdav_settings)))
         }
         try {
-            val targetUrl = resolveWebDavTargetUrl(config.baseUrl)
-            val req = Request.Builder()
+            require(isBackupFilename(filename)) { appText(TextRes.string.invalid_backup_filename) }
+            val targetUrl = "${config.baseUrl.trim().trimEnd('/')}/$filename"
+            val reqBuilder = Request.Builder()
                 .url(targetUrl)
                 .get()
-                .header("User-Agent", WEBDAV_USER_AGENT)
-                .applyBasicAuth(config)
-                .build()
-            val snapshot = okHttpClient.newCall(req).execute().use { resp ->
-                if (resp.code == 401 || resp.code == 403) {
-                    return@withContext AppResult.Error(AppError.Unauthorized("WebDAV отклонил авторизацию (HTTP ${resp.code})"))
-                }
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException("WebDAV GET вернул HTTP ${resp.code}")
-                }
-                decodeGzipStream(json, resp.body.byteStream())
+                .header("User-Agent", "AniNya-Android/0.4")
+            if (config.username.isNotBlank()) {
+                reqBuilder.header("Authorization", Credentials.basic(config.username, config.password))
             }
-            // Сохраняем конфиг только после успешного скачивания.
-            saveWebDavConfig(config)
+            val snapshot = davClient.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException(appText(TextRes.string.aninya_webdav_get_returned_http, resp.code))
+                }
+                readBackup(json, resp.body.byteStream())
+            }
             AppResult.Success(restoreSnapshot(snapshot))
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            AppResult.Error(AppError.Network(t.message ?: "Ошибка восстановления с WebDAV", t))
+            AppResult.Error(AppError.Network(t.message ?: appText(TextRes.string.aninya_webdav_restore_failed), t))
         }
     }
 
@@ -404,45 +353,27 @@ class BackupManager @Inject constructor(
             if (snapshot.sourceMappings.isNotEmpty()) {
                 sourceMappingDao.upsertAll(snapshot.sourceMappings.map { it.toEntity() })
             }
-
-            // Переназначаем ID коллекций по (name, emoji), чтобы не конфликтовать с локальным AUTOINCREMENT
-            // и не перезаписывать существующие коллекции.
-            val existingCollectionsByKey = collectionDao.getAllCollections()
-                .associate { (it.name.trim() to it.emoji.trim()) to it.id }
-                .toMutableMap()
-            val oldIdToLocalId = HashMap<Long, Long>(snapshot.userCollections.size)
-
-            for (col in snapshot.userCollections) {
-                val key = col.name.trim() to col.emoji.trim()
-                val existingId = existingCollectionsByKey[key]
-                val resolvedId = if (existingId != null) {
-                    existingId
-                } else {
-                    val insertedId = collectionDao.insertCollection(
+            if (snapshot.userCollections.isNotEmpty()) {
+                collectionDao.upsertCollections(
+                    snapshot.userCollections.map {
                         UserCollectionEntity(
-                            id = 0L,
-                            name = col.name,
-                            emoji = col.emoji,
-                            createdAt = col.createdAt,
-                        ),
-                    )
-                    existingCollectionsByKey[key] = insertedId
-                    insertedId
-                }
-                oldIdToLocalId[col.id] = resolvedId
+                            id = it.id,
+                            name = it.name,
+                            emoji = it.emoji,
+                            createdAt = it.createdAt,
+                        )
+                    },
+                )
             }
-
-            // Вставляем связи только для валидных переназначенных коллекций (исправлен баг инвертированного FK-фильтра).
-            val validCollectionIds = oldIdToLocalId.keys
-            if (snapshot.collectionRefs.isNotEmpty() && validCollectionIds.isNotEmpty()) {
+            if (snapshot.collectionRefs.isNotEmpty()) {
+                val validCollectionIds = snapshot.userCollections.map { it.id }.toSet()
                 val refsToInsert = snapshot.collectionRefs
-                    .filter { it.collectionId in validCollectionIds }
-                    .mapNotNull { ref ->
-                        val mappedId = oldIdToLocalId[ref.collectionId] ?: return@mapNotNull null
+                    .filter { validCollectionIds.isEmpty() || it.collectionId in validCollectionIds }
+                    .map {
                         CollectionAnimeCrossRef(
-                            collectionId = mappedId,
-                            animeId = ref.animeId,
-                            addedAt = ref.addedAt,
+                            collectionId = it.collectionId,
+                            animeId = it.animeId,
+                            addedAt = it.addedAt,
                         )
                     }
                 if (refsToInsert.isNotEmpty()) {
@@ -450,33 +381,7 @@ class BackupManager @Inject constructor(
                 }
             }
         }
-
-        // Сохраняем текущие trustedExtensionSignatures устройства (бекап не должен подменять доверенные подписи APK).
-        settingsRepository.updateUserPreferences { existing ->
-            snapshot.userPreferences.copy(
-                trustedExtensionSignatures = existing.trustedExtensionSignatures,
-            )
-        }
-
-        // Восстанавливаем несекретные сетевые настройки, не перезаписывая локальные логин/пароль прокси.
-        snapshot.networkSettings?.let { restoredNet ->
-            settingsRepository.updateNetworkSettings { existing ->
-                restoredNet.copy(
-                    proxy = restoredNet.proxy.copy(
-                        username = existing.proxy.username,
-                        password = existing.proxy.password,
-                    ),
-                )
-            }
-        }
-
-        // Пересинхронизируем расписание фоновых уведомлений под восстановленные настройки.
-        val restoredPrefs = settingsRepository.userPreferences.first()
-        smartNotifyScheduler.syncSchedule(
-            enabled = restoredPrefs.notificationsEnabled,
-            intervalHours = restoredPrefs.notifyIntervalHours,
-        )
-
+        settingsRepository.updateUserPreferences { local -> portablePreferences(snapshot.userPreferences, local) }
         return BackupRestoreSummary(
             animeCount = snapshot.animeCache.size,
             libraryCount = snapshot.libraryEntries.size,
@@ -484,14 +389,6 @@ class BackupManager @Inject constructor(
             mappingCount = snapshot.sourceMappings.size,
             collectionCount = snapshot.userCollections.size,
         )
-    }
-
-    private fun Request.Builder.applyBasicAuth(config: WebDavConfig): Request.Builder {
-        val user = config.username.trim()
-        if (user.isNotBlank()) {
-            header("Authorization", Credentials.basic(user, config.password, StandardCharsets.UTF_8))
-        }
-        return this
     }
 
     private fun AnimeEntity.toBackupDto() = BackupAnimeDto(
@@ -550,9 +447,9 @@ class BackupManager @Inject constructor(
         preferredProviderId = preferredProviderId,
         preferredVoiceover = preferredVoiceover,
         notifyNewEpisodes = notifyNewEpisodes,
-        lastNotifiedEpisode = lastNotifiedEpisode,
-        rewatchCount = rewatchCount,
+        rewatchCount = rewatchCount.coerceAtLeast(0),
         userNote = userNote,
+        lastNotifiedEpisode = lastNotifiedEpisode,
         updatedAt = updatedAt,
     )
 
@@ -564,9 +461,9 @@ class BackupManager @Inject constructor(
         preferredProviderId = preferredProviderId,
         preferredVoiceover = preferredVoiceover,
         notifyNewEpisodes = notifyNewEpisodes,
-        lastNotifiedEpisode = lastNotifiedEpisode,
         rewatchCount = rewatchCount.coerceAtLeast(0),
         userNote = userNote,
+        lastNotifiedEpisode = lastNotifiedEpisode,
         updatedAt = updatedAt,
     )
 
@@ -579,6 +476,10 @@ class BackupManager @Inject constructor(
         lastProviderId = lastProviderId,
         lastVoiceover = lastVoiceover,
         watchedAt = watchedAt,
+        showInHistory = showInHistory,
+        nextEpisodeNumber = nextEpisodeNumber,
+        rewatching = rewatching,
+        repeatCount = repeatCount.coerceAtLeast(0),
     )
 
     private fun BackupEpisodeProgressDto.toEntity() = EpisodeProgressEntity(
@@ -590,6 +491,10 @@ class BackupManager @Inject constructor(
         lastProviderId = lastProviderId,
         lastVoiceover = lastVoiceover,
         watchedAt = watchedAt,
+        showInHistory = showInHistory,
+        nextEpisodeNumber = nextEpisodeNumber,
+        rewatching = rewatching,
+        repeatCount = repeatCount.coerceAtLeast(0),
     )
 
     private fun SourceTitleMappingEntity.toBackupDto() = BackupSourceMappingDto(
@@ -612,67 +517,66 @@ class BackupManager @Inject constructor(
 
     companion object {
         const val DEFAULT_BACKUP_FILENAME = "aninya-backup.anibackup.json.gz"
-        const val MAX_DECOMPRESSED_BYTES = 50L * 1024L * 1024L
-        private const val WEBDAV_USER_AGENT = "AniNya-Android/0.5"
+        private val backupName = Regex("""aninya-(?:backup|automatic)(?:_[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})?\.anibackup\.json\.gz""")
+        fun isBackupFilename(value: String): Boolean = backupName.matches(value)
+
         private const val KEY_WEBDAV_URL = "webdav_url"
         private const val KEY_WEBDAV_USER = "webdav_user"
         private const val KEY_WEBDAV_PASS = "webdav_pass"
 
-        internal fun resolveWebDavTargetUrl(rawUrl: String): String {
-            val trimmed = rawUrl.trim().trimEnd('/')
-            return if (
-                trimmed.endsWith(DEFAULT_BACKUP_FILENAME, ignoreCase = true) ||
-                trimmed.endsWith(".anibackup.json.gz", ignoreCase = true)
-            ) {
-                trimmed
-            } else {
-                "$trimmed/$DEFAULT_BACKUP_FILENAME"
+        internal fun portablePreferences(source: UserPreferences, device: UserPreferences = UserPreferences()) =
+            source.copy(
+                trustedExtensionSignatures = device.trustedExtensionSignatures,
+                extensionRepoUrls = device.extensionRepoUrls,
+                githubUpdateRepo = device.githubUpdateRepo,
+                autoBackupIntervalDays = device.autoBackupIntervalDays,
+                autoBackupWifiOnly = device.autoBackupWifiOnly,
+                torrServeUrl = device.torrServeUrl,
+                appLockEnabled = device.appLockEnabled,
+            )
+
+        @OptIn(ExperimentalSerializationApi::class)
+        private fun writeGzip(json: Json, snapshot: AniNyaBackupSnapshot, output: OutputStream) {
+            val safe = snapshot.copy(userPreferences = portablePreferences(snapshot.userPreferences))
+            val wrapper = object : java.io.FilterOutputStream(output) {
+                override fun close() = flush()
+                override fun write(b: ByteArray, off: Int, len: Int) = out.write(b, off, len)
             }
+            GZIPOutputStream(wrapper).use { json.encodeToStream(safe, it) }
         }
 
-        internal fun encodeGzip(json: Json, snapshot: AniNyaBackupSnapshot): ByteArray {
-            val raw = json.encodeToString(snapshot).toByteArray(StandardCharsets.UTF_8)
-            val baos = ByteArrayOutputStream()
-            GZIPOutputStream(baos).use { gz -> gz.write(raw) }
-            return baos.toByteArray()
-        }
+        internal fun encodeGzip(json: Json, snapshot: AniNyaBackupSnapshot): ByteArray =
+            ByteArrayOutputStream().also { writeGzip(json, snapshot, it) }.toByteArray()
 
         internal fun decodeGzip(json: Json, bytes: ByteArray): AniNyaBackupSnapshot =
-            decodeGzipStream(json, ByteArrayInputStream(bytes))
+            readBackup(json, ByteArrayInputStream(bytes))
 
-        internal fun decodeGzipStream(
-            json: Json,
-            input: InputStream,
-            maxDecompressedBytes: Long = MAX_DECOMPRESSED_BYTES,
-        ): AniNyaBackupSnapshot {
-            val pushback = PushbackInputStream(input, 2)
-            val header = ByteArray(2)
-            val headerRead = pushback.read(header)
-            if (headerRead > 0) {
-                pushback.unread(header, 0, headerRead)
+        @OptIn(ExperimentalSerializationApi::class)
+        internal fun readBackup(json: Json, input: InputStream, maxBytes: Long = 64L * 1024 * 1024): AniNyaBackupSnapshot {
+            val raw = LimitedInput(input, maxBytes).buffered()
+            raw.mark(2)
+            val gzip = raw.read() == 0x1f && raw.read() == 0x8b
+            raw.reset()
+            val decoded = if (gzip) GZIPInputStream(raw) else raw
+            val snapshot = LimitedInput(decoded, maxBytes).use {
+                val data = json.decodeFromStream<AniNyaBackupSnapshot>(it)
+                require(it.read() == -1) { appText(TextRes.string.aninya_unknown_backup_format) }
+                data
             }
-            val isGzip = headerRead == 2 && header[0] == 0x1f.toByte() && header[1] == 0x8b.toByte()
-            val decodedStream: InputStream = if (isGzip) GZIPInputStream(pushback) else pushback
+            require(snapshot.schemaVersion in 1..4) { appText(TextRes.string.aninya_unknown_backup_format) }
+            return snapshot.copy(userPreferences = portablePreferences(snapshot.userPreferences))
+        }
 
-            val out = ByteArrayOutputStream()
-            val buffer = ByteArray(8 * 1024)
-            var totalRead = 0L
-            decodedStream.use { stream ->
-                while (true) {
-                    val read = stream.read(buffer)
-                    if (read <= 0) break
-                    totalRead += read
-                    if (totalRead > maxDecompressedBytes) {
-                        throw IllegalArgumentException(
-                            "Размер распакованного файла бекапа превышает допустимый предел (${maxDecompressedBytes / (1024 * 1024)} МБ)",
-                        )
-                    }
-                    out.write(buffer, 0, read)
-                }
+        private class LimitedInput(input: InputStream, private var left: Long) : FilterInputStream(input) {
+            override fun read(): Int = super.read().also { if (it >= 0) count(1) }
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int =
+                super.read(b, off, minOf(len.toLong(), left + 1).toInt()).also { if (it > 0) count(it) }
+
+            private fun count(n: Int) {
+                left -= n
+                require(left >= 0) { appText(TextRes.string.aninya_backup_exceeds_the_size_limit) }
             }
-            val text = out.toString(StandardCharsets.UTF_8.name())
-            return json.decodeFromString<AniNyaBackupSnapshot>(text)
         }
     }
 }
-

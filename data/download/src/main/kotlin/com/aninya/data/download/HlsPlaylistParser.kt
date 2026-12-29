@@ -11,6 +11,7 @@ data class HlsVariant(
     val bandwidth: Long,
     val resolutionHeight: Int?,
     val audioGroupId: String? = null,
+    val audioPlaylistUrl: String? = null,
 )
 
 data class HlsAudioTrack(
@@ -47,6 +48,8 @@ data class HlsSegment(
     val mapByteRange: HlsByteRange? = null,
     val keyUrl: String? = null,
 )
+
+internal val HlsMediaPlaylist.initSegmentUrls: List<String> get() = initSegments.map { it.url }.distinct()
 
 data class HlsMediaPlaylist(
     val initSegmentUrl: String? = null,
@@ -119,6 +122,8 @@ object HlsPlaylistParser {
                         bandwidth = bw,
                         resolutionHeight = height,
                         audioGroupId = audioGroupId,
+                        audioPlaylistUrl = parseMasterAudioTracks(content, baseUrl)
+                            .filter { it.groupId == audioGroupId }.maxByOrNull { it.isDefault }?.uri,
                     )
                     i = j
                 }
@@ -264,6 +269,7 @@ object HlsPlaylistParser {
         keyUrlToLocalName: Map<String, String>,
         segmentLocalNames: List<String>,
         mapKeyToLocalName: Map<String, String> = emptyMap(),
+        keepRanges: Boolean = false,
     ): String {
         var segmentIdx = 0
         val out = buildList {
@@ -272,7 +278,7 @@ object HlsPlaylistParser {
                 if (line.isEmpty()) continue
                 when {
                     line.startsWith("#EXT-X-BYTERANGE", ignoreCase = true) -> {
-                        // Каждый диапазон уже выкачан в отдельный локальный файл сегмента.
+                        if (keepRanges) add(line)
                     }
                     line.startsWith("#EXT-X-MAP", ignoreCase = true) -> {
                         val rawUri = URI_ATTR_REGEX.find(line)?.groupValues?.getOrNull(1)
@@ -280,11 +286,11 @@ object HlsPlaylistParser {
                         val mapRange = BYTERANGE_ATTR_REGEX.find(line)?.groupValues?.getOrNull(1)
                             ?.let { parseByteRange(it, previousEndExclusive = 0L) }
                         val mapKey = resolvedUrl?.let { HlsMapSegment(it, mapRange).key }
-                        val localMap = mapKey?.let { mapKeyToLocalName[it] } ?: initLocalName
+                        val localMap = mapKey?.let { mapKeyToLocalName[it] } ?: resolvedUrl?.let { mapKeyToLocalName[it] } ?: initLocalName
                         if (localMap != null) {
                             val rewrittenMap = URI_ATTR_REGEX.replace(line, "URI=\"$localMap\"")
                             val withoutRange = BYTERANGE_REMOVE_REGEX.replace(rewrittenMap, "")
-                            add(withoutRange)
+                            add(if (keepRanges) rewrittenMap else withoutRange)
                         } else {
                             add(line)
                         }

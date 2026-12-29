@@ -29,6 +29,12 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.math.roundToInt
 
+internal fun hardwareDecodeAllowed(surfaceReady: Boolean, height: Int): Boolean =
+    surfaceReady && height >= 240
+
+internal fun VideoStream.declaredHeight(): Int =
+    (offlineQuality ?: quality).trim().lowercase().removeSuffix("p").substringAfterLast('x').toIntOrNull() ?: 0
+
 /**
  * Реализация PlayerEngine поверх нативного libmpv (io.github.secozzi:mpv-android-lib).
  * Поддерживает аппаратное/программное декодирование (hwdec), GPU-рендер, выбор аудио/ASS/двойных субтитров,
@@ -93,6 +99,7 @@ class MpvPlayerEngine(
     private var audioDucked: Boolean = false
 
     @Volatile
+    private var checkDecoderAfterStart = false
     private var attachedView: BaseMPVView? = null
 
     @Volatile
@@ -106,7 +113,7 @@ class MpvPlayerEngine(
             instance.setOptionString("vo", "null")
             instance.setOptionString("gpu-context", "android")
             instance.setOptionString("opengl-es", "yes")
-            instance.setOptionString("hwdec", "mediacodec")
+            instance.setOptionString("hwdec", "no")
             instance.setOptionString("hwdec-codecs", "h264,hevc,mpeg4,mpeg2video,vp8,vp9,av1")
             instance.setOptionString("ao", "audiotrack,opensles")
             instance.setOptionString("volume-max", "200")
@@ -137,12 +144,11 @@ class MpvPlayerEngine(
         override fun logMessage(prefix: String, level: Int, text: String) {
             if (released.get()) return
             if (level <= MPV.mpvLogLevel.MPV_LOG_LEVEL_ERROR) {
-                Log.w(TAG, "[$prefix] $text")
                 val lowerPrefix = prefix.lowercase()
                 val lowerText = text.lowercase()
                 if (lowerPrefix in STREAM_ERROR_PREFIXES && text.isNotBlank()) {
-                    lastStreamErrorLog = text.trim().take(160)
-                    AppDiagnosticsLog.warn("libmpv/$prefix", text.trim().take(240))
+                    lastStreamErrorLog = httpFailureCode(text) ?: "Stream error"
+                    AppDiagnosticsLog.warn("libmpv/$prefix", lastStreamErrorLog ?: "Stream error")
                 }
                 val activePreset = _state.value.anime4kPreset
                 val isShaderCompileFailure = activePreset != Anime4kPreset.OFF && (
@@ -172,11 +178,22 @@ class MpvPlayerEngine(
         }
     }
 
+    // Never call synchronous libmpv APIs on the JNI event loop. Keep property
+    // notifications ordered, and discard work queued for a previous file.
+    private val playerEvents = Dispatchers.IO.limitedParallelism(1)
+
+    private fun onPlayerEvent(action: () -> Unit) {
+        val expected = loadGeneration.get()
+        if (released.get()) return
+        bgScope.launch(playerEvents) {
+            if (!released.get() && expected == loadGeneration.get()) action()
+        }
+    }
+
     private val observer = object : MPV.EventObserver {
         override fun eventProperty(property: String) = Unit
 
-        override fun eventProperty(property: String, value: Long) {
-            if (released.get()) return
+        override fun eventProperty(property: String, value: Long) = onPlayerEvent {
             when (property) {
                 "track-list/count" -> refreshTracks()
                 "chapter-list/count" -> refreshChapters()
@@ -185,8 +202,7 @@ class MpvPlayerEngine(
             }
         }
 
-        override fun eventProperty(property: String, value: Boolean) {
-            if (released.get()) return
+        override fun eventProperty(property: String, value: Boolean) = onPlayerEvent {
             when (property) {
                 "pause" -> _state.update { it.copy(isPlaying = !value) }
                 "paused-for-cache" -> _state.update { it.copy(isBuffering = value) }
@@ -197,15 +213,13 @@ class MpvPlayerEngine(
             }
         }
 
-        override fun eventProperty(property: String, value: String) {
-            if (released.get()) return
+        override fun eventProperty(property: String, value: String) = onPlayerEvent {
             when (property) {
                 "aid", "sid", "secondary-sid" -> refreshTracks()
             }
         }
 
-        override fun eventProperty(property: String, value: Double) {
-            if (released.get()) return
+        override fun eventProperty(property: String, value: Double) = onPlayerEvent {
             when (property) {
                 "time-pos" -> _state.update { it.copy(positionMs = (value * 1000.0).toLong().coerceAtLeast(0L)) }
                 "duration" -> _state.update { it.copy(durationMs = (value * 1000.0).toLong().coerceAtLeast(0L)) }
@@ -218,8 +232,7 @@ class MpvPlayerEngine(
 
         override fun eventProperty(property: String, value: MPVNode) = Unit
 
-        override fun event(eventId: Int, data: MPVNode) {
-            if (released.get()) return
+        override fun event(eventId: Int, data: MPVNode) = onPlayerEvent {
             when (eventId) {
                 MPV.mpvEvent.MPV_EVENT_START_FILE -> {
                     activeGeneration = loadGeneration.get()
@@ -230,6 +243,7 @@ class MpvPlayerEngine(
                     _state.update { it.copy(isBuffering = true, isEnded = false, error = null) }
                 }
                 MPV.mpvEvent.MPV_EVENT_FILE_LOADED -> {
+                    if (replacingFile) return@onPlayerEvent
                     val myGen = loadGeneration.get()
                     if (activeGeneration != myGen) {
                         activeGeneration = myGen
@@ -289,6 +303,12 @@ class MpvPlayerEngine(
                 MPV.mpvEvent.MPV_EVENT_PLAYBACK_RESTART -> {
                     _state.update { it.copy(isBuffering = false) }
                     refreshVideoDimensions()
+                    if (checkDecoderAfterStart && _state.value.hwDecMode == HwDecMode.AUTO &&
+                        hardwareDecodeAllowed(attachedView?.holder?.surface?.isValid == true, _state.value.videoHeight)
+                    ) {
+                        checkDecoderAfterStart = false
+                        withMpv { runCatching { mpv.setPropertyString("hwdec", "auto-safe") } }
+                    }
                 }
                 MPV.mpvEvent.MPV_EVENT_END_FILE -> {
                     val currentGen = loadGeneration.get()
@@ -297,7 +317,7 @@ class MpvPlayerEngine(
                         TAG,
                         "MPV_EVENT_END_FILE loaded=$currentFileLoaded eof=$eofReachedForCurrentFile replacing=$replacingFile gen=$activeGeneration/$currentGen",
                     )
-                    if (released.get() || isStale) return
+                    if (released.get() || isStale) return@onPlayerEvent
 
                     if (!currentFileLoaded) {
                         val reason = lastStreamErrorLog?.takeIf { it.isNotBlank() }
@@ -414,6 +434,7 @@ class MpvPlayerEngine(
         _state.update {
             it.copy(
                 isBuffering = true,
+                isReady = false,
                 isEnded = false,
                 error = null,
                 chapters = emptyList(),
@@ -439,7 +460,8 @@ class MpvPlayerEngine(
                 mpv.setOptionString("http-proxy", proxyUrl)
 
                 // Ищем User-Agent регистронезависимо (Headers.toMultimap в Aniyomi возвращает "user-agent").
-                val userAgent = stream.headers.entries
+                val headers = stream.headers.filter { (k, v) -> validStreamHeader(k, v) }
+                val userAgent = headers.entries
                     .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
                     ?.value
                     ?.takeIf { it.isNotBlank() }
@@ -448,7 +470,7 @@ class MpvPlayerEngine(
 
                 // Всегда сбрасываем прошлые заголовки, чтобы Referer/Cookie не утекали между потоками,
                 // и добавляем элементы по одному через change-list (защита от запятых в Accept/Cookie).
-                val extraHeaders = stream.headers.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
+                val extraHeaders = headers.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
                 val cleared = runCatching {
                     mpv.command("change-list", "http-header-fields", "clr", "")
                     extraHeaders.forEach { (k, v) ->
@@ -475,7 +497,14 @@ class MpvPlayerEngine(
                 }
                 appliedMpvArgKeys = safeArgs.keys
 
-                mpv.command("loadfile", stream.url, "replace")
+                checkDecoderAfterStart = stream.declaredHeight() == 0 || attachedView?.holder?.surface?.isValid != true
+                val decoder = when (val mode = _state.value.hwDecMode) {
+                    HwDecMode.AUTO -> if (hardwareDecodeAllowed(
+                            attachedView?.holder?.surface?.isValid == true, stream.declaredHeight(),
+                        )) "auto-safe" else "no"
+                    else -> mode.mpvValue
+                }
+                mpv.command("loadfile", stream.url, "replace", "-1", "hwdec=$decoder")
             }.onFailure { err ->
                 replacingFile = false
                 Log.e(TAG, "Failed to load stream", err)

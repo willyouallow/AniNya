@@ -1,5 +1,7 @@
 package com.aninya.core.network
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.common.appText
 import com.aninya.core.common.AppError
 import com.aninya.core.common.AppResult
 import com.aninya.core.common.IoDispatcher
@@ -54,7 +56,7 @@ class MirrorConfigManager @Inject constructor(
                 .build()
             okHttpClient.newCall(request).awaitResponse().use { response ->
                 if (!response.isSuccessful) {
-                    return@withContext AppResult.Error(AppError.Network("HTTP ${response.code} при загрузке зеркал"))
+                    return@withContext AppResult.Error(AppError.Network(appText(TextRes.string.aninya_http_while_loading_mirrors, response.code)))
                 }
                 val body = response.body.string()
                 val raw = json.decodeFromString<MirrorConfig>(body)
@@ -65,7 +67,7 @@ class MirrorConfigManager @Inject constructor(
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
-            AppResult.Error(AppError.Network(e.message ?: "Ошибка обновления зеркал", e))
+            AppResult.Error(AppError.Network(e.message ?: appText(TextRes.string.aninya_could_not_update_mirrors), e))
         }
     }
 
@@ -142,7 +144,7 @@ class MirrorConfigManager @Inject constructor(
                     if (!accepted) {
                         err = when (resp.code) {
                             403 -> "HTTP 403 (WAF/Cloudflare)"
-                            451 -> "HTTP 451 (блокировка)"
+                            451 -> appText(TextRes.string.aninya_http_451_unavailable)
                             else -> "HTTP ${resp.code}"
                         }
                     }

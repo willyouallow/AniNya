@@ -1,5 +1,7 @@
 package com.aninya.feature.player
 
+import com.aninya.core.common.R as TextRes
+import kotlinx.coroutines.flow.first
 import android.app.Activity
 import android.content.ClipData
 import android.content.Context
@@ -116,6 +118,7 @@ import com.aninya.core.player.ExternalPlayerLauncher
 import com.aninya.core.player.LocalCastServer
 import com.aninya.core.player.MpvPlayerEngine
 import com.aninya.core.player.PlayerMediaSessionController
+import com.aninya.core.player.SyncPlayEvent
 import com.aninya.core.player.SyncPlayEventType
 import com.aninya.core.player.VideoAspectMode
 import com.aninya.core.player.WatchTogetherClient
@@ -152,6 +155,7 @@ fun PlayerScreen(
     providerId: String = "aniliberty",
     voiceover: String? = null,
     initialRoomCode: String? = null,
+    offlineQuality: String? = null,
     onBack: () -> Unit,
     isInPictureInPicture: Boolean = false,
     onRegisterUserLeaveHint: ((() -> Unit)?) -> Unit = {},
@@ -165,6 +169,7 @@ fun PlayerScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val activity = remember(context) { context.findActivity() }
     val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    var remoteInteraction by remember { mutableStateOf(0) }
     val engine = remember(context) { MpvPlayerEngine(context) }
     val watchTogether = remember(viewModel.sharedOkHttpClient) {
         WatchTogetherClient(baseOkHttpClient = viewModel.sharedOkHttpClient)
@@ -177,6 +182,8 @@ fun PlayerScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val playerState by engine.state.collectAsStateWithLifecycle()
     val watchTogetherState by watchTogether.state.collectAsStateWithLifecycle()
+    var pendingRoomState by remember(watchTogetherState.roomCode) { mutableStateOf<SyncPlayEvent?>(null) }
+    var loadedEpisode by remember(engine) { mutableStateOf<Int?>(null) }
     val castState by castServer.state.collectAsStateWithLifecycle()
 
     var controlsVisible by remember { mutableStateOf(true) }
@@ -253,25 +260,15 @@ fun PlayerScreen(
                     )
                 }
                 SyncPlayEventType.STATE -> {
-                    suppressSyncUntilMs = System.currentTimeMillis() + 1200L
-                    val localPos = engine.state.value.positionMs
-                    if (WatchTogetherClient.shouldCorrectDrift(localPos, ev.positionMs)) {
-                        engine.seekTo(ev.positionMs)
+                    val current = viewModel.uiState.value
+                    val target = current.roomTarget(ev) ?: return@collect
+                    val switching = target.number != current.currentEpisode?.number
+                    if (switching && pendingRoomState?.episodeNumber != target.number) {
+                        val before = engine.state.value
+                        viewModel.saveProgress(before.positionMs, before.durationMs)
+                        viewModel.playEpisode(target)
                     }
-                    if (engine.state.value.isPlaying != ev.isPlaying) {
-                        engine.setPaused(!ev.isPlaying)
-                    }
-                    if (abs(engine.state.value.playbackSpeed - ev.playbackSpeed) > 0.05f) {
-                        engine.setSpeed(ev.playbackSpeed)
-                    }
-                    val targetEp = ev.episodeNumber
-                    if (targetEp != null && targetEp != uiState.currentEpisode?.number) {
-                        uiState.episodes.firstOrNull { it.number == targetEp }?.let { ep ->
-                            viewModel.playEpisode(ep)
-                        }
-                    }
-                    playerToastText = "👥 ${ev.nickname}: ${if (ev.isPlaying) "▶" else "⏸"} ${formatTime(ev.positionMs)}"
-                    lastScreenshotUri = null
+                    pendingRoomState = ev.copy(positionMs = WatchTogetherClient.compensatePositionMs(ev))
                 }
                 else -> Unit
             }
@@ -430,12 +427,8 @@ fun PlayerScreen(
     LaunchedEffect(sleepTimerOption) {
         val mins = sleepTimerOption.minutes
         if (mins != null) {
-            var left = mins * 60
-            sleepRemainingSec = left
-            while (left > 0) {
-                delay(1000L)
-                left -= 1
-                sleepRemainingSec = left
+            countDownTo(SystemClock.elapsedRealtime() + mins * 60_000L, SystemClock::elapsedRealtime) {
+                sleepRemainingSec = it
             }
             engine.setPaused(true)
             viewModel.saveProgress(engine.state.value.positionMs, engine.state.value.durationMs)
@@ -451,11 +444,12 @@ fun PlayerScreen(
     // Таймер сна «После этой серии»
     LaunchedEffect(playerState.isEnded, sleepTimerOption) {
         if (playerState.isEnded && sleepTimerOption == SleepTimerOption.END_OF_EPISODE) {
+            autoNextCancelledEp = uiState.currentEpisode?.number
             engine.setPaused(true)
-            viewModel.saveProgress(playerState.positionMs, playerState.durationMs)
+            viewModel.saveProgress(playerState.durationMs, playerState.durationMs)
             sleepTimerOption = SleepTimerOption.OFF
             lastScreenshotUri = null
-            playerToastText = "🌙 Серия завершена — таймер сна остановил плеер"
+            playerToastText = context.getString(TextRes.string.aninya_episode_finished_sleep_timer_stopped_playback)
         }
     }
 
@@ -494,6 +488,7 @@ fun PlayerScreen(
                 episodeNumber = episodeNumber,
                 providerId = providerId,
                 voiceover = voiceover,
+                offlineQuality = offlineQuality,
                 initialPositionMs = initialPositionMs,
             )
         }
@@ -571,6 +566,7 @@ fun PlayerScreen(
     LaunchedEffect(
         playerState.isEnded,
         uiState.autoNextEpisode,
+        uiState.autoplayNextEpisode,
         uiState.hasNextEpisode,
         uiState.currentEpisode?.number,
         sleepTimerOption,
@@ -578,20 +574,21 @@ fun PlayerScreen(
     ) {
         val curEpNum = uiState.currentEpisode?.number
         if (playerState.isEnded &&
-            uiState.autoNextEpisode &&
+            (uiState.autoNextEpisode || uiState.autoplayNextEpisode) &&
             uiState.hasNextEpisode &&
             sleepTimerOption != SleepTimerOption.END_OF_EPISODE &&
             curEpNum != null &&
             autoNextCancelledEp != curEpNum &&
             !watchTogetherState.isConnected
         ) {
-            var remaining = uiState.autoNextCountdownSec.coerceIn(3, 15)
+            var remaining = if (uiState.autoplayNextEpisode) 0 else uiState.autoNextCountdownSec.coerceIn(3, 15)
             while (remaining > 0) {
                 autoNextSecondsLeft = remaining
                 delay(1_000L)
                 remaining -= 1
             }
             autoNextSecondsLeft = null
+            viewModel.saveProgress(playerState.durationMs, playerState.durationMs)
             viewModel.playNextEpisode()
         } else {
             autoNextSecondsLeft = null
@@ -725,6 +722,7 @@ fun PlayerScreen(
 
     // Альбомная ориентация и полноэкранный immersive-режим на время просмотра.
     DisposableEffect(activity) {
+        viewModel.playbackFiles.attach()
         val window = activity?.window
         val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         val prevBrightness = window?.attributes?.screenBrightness ?: -1f
@@ -740,7 +738,7 @@ fun PlayerScreen(
             mediaSessionController.release()
             engine.release()
             // Выполняем отложенное авто-удаление скачанных просмотренных серий ПОСЛЕ закрытия файла libmpv!
-            viewModel.flushPendingWatchedDownloadDeletes()
+            viewModel.playbackFiles.detach()
             activity?.requestedOrientation = prevOrientation
             if (window != null) {
                 val lp = window.attributes
@@ -753,7 +751,7 @@ fun PlayerScreen(
     }
 
     // Загружаем HLS/MP4/локальный/SAF поток в libmpv при смене серии, качества или озвучки.
-    LaunchedEffect(uiState.activeStream?.url, uiState.activeStream?.voiceover) {
+    LaunchedEffect(engine, uiState.anime?.id, uiState.currentEpisode?.number, uiState.activeStream) {
         val rawStream = uiState.activeStream ?: return@LaunchedEffect
         val preparedStream = if (rawStream.url.startsWith("content://", ignoreCase = true) ||
             rawStream.subtitleTrackUrls.any { it.url.startsWith("content://", ignoreCase = true) } ||
@@ -791,7 +789,39 @@ fun PlayerScreen(
             rawStream
         }
         engine.setProxyConfig(viewModel.currentProxyConfig, preparedStream.url)
+        loadedEpisode = null
         engine.loadStream(preparedStream, startPositionMs = uiState.resumePositionMs)
+        val file = PlaybackFile(uiState.anime?.id ?: return@LaunchedEffect,
+            uiState.currentEpisode?.number ?: return@LaunchedEffect, rawStream)
+        if (engine.state.first { it.isReady || it.error != null }.isReady) {
+            viewModel.playbackFiles.ready(file)
+            loadedEpisode = file.episode
+        }
+    }
+
+    // Never seek the previous file while the next episode is still resolving.
+    LaunchedEffect(pendingRoomState, loadedEpisode, uiState.error, uiState.activeStream?.url) {
+        val ev = pendingRoomState ?: return@LaunchedEffect
+        if (uiState.error != null) {
+            pendingRoomState = null
+            return@LaunchedEffect
+        }
+        if (loadedEpisode != ev.episodeNumber || uiState.currentEpisode?.number != loadedEpisode) {
+            return@LaunchedEffect
+        }
+        val playback = engine.state.first { it.isReady || it.error != null }
+        pendingRoomState = null
+        if (!playback.isReady || viewModel.uiState.value.currentEpisode?.number != ev.episodeNumber) {
+            return@LaunchedEffect
+        }
+        suppressSyncUntilMs = System.currentTimeMillis() + 1200L
+        if (WatchTogetherClient.shouldCorrectDrift(playback.positionMs, ev.positionMs)) {
+            engine.seekTo(ev.positionMs)
+        }
+        if (playback.isPlaying != ev.isPlaying) engine.setPaused(!ev.isPlaying)
+        if (abs(playback.playbackSpeed - ev.playbackSpeed) > 0.05f) engine.setSpeed(ev.playbackSpeed)
+        playerToastText = "👥 ${ev.nickname}: ${if (ev.isPlaying) "▶" else "⏸"} ${formatTime(ev.positionMs)}"
+        lastScreenshotUri = null
     }
 
     // Периодически сохраняем прогресс просмотра в Room каждые 5 секунд + при завершении серии.
@@ -810,6 +840,7 @@ fun PlayerScreen(
 
     // Автоскрытие контролов через 4 секунды во время воспроизведения.
     LaunchedEffect(
+        remoteInteraction,
         controlsVisible,
         playerState.isPlaying,
         isSeeking,
@@ -833,7 +864,7 @@ fun PlayerScreen(
             !proDialogVisible &&
             !castDialogVisible
         ) {
-            delay(4_000L)
+            delay(uiState.controlsTimeoutSeconds * 1000L)
             controlsVisible = false
         }
     }
@@ -942,7 +973,32 @@ fun PlayerScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black),
+            .background(Color.Black)
+            .playerRemoteControls(
+                visible = controlsVisible,
+                locked = isLocked,
+                enabled = !isInPictureInPicture,
+                onInteraction = {
+                    remoteInteraction++
+                    controlsVisible = true
+                },
+                onTogglePlay = {
+                    val playing = !engine.state.value.isPlaying
+                    engine.setPaused(!playing)
+                    broadcastSyncIfActive(isPlaying = playing)
+                },
+                onSeek = { direction ->
+                    val current = engine.state.value
+                    val target = (current.positionMs + direction * uiState.seekStepSeconds * 1000L)
+                        .coerceIn(0L, current.durationMs.coerceAtLeast(0L))
+                    engine.seekTo(target)
+                    broadcastSyncIfActive(posMs = target)
+                },
+                onSkip = { direction ->
+                    viewModel.saveProgress(playerState.positionMs, playerState.durationMs)
+                    if (direction > 0) viewModel.playNextEpisode() else viewModel.playPreviousEpisode()
+                },
+            ),
     ) {
         AniNyaMpvSurface(
             engine = engine,
@@ -955,8 +1011,8 @@ fun PlayerScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInput(isLocked, uiState.doubleTapSeekSec, uiState.holdPlaybackSpeed) {
-                        val seekStepMs = uiState.doubleTapSeekSec.coerceIn(5, 30) * 1_000L
-                        val seekSecLabel = uiState.doubleTapSeekSec.coerceIn(5, 30)
+                        val seekStepMs = uiState.doubleTapSeekSec.coerceIn(5, 60) * 1_000L
+                        val seekSecLabel = uiState.doubleTapSeekSec.coerceIn(5, 60)
                         val holdSpeed = uiState.holdPlaybackSpeed.coerceIn(1.25f, 3.0f)
                         detectTapGestures(
                             onTap = { controlsVisible = !controlsVisible },
@@ -1604,7 +1660,7 @@ fun PlayerScreen(
                             // Компактное меню дополнительных инструментов
                             Box {
                                 IconButton(onClick = { overflowMenuExpanded = true }) {
-                                    Icon(Icons.Rounded.MoreVert, contentDescription = "Ещё", tint = Color.White)
+                                    Icon(Icons.Rounded.MoreVert, contentDescription = context.getString(TextRes.string.aninya_more), tint = Color.White)
                                 }
                                 DropdownMenu(
                                     expanded = overflowMenuExpanded,
@@ -1654,7 +1710,7 @@ fun PlayerScreen(
                                         },
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Таймер сна") },
+                                        text = { Text(context.getString(TextRes.string.aninya_sleep_timer)) },
                                         leadingIcon = { Icon(Icons.Rounded.Bedtime, contentDescription = null) },
                                         onClick = {
                                             overflowMenuExpanded = false

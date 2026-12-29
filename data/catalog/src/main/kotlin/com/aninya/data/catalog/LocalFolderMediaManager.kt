@@ -25,7 +25,6 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 import javax.inject.Inject
-import javax.inject.Singleton
 
 data class LocalMediaFile(
     val documentUri: String,
@@ -44,7 +43,6 @@ data class LocalFolderSeriesScan(
  * Локальная медиатека SAF: позволяет открыть папку с MKV/MP4 сериалом (плюс соседние `.ass`/`.srt`/`.mka`),
  * автоматически распознать номера серий, зарегистрировать сериал в Библиотеке и смотреть с прогрессом и Anime4K.
  */
-@Singleton
 class LocalFolderMediaManager @Inject constructor(
     @ApplicationContext private val context: Context,
     private val animeDao: AnimeDao,

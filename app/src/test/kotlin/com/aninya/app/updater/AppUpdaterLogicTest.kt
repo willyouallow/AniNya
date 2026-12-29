@@ -73,4 +73,13 @@ class AppUpdaterLogicTest {
         val singleHashNote = "Release v0.2.0\nSHA-256: `${"c".repeat(64)}`"
         assertEquals("c".repeat(64), ReleaseUpdateLogic.extractSha256ForFile(singleHashNote, "anything.apk"))
     }
+
+    @Test
+    fun onlyAcceptInstalledPackageAndCompleteSigningSet() {
+        val current = setOf("first", "second")
+        assertTrue(ReleaseUpdateLogic.acceptsPackage("app", current, "app", current))
+        assertFalse(ReleaseUpdateLogic.acceptsPackage("app", current, "app", setOf("first")))
+        assertFalse(ReleaseUpdateLogic.acceptsPackage("app", current, "other", current))
+        assertFalse(ReleaseUpdateLogic.acceptsPackage("app", emptySet(), "app", emptySet()))
+    }
 }

@@ -1,5 +1,8 @@
 package com.aninya.feature.catalog
 
+import com.aninya.core.common.R as TextRes
+import com.aninya.core.model.episodeLabel
+import com.aninya.core.common.appText
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -122,7 +125,7 @@ class TraceSearchViewModel @Inject constructor(
                 _uiState.update {
                     it.copy(
                         isSearching = false,
-                        error = "Не удалось прочитать изображение. Попробуйте выбрать другой скриншот.",
+                        error = appText(TextRes.string.aninya_could_not_read_the_image_choose_a),
                     )
                 }
                 return@launch
@@ -133,7 +136,7 @@ class TraceSearchViewModel @Inject constructor(
                         it.copy(
                             isSearching = false,
                             matches = res.data,
-                            error = if (res.data.isEmpty()) "Совпадений не найдено. Попробуйте более чёткий кадр без рамок." else null,
+                            error = if (res.data.isEmpty()) appText(TextRes.string.aninya_no_matches_try_a_sharper_screenshot_without) else null,
                         )
                     }
                 }
@@ -229,6 +232,7 @@ fun TraceSearchScreen(
     onSearchInCatalog: ((String) -> Unit)? = null,
     viewModel: TraceSearchViewModel = hiltViewModel(),
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
     LaunchedEffect(initialImageUri) {
@@ -264,15 +268,15 @@ fun TraceSearchScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Назад")
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = uiStrings.getString(TextRes.string.aninya_back))
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Поиск по скриншоту",
+                            text = uiStrings.getString(TextRes.string.aninya_search_by_screenshot),
                             style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                         )
                         Text(
-                            text = "trace.moe • находит аниме, серию и секунду",
+                            text = uiStrings.getString(TextRes.string.aninya_trace_moe_find_the_title_episode_and),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -294,7 +298,7 @@ fun TraceSearchScreen(
                         if (!state.selectedImageUri.isNullOrBlank()) {
                             AsyncImage(
                                 model = state.selectedImageUri,
-                                contentDescription = "Выбранный кадр",
+                                contentDescription = uiStrings.getString(TextRes.string.aninya_selected_frame),
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -322,11 +326,11 @@ fun TraceSearchScreen(
                                         modifier = Modifier.size(42.dp),
                                     )
                                     Text(
-                                        text = "Выбери скриншот из эдита, TikTok или галереи",
+                                        text = uiStrings.getString(TextRes.string.aninya_choose_a_screenshot_from_your_gallery),
                                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                                     )
                                     Text(
-                                        text = "Подсказка: можно также нажать «Поделиться → AniNya» на любом фото в системе!",
+                                        text = uiStrings.getString(TextRes.string.aninya_you_can_also_share_an_image_with),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -345,7 +349,7 @@ fun TraceSearchScreen(
                         ) {
                             Icon(Icons.Rounded.ImageSearch, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text(if (state.selectedImageUri == null) "Выбрать скриншот" else "Выбрать другой кадр")
+                            Text(if (state.selectedImageUri == null) uiStrings.getString(TextRes.string.aninya_choose_screenshot) else uiStrings.getString(TextRes.string.aninya_choose_another_frame))
                         }
                     }
                 }
@@ -367,11 +371,11 @@ fun TraceSearchScreen(
                             CircularProgressIndicator(modifier = Modifier.size(26.dp), strokeWidth = 3.dp)
                             Column {
                                 Text(
-                                    text = "Ищем точный кадр в базе...",
+                                    text = uiStrings.getString(TextRes.string.aninya_looking_for_an_exact_match),
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                 )
                                 Text(
-                                    text = "Сравниваем с миллионами сцен и подтягиваем русские названия",
+                                    text = uiStrings.getString(TextRes.string.aninya_comparing_scenes_and_fetching_russian_titles),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -427,7 +431,7 @@ fun TraceSearchScreen(
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
-                            text = "Найденные совпадения (${state.matches.size})",
+                            text = uiStrings.getString(TextRes.string.aninya_matches, state.matches.size),
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         )
                     }
@@ -460,6 +464,7 @@ private fun TraceMatchCard(
     onWatchEpisode: () -> Unit,
     onSearchInCatalog: (() -> Unit)? = null,
 ) {
+    val uiStrings = androidx.compose.ui.platform.LocalResources.current
     val badgeColor = when {
         match.similarityPercent >= 90 -> Color(0xFF1B8A5A)
         match.similarityPercent >= 80 -> Color(0xFFB57C00)
@@ -524,9 +529,9 @@ private fun TraceMatchCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    val epLabel = match.episode?.let { "Серия $it" } ?: "Полнометражка / OVA"
+                    val epLabel = match.episode?.let { uiStrings.getString(TextRes.string.aninya_episode_386, it.episodeLabel()) } ?: uiStrings.getString(TextRes.string.aninya_movie_ova)
                     Text(
-                        text = "$epLabel • таймкод ${match.timecodeFormatted}",
+                        text = uiStrings.getString(TextRes.string.aninya_timestamp, epLabel, match.timecodeFormatted),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -552,7 +557,7 @@ private fun TraceMatchCard(
                         onClick = onOpenAnime,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("Карточка")
+                        Text(uiStrings.getString(TextRes.string.aninya_details))
                     }
                     Button(
                         onClick = onWatchEpisode,
@@ -560,7 +565,7 @@ private fun TraceMatchCard(
                     ) {
                         Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text(match.episode?.let { "Серия $it" } ?: "Смотреть")
+                        Text(match.episode?.let { uiStrings.getString(TextRes.string.aninya_episode_386, it.episodeLabel()) } ?: uiStrings.getString(TextRes.string.aninya_watch))
                     }
                 }
             } else if (onSearchInCatalog != null) {
