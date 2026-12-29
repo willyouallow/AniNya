@@ -6,6 +6,8 @@ import com.aninya.core.model.Episode
 import com.aninya.core.model.MediaTrack
 import com.aninya.core.model.VideoStream
 import com.aninya.core.model.VoiceoverOption
+import com.aninya.core.model.episodeKey
+import com.aninya.core.model.episodeOrder
 import com.aninya.provider.api.AnimeProvider
 import com.aninya.provider.api.ProviderSearchHit
 import com.aninya.provider.api.VoiceoverExtractor
@@ -23,7 +25,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.Headers
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.roundToInt
 
 /**
  * Изолированный адаптер: превращает любой загруженный Aniyomi `AnimeCatalogueSource`
@@ -104,7 +105,7 @@ class AniyomiExtensionAdapter(
                     rawLabel = rawSample,
                     isSubtitles = VoiceoverExtractor.isSubtitles(rawSample),
                     episodesCount = episodes.size,
-                    maxEpisodeNumber = episodes.maxOfOrNull { it.number } ?: 0,
+                    maxEpisodeNumber = episodes.maxOfOrNull { it.number }?.coerceAtLeast(0) ?: 0,
                 )
             }
         }
@@ -129,7 +130,7 @@ class AniyomiExtensionAdapter(
                     isFiller = indexed.episode.fillermark,
                 )
             }
-            .sortedBy { it.number }
+            .sortedBy { it.number.episodeOrder() }
     }
 
     @Suppress("DEPRECATION")
@@ -141,7 +142,6 @@ class AniyomiExtensionAdapter(
         val grouped = indexEpisodesByVoiceover(fetchRawEpisodes(remoteIdOrUrl))
         val selectedGroup = selectVoiceoverGroup(grouped, voiceover)
         val targetEntry = selectedGroup.firstOrNull { it.number == episodeNumber }
-            ?: grouped.values.asSequence().flatten().firstOrNull { it.number == episodeNumber }
             ?: return@safeCall emptyList()
         val targetEpisode = targetEntry.episode
 
@@ -358,14 +358,8 @@ class AniyomiExtensionAdapter(
             val orderedSeasons = orderSeasonsChronologically(seasons).take(MAX_SEASONS)
             val combined = mutableListOf<RawEpisodeEntry>()
             orderedSeasons.forEachIndexed { idx, season ->
-                val seasonEps = try {
-                    source.getEpisodeList(season)
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (t: Throwable) {
-                    if (firstError == null) firstError = t
-                    emptyList()
-                }
+                // A failed season must not shift later episodes onto saved history or downloads.
+                val seasonEps = source.getEpisodeList(season)
                 val seasonNumber = idx + 1
                 seasonEps.forEach { ep ->
                     combined += RawEpisodeEntry(
@@ -437,6 +431,7 @@ class AniyomiExtensionAdapter(
                 studio.equals(voiceover, ignoreCase = true) ||
                     studio.equals(normalizedTarget, ignoreCase = true)
             }?.let { return it.value }
+            return emptyList()
         }
         return grouped.values.maxByOrNull { it.size }.orEmpty()
     }
@@ -490,26 +485,25 @@ class AniyomiExtensionAdapter(
 
         // Многосезонный плоский список с перезапусками/дубликатами номеров серий.
         // Если сайт отдаёт серии в обратном порядке (S2 ep12..1, S1 ep12..1), разворачиваем весь список.
-        val likelyDescending = rawNumbers.size >= 2 && rawNumbers[0] > rawNumbers[1]
+        val likelyDescending = rawNumbers.size >= 2 && rawNumbers[0].episodeOrder() > rawNumbers[1].episodeOrder()
         val chronological = if (likelyDescending) groupEntries.asReversed() else groupEntries
 
         val seasonBuckets = mutableListOf<MutableList<RawEpisodeEntry>>()
         var currentBucket = mutableListOf<RawEpisodeEntry>()
         var seenInBucket = mutableSetOf<Int>()
-        var lastNumInBucket = Int.MIN_VALUE
+        var lastNumInBucket = Long.MIN_VALUE
 
         chronological.forEachIndexed { idx, entry ->
             val num = extractEpisodeNumber(entry.episode, idx + 1)
-            val isRestart = num in seenInBucket || (seenInBucket.isNotEmpty() && num < lastNumInBucket)
+            val isRestart = num in seenInBucket || (seenInBucket.isNotEmpty() && num.episodeOrder() < lastNumInBucket)
             if (isRestart && currentBucket.isNotEmpty()) {
                 seasonBuckets += currentBucket
                 currentBucket = mutableListOf()
                 seenInBucket = mutableSetOf()
-                lastNumInBucket = Int.MIN_VALUE
             }
             currentBucket += entry
             seenInBucket += num
-            lastNumInBucket = num
+            lastNumInBucket = num.episodeOrder()
         }
         if (currentBucket.isNotEmpty()) {
             seasonBuckets += currentBucket
@@ -535,11 +529,22 @@ class AniyomiExtensionAdapter(
         val multipleSeasons = sortedSeasonKeys.size > 1
 
         val result = mutableListOf<IndexedEpisode>()
-        var nextSequentialNumber = 1
+        var lastRegular = 0
 
         for (seasonNum in sortedSeasonKeys) {
             val seasonEntries = orderFlatEpisodesAscending(groupedBySeason[seasonNum].orEmpty())
-            for (entry in seasonEntries) {
+            val keys = seasonEntries.mapIndexed { index, entry -> extractEpisodeNumber(entry.episode, index + 1) }
+            val first = keys.firstOrNull { it > 0 }
+            val offset = if (first == null || first <= lastRegular) lastRegular else 0
+            for ((index, entry) in seasonEntries.withIndex()) {
+                // Fractional specials must not shift the numbers of regular episodes.
+                val key = keys[index]
+                val number = when {
+                    key == 0 && lastRegular > 0 -> -lastRegular * 1000
+                    key < 0 -> key - offset * 1000
+                    else -> key + offset
+                }
+                lastRegular = maxOf(lastRegular, number)
                 val ep = entry.episode
                 val rawLabel = ep.scanlator?.takeIf { it.isNotBlank() } ?: source.name
                 val baseTitle = ep.name.takeIf { it.isNotBlank() }
@@ -549,7 +554,7 @@ class AniyomiExtensionAdapter(
                     baseTitle
                 }
                 result += IndexedEpisode(
-                    number = nextSequentialNumber++,
+                    number = number,
                     episode = ep,
                     displayTitle = prefixedTitle,
                     voiceover = studio,
@@ -668,6 +673,10 @@ class AniyomiExtensionAdapter(
         private const val MAX_CACHE_ENTRIES = 50
         private const val MAX_SEASONS = 12
 
+        private val FRACTIONAL_EP_REGEX = Regex(
+            """(?:(?:серия|эпизод|episode|ep\.?|сер\.?|#)\s*|s\d+\s*e)(\d+[.,]\d{1,3})\b""",
+            RegexOption.IGNORE_CASE,
+        )
         private val EXPLICIT_EP_REGEX = Regex(
             """(?:(?:серия|эпизод|episode|ep\.?|сер\.?|#)\s*|s\d+\s*e)(\d+)""",
             RegexOption.IGNORE_CASE,
@@ -692,7 +701,9 @@ class AniyomiExtensionAdapter(
         }
 
         internal fun extractEpisodeNumber(ep: SEpisode, fallback: Int): Int {
-            if (ep.episode_number >= 0f) return ep.episode_number.roundToInt().coerceAtLeast(0)
+            if (ep.episode_number in 0f..1_000_000f) return episodeKey(ep.episode_number.toDouble())
+            FRACTIONAL_EP_REGEX.find(ep.name)?.groupValues?.get(1)?.replace(',', '.')?.toDoubleOrNull()
+                ?.takeIf { it in 0.0..1_000_000.0 }?.let { return episodeKey(it) }
             val fromName = extractEpisodeNumberFromName(ep.name)
             return (fromName ?: fallback).coerceAtLeast(0)
         }

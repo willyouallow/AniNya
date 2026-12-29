@@ -1,3 +1,4 @@
+import com.android.build.api.variant.ResValue
 import java.io.File
 import java.util.Properties
 
@@ -147,6 +148,16 @@ android {
                 "lib/**/libffmpegkit_abidetect.so",
             )
         }
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        // Shortcuts must launch their own installation even with several flavors installed.
+        variant.resValues.put(
+            variant.makeResValueKey("string", "shortcut_target_package"),
+            variant.applicationId.map { ResValue(it, null) },
+        )
     }
 }
 

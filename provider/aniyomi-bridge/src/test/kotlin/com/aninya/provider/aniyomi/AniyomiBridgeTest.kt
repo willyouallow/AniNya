@@ -155,6 +155,8 @@ class AniyomiBridgeTest {
         assertEquals(5, AniyomiExtensionAdapter.extractEpisodeNumber(ep1, 0))
         assertEquals(1, AniyomiExtensionAdapter.extractEpisodeNumber(ep2, 0))
         assertEquals(0, AniyomiExtensionAdapter.extractEpisodeNumber(ep0, 1))
+        val special = SEpisode.create().apply { name = "[1080p] Серия 1,5"; episode_number = -1f }
+        assertEquals(-1500, AniyomiExtensionAdapter.extractEpisodeNumber(special, 2))
     }
 
     @Test
