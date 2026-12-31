@@ -91,6 +91,7 @@ class MpvPlayerEngine(
 
     @Volatile
     private var lastStreamUrl: String? = null
+    private var loadedStreamUrl: String? = null
 
     @Volatile
     private var baseAudioBoostPercent: Int = 100
@@ -262,13 +263,16 @@ class MpvPlayerEngine(
                         val subsToAdd = pendingSubtitleTracks
                         pendingAudioTracks = emptyList()
                         pendingSubtitleTracks = emptyList()
-                        audioToAdd.forEach { track ->
+                        // "auto" attaches audio without selecting it for video-only HLS renditions.
+                        val needsAudio = audioToAdd.isNotEmpty() && (mpv.getPropertyInt("aid") ?: 0) <= 0
+                        audioToAdd.forEachIndexed { index, track ->
+                            val mode = if (index == 0 && needsAudio) "select" else "auto"
                             runCatching {
                                 val lang = track.language?.trim()?.takeIf { it.isNotBlank() }
                                 if (lang != null) {
-                                    mpv.command("audio-add", track.url, "auto", track.label, lang)
+                                    mpv.command("audio-add", track.url, mode, track.label, lang)
                                 } else {
-                                    mpv.command("audio-add", track.url, "auto", track.label)
+                                    mpv.command("audio-add", track.url, mode, track.label)
                                 }
                             }
                         }
@@ -427,7 +431,9 @@ class MpvPlayerEngine(
         eofReachedForCurrentFile = false
         lastStreamErrorLog = null
         lastStreamUrl = stream.url
-        // Сохраняем userRequestedPause (не сбрасываем принудительно) и устанавливаем pendingSeekSec.
+        // A pause belongs to the current file. Proxy settings may already point to the next URL.
+        if (loadedStreamUrl != stream.url) userRequestedPause = false
+        loadedStreamUrl = stream.url
         pendingSeekSec = if (startPositionMs > 0L) startPositionMs / 1000.0 else null
         pendingAudioTracks = stream.audioTrackUrls
         pendingSubtitleTracks = stream.subtitleTrackUrls
@@ -435,6 +441,16 @@ class MpvPlayerEngine(
             it.copy(
                 isBuffering = true,
                 isReady = false,
+                isPlaying = false,
+                positionMs = 0L,
+                durationMs = 0L,
+                videoWidth = 0,
+                videoHeight = 0,
+                audioTracks = emptyList(),
+                subtitleTracks = emptyList(),
+                selectedAudioId = null,
+                selectedSubtitleId = null,
+                secondarySubtitleId = null,
                 isEnded = false,
                 error = null,
                 chapters = emptyList(),

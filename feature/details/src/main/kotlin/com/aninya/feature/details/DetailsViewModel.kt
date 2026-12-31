@@ -318,6 +318,7 @@ class DetailsViewModel @Inject constructor(
                         it.copy(
                             isLoading = false,
                             anime = bundle.anime,
+                            error = bundle.refreshError,
                             selectedProviderId = defaultProvider,
                             matchedRemoteTitle = if (noBuiltInEpisodes) null else bundle.anime.titleRu,
                             isManualMapping = false,
@@ -326,7 +327,7 @@ class DetailsViewModel @Inject constructor(
                             unifiedVoiceovers = builtInChoices,
                             selectedVoiceover = bundle.voiceovers.firstOrNull()?.studioName ?: "AniLiberty",
                             seedColorArgb = bundle.anime.seedColorArgb ?: it.seedColorArgb,
-                            sourceError = if (noBuiltInEpisodes && externalProviders.isEmpty()) {
+                            sourceError = bundle.refreshError ?: if (noBuiltInEpisodes && externalProviders.isEmpty()) {
                                 appText(TextRes.string.aninya_this_title_is_unavailable_on_aniliberty_select)
                             } else null,
                         )

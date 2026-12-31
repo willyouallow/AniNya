@@ -201,7 +201,6 @@ fun PlayerScreen(
     var watchTogetherDialogVisible by remember { mutableStateOf(false) }
     var statsOverlayVisible by remember { mutableStateOf(false) }
     var autoNextSecondsLeft by remember { mutableStateOf<Int?>(null) }
-    var autoNextCancelledEp by remember { mutableStateOf<Int?>(null) }
     var isPortraitMode by remember { mutableStateOf(false) }
     var isSeeking by remember { mutableStateOf(false) }
     var seekFraction by remember { mutableFloatStateOf(0f) }
@@ -441,18 +440,6 @@ fun PlayerScreen(
         }
     }
 
-    // Таймер сна «После этой серии»
-    LaunchedEffect(playerState.isEnded, sleepTimerOption) {
-        if (playerState.isEnded && sleepTimerOption == SleepTimerOption.END_OF_EPISODE) {
-            autoNextCancelledEp = uiState.currentEpisode?.number
-            engine.setPaused(true)
-            viewModel.saveProgress(playerState.durationMs, playerState.durationMs)
-            sleepTimerOption = SleepTimerOption.OFF
-            lastScreenshotUri = null
-            playerToastText = context.getString(TextRes.string.aninya_episode_finished_sleep_timer_stopped_playback)
-        }
-    }
-
     // Загрузка либо локального/прямого (TorrServe HTTP) видео, либо эпизода аниме
     LaunchedEffect(localVideoUri, localVideoTitle, animeId, episodeNumber, providerId, voiceover, initialPositionMs) {
         if (!localVideoUri.isNullOrBlank()) {
@@ -559,39 +546,6 @@ fun PlayerScreen(
         while (statsOverlayVisible) {
             engine.refreshDiagnostics()
             delay(1_000L)
-        }
-    }
-
-    // Автопереход к следующей серии с обратным отсчётом в конце эпизода.
-    LaunchedEffect(
-        playerState.isEnded,
-        uiState.autoNextEpisode,
-        uiState.autoplayNextEpisode,
-        uiState.hasNextEpisode,
-        uiState.currentEpisode?.number,
-        sleepTimerOption,
-        autoNextCancelledEp,
-    ) {
-        val curEpNum = uiState.currentEpisode?.number
-        if (playerState.isEnded &&
-            (uiState.autoNextEpisode || uiState.autoplayNextEpisode) &&
-            uiState.hasNextEpisode &&
-            sleepTimerOption != SleepTimerOption.END_OF_EPISODE &&
-            curEpNum != null &&
-            autoNextCancelledEp != curEpNum &&
-            !watchTogetherState.isConnected
-        ) {
-            var remaining = if (uiState.autoplayNextEpisode) 0 else uiState.autoNextCountdownSec.coerceIn(3, 15)
-            while (remaining > 0) {
-                autoNextSecondsLeft = remaining
-                delay(1_000L)
-                remaining -= 1
-            }
-            autoNextSecondsLeft = null
-            viewModel.saveProgress(playerState.durationMs, playerState.durationMs)
-            viewModel.playNextEpisode()
-        } else {
-            autoNextSecondsLeft = null
         }
     }
 
@@ -831,10 +785,46 @@ fun PlayerScreen(
             viewModel.saveProgress(engine.state.value.positionMs, engine.state.value.durationMs)
         }
     }
+    // Consume each end event once. Moving to the next episode changes UI state
+    // before mpv clears isEnded for the previous file.
     LaunchedEffect(playerState.isEnded) {
-        if (playerState.isEnded) {
-            controlsVisible = true
-            viewModel.saveProgress(playerState.durationMs, playerState.durationMs)
+        autoNextSecondsLeft = null
+        if (!playerState.isEnded || !playerState.isReady) return@LaunchedEffect
+        val current = viewModel.uiState.value
+        val file = PlaybackFile(
+            current.anime?.id ?: return@LaunchedEffect,
+            current.currentEpisode?.number ?: return@LaunchedEffect,
+            current.activeStream ?: return@LaunchedEffect,
+        )
+        if (!viewModel.playbackFiles.isPlaying(file)) return@LaunchedEffect
+        controlsVisible = true
+        viewModel.saveProgress(playerState.durationMs, playerState.durationMs)
+        val stop = sleepTimerOption == SleepTimerOption.END_OF_EPISODE
+        when (current.endAction(stop, watchTogetherState.isConnected)) {
+            EpisodeEndAction.STOP_TIMER -> {
+                engine.setPaused(true)
+                sleepTimerOption = SleepTimerOption.OFF
+                lastScreenshotUri = null
+                playerToastText = context.getString(TextRes.string.aninya_episode_finished_sleep_timer_stopped_playback)
+            }
+            EpisodeEndAction.PLAY_NEXT -> viewModel.playNextEpisode()
+            EpisodeEndAction.STAY -> {
+                if (!current.autoNextEpisode || !current.hasNextEpisode || watchTogetherState.isConnected ||
+                    current.isLoading || current.error != null
+                ) return@LaunchedEffect
+                for (remaining in current.autoNextCountdownSec.coerceIn(3, 15) downTo 1) {
+                    autoNextSecondsLeft = remaining
+                    delay(1_000L)
+                    if (autoNextSecondsLeft == null || !viewModel.playbackFiles.isPlaying(file) ||
+                        watchTogetherState.isConnected || viewModel.uiState.value.currentEpisode?.number != file.episode
+                    ) {
+                        autoNextSecondsLeft = null
+                        return@LaunchedEffect
+                    }
+                }
+                autoNextSecondsLeft = null
+                viewModel.playNextEpisode()
+            }
         }
     }
 
@@ -2123,7 +2113,7 @@ fun PlayerScreen(
         val autoNextRemaining = autoNextSecondsLeft
         if (autoNextRemaining != null && !isInPictureInPicture) {
             val curEpNum = uiState.currentEpisode?.number
-            val nextEp = curEpNum?.let { n -> uiState.episodes.firstOrNull { it.number > n } }
+            val nextEp = curEpNum?.let { uiState.adjacent(it, forward = true) }
             if (nextEp != null) {
                 AutoNextCountdownOverlay(
                     nextEpisodeNumber = nextEp.number,
@@ -2135,7 +2125,6 @@ fun PlayerScreen(
                     },
                     onCancel = {
                         autoNextSecondsLeft = null
-                        autoNextCancelledEp = curEpNum
                     },
                     modifier = Modifier
                         .align(Alignment.BottomEnd)

@@ -67,6 +67,7 @@ data class AnimeDetailsBundle(
     val episodes: List<Episode>,
     val voiceovers: List<VoiceoverOption>,
     val streamsByEpisode: Map<Int, List<VideoStream>>,
+    val refreshError: String? = null,
 )
 
 class CatalogRepository @Inject constructor(
@@ -428,6 +429,7 @@ class CatalogRepository @Inject constructor(
                             episodes = emptyList(),
                             voiceovers = emptyList(),
                             streamsByEpisode = emptyMap(),
+                            refreshError = res.error.message,
                         ),
                     )
                 } else {
