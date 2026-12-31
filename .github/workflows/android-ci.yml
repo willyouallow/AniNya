@@ -102,7 +102,9 @@ jobs:
           api-level: 35
           arch: x86_64
           disable-animations: true
+          # A fresh emulator otherwise covers the player with the first-use full-screen tutorial.
           script: |
+            adb shell settings put secure immersive_mode_confirmations confirmed
             ./gradlew :core:database:connectedDebugAndroidTest :core:datastore:connectedDebugAndroidTest :data:tracker:connectedDebugAndroidTest :app:connectedFullDebugAndroidTest -PdevAbi=x86_64 -PisolatedTestApp=true
             adb install -t -r data/tracker/build/outputs/apk/androidTest/debug/*.apk
             PYTHONPATH="$RUNNER_TEMP/webdav" python3 scripts/check_webdav.py

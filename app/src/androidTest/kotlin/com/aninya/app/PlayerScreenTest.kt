@@ -1,8 +1,10 @@
 package com.aninya.app
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.activity.compose.setContent
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
@@ -118,17 +120,41 @@ class PlayerScreenTest {
             }
             return null
         }
-        val deadline = SystemClock.elapsedRealtime() + 10_000
-        do {
-            val root = instrumentation.uiAutomation.rootInActiveWindow
-            if (root?.packageName == context.packageName) {
-                var match = find(root)
-                if (!click && match != null) return
-                while (match != null && !match.isClickable) match = match.parent
-                if (match?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) return
-            }
-            SystemClock.sleep(60)
-        } while (SystemClock.elapsedRealtime() < deadline)
-        throw AssertionError("Missing player control or message: $text")
+        // A system overlay can own focus in immersive mode. The menu and dialog also
+        // live in different windows. Only interact with the tested application's nodes.
+        val automation = instrumentation.uiAutomation
+        val info = automation.serviceInfo
+        val previousFlags = info.flags
+        var appWindows = 0
+        var labelSeen = false
+        try {
+            info.flags = previousFlags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            automation.serviceInfo = info
+            val deadline = SystemClock.elapsedRealtime() + 10_000
+            do {
+                val roots = automation.windows.asSequence()
+                    .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+                    .mapNotNull { it.root }
+                appWindows = 0
+                for (root in sequenceOf(automation.rootInActiveWindow).filterNotNull().plus(roots).distinctBy { it.windowId }) {
+                    if (root.packageName != context.packageName) continue
+                    appWindows++
+                    root.refresh()
+                    var match = find(root) ?: continue
+                    labelSeen = true
+                    if (!click) return
+                    while (!match.isClickable) match = match.parent ?: break
+                    if (match.isClickable && match.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
+                }
+                SystemClock.sleep(60)
+            } while (SystemClock.elapsedRealtime() < deadline)
+            throw AssertionError(
+                "Missing player control or message: $text, visible app windows=$appWindows, label seen=$labelSeen, " +
+                    "active package=${automation.rootInActiveWindow?.packageName}, orientation=${context.resources.configuration.orientation}",
+            )
+        } finally {
+            info.flags = previousFlags
+            automation.serviceInfo = info
+        }
     }
 }
