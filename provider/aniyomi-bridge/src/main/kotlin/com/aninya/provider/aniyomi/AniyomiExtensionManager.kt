@@ -1,5 +1,6 @@
 package com.aninya.provider.aniyomi
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
@@ -16,6 +17,7 @@ import androidx.preference.MultiSelectListPreference
 import androidx.preference.Preference
 import androidx.preference.PreferenceGroup
 import androidx.preference.PreferenceManager
+import androidx.preference.PreferenceScreen
 import androidx.preference.TwoStatePreference
 import com.aninya.core.common.AppError
 import com.aninya.core.common.AppResult
@@ -371,6 +373,15 @@ class AniyomiExtensionManager @Inject constructor(
     private fun themedPreferenceContext(): Context =
         ContextThemeWrapper(context, R.style.Theme_AniyomiBridge_Preferences)
 
+    // The extension API requires an AndroidX PreferenceScreen. This bridge runs outside a
+    // PreferenceFragmentCompat, so the fragment-owned manager is unavailable here.
+    @SuppressLint("RestrictedApi")
+    private fun sourceScreen(themedContext: Context, sourceId: Long, source: ConfigurableAnimeSource): PreferenceScreen {
+        val manager = PreferenceManager(themedContext)
+        manager.sharedPreferencesName = "source_$sourceId"
+        return manager.createPreferenceScreen(themedContext).also { source.setupPreferenceScreen(it) }
+    }
+
     override suspend fun getExtensionPreferences(pkg: String): List<ExtensionPrefItem> = withContext(Dispatchers.Main) {
         val cached = loadedCache[pkg] ?: return@withContext emptyList()
         val themedCtx = themedPreferenceContext()
@@ -378,10 +389,7 @@ class AniyomiExtensionManager @Inject constructor(
         for (src in cached.sources) {
             val configurable = src as? ConfigurableAnimeSource ?: continue
             runCatching {
-                val prefManager = PreferenceManager(themedCtx)
-                prefManager.sharedPreferencesName = "source_${src.id}"
-                val screen = prefManager.createPreferenceScreen(themedCtx)
-                configurable.setupPreferenceScreen(screen)
+                val screen = sourceScreen(themedCtx, src.id, configurable)
                 val prefs = context.getSharedPreferences("source_${src.id}", Context.MODE_PRIVATE)
                 collectPreferences(src.id, screen, prefs, items)
             }.onFailure { err ->
@@ -400,10 +408,7 @@ class AniyomiExtensionManager @Inject constructor(
                 if (src != null) {
                     val themedCtx = themedPreferenceContext()
                     runCatching {
-                        val prefManager = PreferenceManager(themedCtx)
-                        prefManager.sharedPreferencesName = "source_$sourceId"
-                        val screen = prefManager.createPreferenceScreen(themedCtx)
-                        src.setupPreferenceScreen(screen)
+                        val screen = sourceScreen(themedCtx, sourceId, src)
                         val pref = screen.findPreference<Preference>(key)
                         val listener = pref?.onPreferenceChangeListener
                         if (listener != null) {

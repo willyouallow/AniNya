@@ -24,6 +24,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,6 +37,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -99,6 +101,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -166,6 +172,7 @@ fun PlayerScreen(
     viewModel: PlayerViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val activity = remember(context) { context.findActivity() }
     val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
@@ -805,7 +812,7 @@ fun PlayerScreen(
                 engine.setPaused(true)
                 sleepTimerOption = SleepTimerOption.OFF
                 lastScreenshotUri = null
-                playerToastText = context.getString(TextRes.string.aninya_episode_finished_sleep_timer_stopped_playback)
+                playerToastText = resources.getString(TextRes.string.aninya_episode_finished_sleep_timer_stopped_playback)
             }
             EpisodeEndAction.PLAY_NEXT -> viewModel.playNextEpisode()
             EpisodeEndAction.STAY -> {
@@ -1467,18 +1474,19 @@ fun PlayerScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
+                        IconButton(
+                            onClick = {
+                                viewModel.saveProgress(playerState.positionMs, playerState.durationMs)
+                                onBack()
+                            },
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Назад", tint = Color.White)
+                        }
+                        // Keep Back and More reachable even when badges exceed the available width.
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.weight(1f),
                         ) {
-                            IconButton(
-                                onClick = {
-                                    viewModel.saveProgress(playerState.positionMs, playerState.durationMs)
-                                    onBack()
-                                },
-                            ) {
-                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Назад", tint = Color.White)
-                            }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = buildString {
@@ -1500,254 +1508,257 @@ fun PlayerScreen(
                                     )
                                 }
                             }
-                        }
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            // Ненавязчивый индикатор режима Инкогнито
-                            if (uiState.incognitoMode) {
-                                Surface(
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = Color(0x991A1A26),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                // Ненавязчивый индикатор режима Инкогнито
+                                if (uiState.incognitoMode) {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = Color(0x991A1A26),
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.VisibilityOff,
-                                            contentDescription = "Инкогнито",
-                                            tint = Color(0xFFCBD5E1),
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                        Text(
-                                            text = "Инкогнито",
-                                            color = Color(0xFFCBD5E1),
-                                            style = MaterialTheme.typography.labelSmall,
-                                        )
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.VisibilityOff,
+                                                contentDescription = "Инкогнито",
+                                                tint = Color(0xFFCBD5E1),
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                            Text(
+                                                text = "Инкогнито",
+                                                color = Color(0xFFCBD5E1),
+                                                style = MaterialTheme.typography.labelSmall,
+                                            )
+                                        }
                                     }
                                 }
-                            }
 
-                            // Активный статус-бейдж трансляции, комнаты или таймера сна
-                            if (castState.isRunning) {
-                                GlassBadge(
-                                    text = "📺 Cast",
-                                    accent = true,
-                                    onClick = { castDialogVisible = true },
-                                )
-                            }
-                            if (watchTogetherState.roomCode != null) {
-                                GlassBadge(
-                                    text = "👥 ${watchTogetherState.roomCode} (${watchTogetherState.peerCount})",
-                                    accent = true,
-                                    onClick = { watchTogetherDialogVisible = true },
-                                )
-                            }
-                            if (sleepTimerOption != SleepTimerOption.OFF) {
-                                val sleepBadge = when {
-                                    sleepTimerOption == SleepTimerOption.END_OF_EPISODE -> "🌙 Серия"
-                                    sleepRemainingSec != null -> {
-                                        val sec = sleepRemainingSec ?: 0
-                                        "🌙 %d:%02d".format(sec / 60, sec % 60)
-                                    }
-                                    else -> "🌙"
+                                // Активный статус-бейдж трансляции, комнаты или таймера сна
+                                if (castState.isRunning) {
+                                    GlassBadge(
+                                        text = "📺 Cast",
+                                        accent = true,
+                                        onClick = { castDialogVisible = true },
+                                    )
                                 }
-                                GlassBadge(
-                                    text = sleepBadge,
-                                    accent = true,
-                                    onClick = { sleepDialogVisible = true },
-                                )
-                            }
-
-                            // Переключатель Anime4K v4 на лету
-                            Box {
-                                GlassBadge(
-                                    text = playerState.anime4kPreset.badge,
-                                    accent = playerState.anime4kPreset != Anime4kPreset.OFF,
-                                    onClick = { anime4kMenuExpanded = true },
-                                )
-                                DropdownMenu(
-                                    expanded = anime4kMenuExpanded,
-                                    onDismissRequest = { anime4kMenuExpanded = false },
-                                ) {
-                                    Anime4kPreset.entries.forEach { preset ->
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    text = if (preset == playerState.anime4kPreset) "✓ ${preset.displayName}" else preset.displayName,
-                                                )
-                                            },
-                                            leadingIcon = {
-                                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                                            },
-                                            onClick = {
-                                                anime4kMenuExpanded = false
-                                                engine.setAnime4kPreset(preset)
-                                                viewModel.selectAnime4kPreset(preset)
-                                            },
-                                        )
-                                    }
+                                if (watchTogetherState.roomCode != null) {
+                                    GlassBadge(
+                                        text = "👥 ${watchTogetherState.roomCode} (${watchTogetherState.peerCount})",
+                                        accent = true,
+                                        onClick = { watchTogetherDialogVisible = true },
+                                    )
                                 }
-                            }
+                                if (sleepTimerOption != SleepTimerOption.OFF) {
+                                    val sleepBadge = when {
+                                        sleepTimerOption == SleepTimerOption.END_OF_EPISODE -> "🌙 Серия"
+                                        sleepRemainingSec != null -> {
+                                            val sec = sleepRemainingSec ?: 0
+                                            "🌙 %d:%02d".format(sec / 60, sec % 60)
+                                        }
+                                        else -> "🌙"
+                                    }
+                                    GlassBadge(
+                                        text = sleepBadge,
+                                        accent = true,
+                                        onClick = { sleepDialogVisible = true },
+                                    )
+                                }
 
-                            // Выбор качества (скрыт для локального файла с одним потоком)
-                            if (!uiState.isLocalVideo || uiState.availableStreams.size > 1) {
+                                // Переключатель Anime4K v4 на лету
                                 Box {
                                     GlassBadge(
-                                        text = uiState.activeStream?.quality ?: "Auto",
-                                        onClick = { qualityMenuExpanded = true },
+                                        text = playerState.anime4kPreset.badge,
+                                        accent = playerState.anime4kPreset != Anime4kPreset.OFF,
+                                        onClick = { anime4kMenuExpanded = true },
                                     )
                                     DropdownMenu(
-                                        expanded = qualityMenuExpanded,
-                                        onDismissRequest = { qualityMenuExpanded = false },
+                                        expanded = anime4kMenuExpanded,
+                                        onDismissRequest = { anime4kMenuExpanded = false },
                                     ) {
-                                        uiState.availableStreams.forEach { stream ->
+                                        Anime4kPreset.entries.forEach { preset ->
                                             DropdownMenuItem(
-                                                text = { Text(stream.quality) },
+                                                text = {
+                                                    Text(
+                                                        text = if (preset == playerState.anime4kPreset) "✓ ${preset.displayName}" else preset.displayName,
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                },
                                                 onClick = {
-                                                    qualityMenuExpanded = false
-                                                    viewModel.selectQuality(stream, playerState.positionMs)
+                                                    anime4kMenuExpanded = false
+                                                    engine.setAnime4kPreset(preset)
+                                                    viewModel.selectAnime4kPreset(preset)
                                                 },
                                             )
                                         }
                                     }
                                 }
-                            }
 
-                            // Дорожки / Субтитры / Масштаб / Автопропуск
-                            IconButton(
-                                onClick = {
-                                    engine.refreshTracks()
-                                    tracksDialogVisible = true
-                                },
-                            ) {
-                                Icon(Icons.Rounded.Tune, contentDescription = "Дорожки и субтитры", tint = Color.White)
-                            }
-
-                            // Поворот ориентации (Альбом ↔ Портрет)
-                            IconButton(
-                                onClick = {
-                                    isPortraitMode = !isPortraitMode
-                                    activity?.requestedOrientation = if (isPortraitMode) {
-                                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-                                    } else {
-                                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                                    }
-                                },
-                            ) {
-                                Icon(Icons.Rounded.ScreenRotation, contentDescription = "Повернуть экран", tint = Color.White)
-                            }
-
-                            // Блокировка экрана
-                            IconButton(onClick = { isLocked = true }) {
-                                Icon(Icons.Rounded.LockOpen, contentDescription = "Заблокировать", tint = Color.White)
-                            }
-
-                            // Компактное меню дополнительных инструментов
-                            Box {
-                                IconButton(onClick = { overflowMenuExpanded = true }) {
-                                    Icon(Icons.Rounded.MoreVert, contentDescription = context.getString(TextRes.string.aninya_more), tint = Color.White)
-                                }
-                                DropdownMenu(
-                                    expanded = overflowMenuExpanded,
-                                    onDismissRequest = { overflowMenuExpanded = false },
-                                ) {
-                                    DropdownMenuItem(
-                                        text = { Text("Настройки Player Pro") },
-                                        leadingIcon = { Icon(Icons.Rounded.Equalizer, contentDescription = null) },
-                                        onClick = {
-                                            overflowMenuExpanded = false
-                                            engine.refreshTracks()
-                                            engine.refreshChapters()
-                                            proDialogVisible = true
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Транслировать на ТВ") },
-                                        leadingIcon = { Icon(Icons.Rounded.Cast, contentDescription = null) },
-                                        onClick = {
-                                            overflowMenuExpanded = false
-                                            val stream = uiState.activeStream
-                                            if (stream != null) {
-                                                val title = uiState.anime?.titleRu ?: uiState.localVideoTitle ?: "AniNya"
-                                                val epLabel = uiState.currentEpisode?.number?.let { "Серия $it" }
-                                                castServer.start(stream, title, epLabel)
-                                                coroutineScope.launch { castServer.discoverDlnaDevices() }
-                                            }
-                                            castDialogVisible = true
-                                        },
-                                    )
-                                    if (!uiState.isLocalVideo) {
-                                        DropdownMenuItem(
-                                            text = { Text("Кинотеатр вдвоём") },
-                                            leadingIcon = { Icon(Icons.Rounded.Groups, contentDescription = null) },
-                                            onClick = {
-                                                overflowMenuExpanded = false
-                                                watchTogetherDialogVisible = true
-                                            },
+                                // Выбор качества (скрыт для локального файла с одним потоком)
+                                if (!uiState.isLocalVideo || uiState.availableStreams.size > 1) {
+                                    Box {
+                                        GlassBadge(
+                                            text = uiState.activeStream?.quality ?: "Auto",
+                                            onClick = { qualityMenuExpanded = true },
                                         )
+                                        DropdownMenu(
+                                            expanded = qualityMenuExpanded,
+                                            onDismissRequest = { qualityMenuExpanded = false },
+                                        ) {
+                                            uiState.availableStreams.forEach { stream ->
+                                                DropdownMenuItem(
+                                                    text = { Text(stream.quality) },
+                                                    onClick = {
+                                                        qualityMenuExpanded = false
+                                                        viewModel.selectQuality(stream, playerState.positionMs)
+                                                    },
+                                                )
+                                            }
+                                        }
                                     }
+                                }
+
+                                // Дорожки / Субтитры / Масштаб / Автопропуск
+                                IconButton(
+                                    onClick = {
+                                        engine.refreshTracks()
+                                        tracksDialogVisible = true
+                                    },
+                                ) {
+                                    Icon(Icons.Rounded.Tune, contentDescription = "Дорожки и субтитры", tint = Color.White)
+                                }
+
+                                // Поворот ориентации (Альбом ↔ Портрет)
+                                IconButton(
+                                    onClick = {
+                                        isPortraitMode = !isPortraitMode
+                                        activity?.requestedOrientation = if (isPortraitMode) {
+                                            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                                        } else {
+                                            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                        }
+                                    },
+                                ) {
+                                    Icon(Icons.Rounded.ScreenRotation, contentDescription = "Повернуть экран", tint = Color.White)
+                                }
+
+                                // Блокировка экрана
+                                IconButton(onClick = { isLocked = true }) {
+                                    Icon(Icons.Rounded.LockOpen, contentDescription = "Заблокировать", tint = Color.White)
+                                }
+                            }
+                        }
+                        // Компактное меню дополнительных инструментов
+                        Box {
+                            val moreLabel = stringResource(TextRes.string.aninya_more)
+                            IconButton(
+                                onClick = { overflowMenuExpanded = true },
+                                modifier = Modifier.semantics { contentDescription = moreLabel },
+                            ) {
+                                Icon(Icons.Rounded.MoreVert, contentDescription = null, tint = Color.White)
+                            }
+                            DropdownMenu(
+                                expanded = overflowMenuExpanded,
+                                onDismissRequest = { overflowMenuExpanded = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(TextRes.string.aninya_sleep_timer)) },
+                                    leadingIcon = { Icon(Icons.Rounded.Bedtime, contentDescription = null) },
+                                    onClick = {
+                                        overflowMenuExpanded = false
+                                        sleepDialogVisible = true
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Настройки Player Pro") },
+                                    leadingIcon = { Icon(Icons.Rounded.Equalizer, contentDescription = null) },
+                                    onClick = {
+                                        overflowMenuExpanded = false
+                                        engine.refreshTracks()
+                                        engine.refreshChapters()
+                                        proDialogVisible = true
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Транслировать на ТВ") },
+                                    leadingIcon = { Icon(Icons.Rounded.Cast, contentDescription = null) },
+                                    onClick = {
+                                        overflowMenuExpanded = false
+                                        val stream = uiState.activeStream
+                                        if (stream != null) {
+                                            val title = uiState.anime?.titleRu ?: uiState.localVideoTitle ?: "AniNya"
+                                            val epLabel = uiState.currentEpisode?.number?.let { "Серия $it" }
+                                            castServer.start(stream, title, epLabel)
+                                            coroutineScope.launch { castServer.discoverDlnaDevices() }
+                                        }
+                                        castDialogVisible = true
+                                    },
+                                )
+                                if (!uiState.isLocalVideo) {
                                     DropdownMenuItem(
-                                        text = { Text("Скриншот кадра") },
-                                        leadingIcon = { Icon(Icons.Rounded.CameraAlt, contentDescription = null) },
+                                        text = { Text("Кинотеатр вдвоём") },
+                                        leadingIcon = { Icon(Icons.Rounded.Groups, contentDescription = null) },
                                         onClick = {
                                             overflowMenuExpanded = false
-                                            screenshotDialogVisible = true
+                                            watchTogetherDialogVisible = true
                                         },
                                     )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("Скриншот кадра") },
+                                    leadingIcon = { Icon(Icons.Rounded.CameraAlt, contentDescription = null) },
+                                    onClick = {
+                                        overflowMenuExpanded = false
+                                        screenshotDialogVisible = true
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Внешний плеер") },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null) },
+                                    onClick = {
+                                        overflowMenuExpanded = false
+                                        val active = uiState.activeStream ?: return@DropdownMenuItem
+                                        val launchStream = if (uiState.isLocalVideo && !localVideoUri.isNullOrBlank()) {
+                                            active.copy(url = localVideoUri)
+                                        } else {
+                                            active
+                                        }
+                                        engine.setPaused(true)
+                                        viewModel.saveProgress(playerState.positionMs, playerState.durationMs)
+                                        val title = buildString {
+                                            append(uiState.anime?.titleRu ?: uiState.localVideoTitle ?: "AniNya")
+                                            uiState.currentEpisode?.let { append(" - Серия ${it.number}") }
+                                        }
+                                        ExternalPlayerLauncher.openStream(
+                                            context = context,
+                                            stream = launchStream,
+                                            title = title,
+                                            positionMs = playerState.positionMs,
+                                        )
+                                    },
+                                )
+                                if (PlayerPipHelper.isSupported(activity)) {
                                     DropdownMenuItem(
-                                        text = { Text(context.getString(TextRes.string.aninya_sleep_timer)) },
-                                        leadingIcon = { Icon(Icons.Rounded.Bedtime, contentDescription = null) },
+                                        text = { Text("Картинка в картинке") },
+                                        leadingIcon = { Icon(Icons.Rounded.PictureInPictureAlt, contentDescription = null) },
                                         onClick = {
                                             overflowMenuExpanded = false
-                                            sleepDialogVisible = true
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Внешний плеер") },
-                                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null) },
-                                        onClick = {
-                                            overflowMenuExpanded = false
-                                            val active = uiState.activeStream ?: return@DropdownMenuItem
-                                            val launchStream = if (uiState.isLocalVideo && !localVideoUri.isNullOrBlank()) {
-                                                active.copy(url = localVideoUri)
-                                            } else {
-                                                active
-                                            }
-                                            engine.setPaused(true)
-                                            viewModel.saveProgress(playerState.positionMs, playerState.durationMs)
-                                            val title = buildString {
-                                                append(uiState.anime?.titleRu ?: uiState.localVideoTitle ?: "AniNya")
-                                                uiState.currentEpisode?.let { append(" - Серия ${it.number}") }
-                                            }
-                                            ExternalPlayerLauncher.openStream(
-                                                context = context,
-                                                stream = launchStream,
-                                                title = title,
-                                                positionMs = playerState.positionMs,
+                                            PlayerPipHelper.enterPip(
+                                                activity = activity,
+                                                videoWidth = playerState.videoWidth,
+                                                videoHeight = playerState.videoHeight,
+                                                isPlaying = playerState.isPlaying,
+                                                hasNextEpisode = uiState.hasNextEpisode,
                                             )
                                         },
                                     )
-                                    if (PlayerPipHelper.isSupported(activity)) {
-                                        DropdownMenuItem(
-                                            text = { Text("Картинка в картинке") },
-                                            leadingIcon = { Icon(Icons.Rounded.PictureInPictureAlt, contentDescription = null) },
-                                            onClick = {
-                                                overflowMenuExpanded = false
-                                                PlayerPipHelper.enterPip(
-                                                    activity = activity,
-                                                    videoWidth = playerState.videoWidth,
-                                                    videoHeight = playerState.videoHeight,
-                                                    isPlaying = playerState.isPlaying,
-                                                    hasNextEpisode = uiState.hasNextEpisode,
-                                                )
-                                            },
-                                        )
-                                    }
                                 }
                             }
                         }
