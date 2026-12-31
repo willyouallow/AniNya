@@ -79,7 +79,7 @@ def verify_manifest(apk, flavor, variant, isolated=False):
                 f'{apk} wrong permission set for {flavor}: {permission}')
 
 
-def verify_components(tree, flavor, isolated=False):
+def verify_components(tree, flavor, isolated=False, isolated_tracker_login=False):
     """Check the final merged manifest, including services declared in Android libraries."""
     for permission in ('FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_DATA_SYNC'):
         require(f'"android.permission.{permission}"' in tree, f'Missing {permission}')
@@ -96,6 +96,19 @@ def verify_components(tree, flavor, isolated=False):
     expected = base if flavor == 'full' else {'aninya'}
     if isolated:
         expected = {name + '-verification' for name in expected}
+    if isolated_tracker_login:
+        require(isolated, 'Tracker login override requires an isolated build')
+        expected.add('aninya')
+        # Only the tracker filter may claim the public scheme alongside a normal installation.
+        filters = re.split(r'^\s*E: intent-filter\b', tree, flags=re.M)[1:]
+        callback = [block for block in filters if re.search(r':scheme(?:\(\w+\))?="aninya"', block)]
+        require(len(callback) == 1, 'Expected exactly one public tracker callback filter')
+        hosts = re.findall(r':host(?:\(\w+\))?="([^"]+)"', callback[0])
+        paths = re.findall(r':path(?:\(\w+\))?="([^"]+)"', callback[0])
+        require(hosts == ['auth'] and sorted(paths) == ['/anilist', '/mal', '/shikimori'],
+                'Unexpected tracker callback routes')
+        require(not re.search(r':path(?:Prefix|Pattern|AdvancedPattern|Suffix)', callback[0]),
+                'Tracker callback must use exact paths')
     require(schemes & owned == expected, f'Unexpected deep link schemes: {schemes & owned}')
 
 
@@ -187,6 +200,7 @@ def main():
     parser.add_argument('--variant', choices=['debug', 'release'], default='release')
     parser.add_argument('--abi', choices=ABIS)
     parser.add_argument('--isolated', action='store_true', help='Verify APKs built with -PisolatedTestApp=true')
+    parser.add_argument('--isolated-tracker-login', action='store_true', help='Expect public OAuth callbacks in an isolated build')
     parser.add_argument('--unsigned', action='store_true', help='CI dry run only')
     args = parser.parse_args()
     expected = [args.abi] if args.abi else sorted(ABIS)
@@ -197,7 +211,7 @@ def main():
             verify_manifest(apk, flavor, args.variant, args.isolated)
             tree = subprocess.check_output(
                 [build_tool('aapt2'), 'dump', 'xmltree', '--file', 'AndroidManifest.xml', apk], text=True)
-            verify_components(tree, flavor, args.isolated)
+            verify_components(tree, flavor, args.isolated, args.isolated_tracker_login)
             abi, signature = verify_apk(apk, signed=not args.unsigned, flavor=flavor)
             actual.append(abi)
             signatures.add(signature)

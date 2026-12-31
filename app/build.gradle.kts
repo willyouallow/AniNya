@@ -16,9 +16,15 @@ val localProps = Properties().apply {
     }
 }
 
+// A separate build directory can use its own SDK and the developer's local tracker settings.
+val trackerProps = providers.gradleProperty("aninyaOAuthProperties").orNull?.let { path ->
+    Properties().apply { rootProject.file(path).inputStream().use { load(it) } }
+}
+
 fun resolveSecret(propName: String, localKey: String, envName: String): String =
     ((findProperty(propName) as? String)
         ?: System.getenv(envName)
+        ?: trackerProps?.takeIf { envName != "ANINYA_GITHUB_REPO" }?.getProperty(localKey)
         ?: localProps.getProperty(localKey)
         ?: "").trim().replace("\"", "")
 
@@ -29,6 +35,14 @@ val shikimoriClientSecret = resolveSecret("aninyaShikimoriClientSecret", "aninya
 val aniListClientId = resolveSecret("aninyaAniListClientId", "aninya.anilist.clientId", "ANILIST_CLIENT_ID")
 val malClientId = resolveSecret("aninyaMalClientId", "aninya.mal.clientId", "MAL_CLIENT_ID")
 val isolatedTestApp = providers.gradleProperty("isolatedTestApp").orNull.toBoolean()
+
+val isolatedTrackerLogin = providers.gradleProperty("isolatedTrackerLogin").orNull.toBoolean()
+if (isolatedTrackerLogin) {
+    require(isolatedTestApp) { "isolatedTrackerLogin requires isolatedTestApp" }
+    require(listOf(shikimoriClientId, shikimoriClientSecret, aniListClientId, malClientId).none { it.isBlank() }) {
+        "Missing tracker configuration. Provide Shikimori client ID and secret, AniList client ID and MAL client ID."
+    }
+}
 
 val releaseKeystorePath = (findProperty("aninyaKeystorePath") as? String)
     ?: System.getenv("ANINYA_KEYSTORE_PATH")
@@ -50,10 +64,12 @@ android {
 
     defaultConfig {
         applicationId = if (isolatedTestApp) "com.aninya.app.verification" else "com.aninya.app"
-        // A test install alongside a real account must not receive its OAuth callbacks.
+        // Keep normal test installations out of OAuth and extension link handling.
         for (scheme in listOf("aninya", "aniyomi", "tachiyomi")) {
             manifestPlaceholders["${scheme}Scheme"] = if (isolatedTestApp) "$scheme-verification" else scheme
         }
+        manifestPlaceholders["trackerAuthScheme"] =
+            if (isolatedTestApp && !isolatedTrackerLogin) "aninya-verification" else "aninya"
         versionCode = 12
         versionName = "0.7.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

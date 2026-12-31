@@ -16,6 +16,25 @@ python3 scripts/check_apks.py --variant debug
 
 Полный список задач JVM приведён в основном README. Для сборки одной архитектуры передайте Gradle `-PdevAbi=arm64-v8a` и скрипту `--abi arm64-v8a`. При смене набора ABI используйте отдельный каталог сборки. Скрипт отклонит лишние APK. Для релиза без подписи в изолированной среде разработки доступен флаг `--unsigned`. При публикации он запрещён в процессе выпуска. Скрипт сверяет сертификаты между APK, наличие библиотек, ABI, выравнивание ZIP и сегментов ELF и печатает размер каждого файла. Чтобы дополнительно сверять сертификат с доверенным выпуском, укажите его SHA-256 в переменной репозитория ANINYA_SIGNER_SHA256.
 
+## Вход в трекеры в отдельной установке
+
+По умолчанию тестовая установка не обрабатывает обычные адреса возврата из браузера. Чтобы проверить встроенный вход, используйте `-PisolatedTrackerLogin=true` вместе с `-PisolatedTestApp=true`. Эта сборка требует все четыре параметра. В локальном файле `local.properties` они называются `aninya.shikimori.clientId`, `aninya.shikimori.clientSecret`, `aninya.anilist.clientId` и `aninya.mal.clientId`. Если сборка выполняется из отдельной копии, можно указать исходный файл через `-PaninyaOAuthProperties=/путь/к/local.properties`, сохранив свой путь к SDK в копии.
+
+```sh
+./gradlew -PisolatedTestApp=true -PisolatedTrackerLogin=true -PdevAbi=arm64-v8a \
+  :app:assembleFullDebug :app:assembleStoreDebug :app:assembleFullDebugAndroidTest
+python3 scripts/check_apks.py --variant debug --isolated --isolated-tracker-login --abi arm64-v8a
+```
+
+Установите эти APK по инструкции ниже. Для проверки экрана синхронизации и маршрутов возврата выполните следующую команду.
+
+```sh
+adb shell am instrument -w -e requireTrackerLogin true -e class com.aninya.app.StartupTest \
+  com.aninya.app.verification.debug.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Этот вариант принимает публичные ссылки `aninya://auth/shikimori`, `aninya://auth/anilist` и `aninya://auth/mal`. Если Android предлагает несколько приложений, выберите то, из которого начали вход. Тест не входит в аккаунт. Значения из BuildConfig можно извлечь из APK, поэтому не публикуйте тестовые сборки с личными ключами.
+
 ## Проверка обновления
 
 Для проверки с v0.6.0 используйте тестовую базу схемы 4. Задайте заметку, счётчик пересмотров, позицию и путь к видео. Для Preview используйте схему 7 с повторными просмотрами серии и идентификатором задачи загрузки. Обе проверки входят в `DatabaseUpgradeTest`. Систему обновления Android отдельно проверяют на APK с совпадающими идентификатором пакета и сертификатом.

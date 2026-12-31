@@ -3,12 +3,15 @@ package com.aninya.app
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.net.Uri
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import com.aninya.core.common.LocalProfiles
 import com.aninya.core.datastore.SecureTokenStore
 import com.aninya.data.tracker.OAuthSessions
+import com.aninya.feature.library.SyncAndBackupViewModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -19,6 +22,37 @@ import java.util.UUID
 class StartupTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val target = instrumentation.targetContext
+
+    @Test
+    fun trackerConfigurationReachesSyncScreen() {
+        val requireLogin = InstrumentationRegistry.getArguments().getString("requireTrackerLogin") == "true"
+        val intent = Intent(target, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val activity = instrumentation.startActivitySync(intent) as MainActivity
+        try {
+            instrumentation.runOnMainSync {
+                val state = ViewModelProvider(activity)[SyncAndBackupViewModel::class.java].uiState.value
+                val shiki = BuildConfig.SHIKIMORI_CLIENT_ID.isNotBlank() &&
+                    BuildConfig.SHIKIMORI_CLIENT_SECRET.isNotBlank()
+                assertEquals(shiki, state.hasBuiltInOAuth)
+                assertEquals(BuildConfig.ANILIST_CLIENT_ID.isNotBlank(), state.hasBuiltInAniListOAuth)
+                assertEquals(BuildConfig.MAL_CLIENT_ID.isNotBlank(), state.hasBuiltInMalOAuth)
+                if (requireLogin) {
+                    // Only assert presence. Never print credentials or the complete UI state.
+                    assertTrue(state.hasBuiltInOAuth && state.clientId.isNotBlank() && state.clientSecret.isNotBlank())
+                    assertTrue(state.hasBuiltInAniListOAuth && state.aniListClientId.isNotBlank())
+                    assertTrue(state.hasBuiltInMalOAuth && state.malClientId.isNotBlank())
+                    for (tracker in listOf("shikimori", "anilist", "mal")) {
+                        val callback = Intent(Intent.ACTION_VIEW, Uri.parse("aninya://auth/$tracker"))
+                            .addCategory(Intent.CATEGORY_BROWSABLE).setPackage(target.packageName)
+                        assertEquals(MainActivity::class.java.name, callback.resolveActivity(target.packageManager)?.className)
+                    }
+                }
+            }
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+            instrumentation.waitForIdleSync()
+        }
+    }
 
     @Test
     fun firstScreenIsAccessibleAndRespondsToDpad() {

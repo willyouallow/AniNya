@@ -106,6 +106,22 @@ class PackagingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_apks.verify_components(tree, 'full', isolated=True)
 
+        callback = """
+          E: intent-filter (line=8)
+            A: android:scheme(0x11)="aninya"
+            A: android:host(0x12)="auth"
+            A: android:path(0x13)="/mal"
+            A: android:path(0x13)="/shikimori"
+            A: android:path(0x13)="/anilist"
+        """
+        check_apks.verify_components(tree + callback, 'store', isolated=True, isolated_tracker_login=True)
+        with self.assertRaises(ValueError):
+            check_apks.verify_components(tree + callback, 'store', isolated=True)
+        for invalid in [callback * 2, callback.replace('auth', 'watch'), callback.replace('/mal', '/other'),
+                        callback.replace('path(', 'pathPrefix(')]:
+            with self.assertRaises(ValueError):
+                check_apks.verify_components(tree + invalid, 'store', isolated=True, isolated_tracker_login=True)
+
     def test_alignment_and_abi(self):
         check_apks.verify_elf(elf64(16384), 'player', 'arm64-v8a')
         for data, abi in [(elf64(4096), 'arm64-v8a'), (elf64(16384, 4096), 'arm64-v8a'),
