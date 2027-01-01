@@ -7,10 +7,18 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  verify:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/android-ci.yml
+
   release:
+    needs: verify
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
